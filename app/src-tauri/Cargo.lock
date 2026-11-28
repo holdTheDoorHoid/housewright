@@ -2132,6 +2132,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "housewright-plan",
+ "housewright-recalls",
  "jiff 1.0.3",
  "rusqlite",
  "serde",
@@ -2181,6 +2182,16 @@ name = "housewright-plan"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "housewright-recalls"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
 ]
 
 [[package]]
