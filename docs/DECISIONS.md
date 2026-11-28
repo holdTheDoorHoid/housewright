@@ -1640,7 +1640,10 @@ property-loss; "Add the model" opens the thing with the label reader,
 "Not for us" stops it for that thing, "Later" asks again in four weeks.
 The thing's own page shows the same prompt while the model is missing.
 The quiet recall card offers "Photograph the label", "Type the model"
-and "None of these are mine" (one answer for every recall on the card).
+and "None of these are mine" (one answer for every recall on the card). Refines D-142's "brand and kind": the kind is
+also looked for as the last words of the thing's name ("Bedroom space
+heater" is a "space heater"), since names often start with a room; the
+brand must still match, and the result is only ever a quiet card.
 
 **D-165 Storage schema 8, export version 9 (Proposed).** Schema 8 adds
 the `contractor_rating` and `contractor_note` tables. Export version 9

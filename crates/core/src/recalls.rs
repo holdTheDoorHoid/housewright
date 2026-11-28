@@ -285,8 +285,14 @@ fn kind_phrases(i: &Item) -> Vec<Vec<String>> {
             .map(|(_, n)| singular(&n))
             .filter(|w| w.len() >= 4 && !GENERIC.contains(&w.as_str()) && !has_digit(w))
             .collect();
-        if !ws.is_empty() {
-            out.push(ws);
+        // The whole phrase, then its endings ("bedroom space heater" ->
+        // "space heater" -> "heater"): the kind of thing is usually the
+        // last words of a name, and the brand must match as well.
+        for k in 0..ws.len() {
+            let tail = ws[k..].to_vec();
+            if !out.contains(&tail) {
+                out.push(tail);
+            }
         }
     }
     out

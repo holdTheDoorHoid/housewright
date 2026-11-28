@@ -164,6 +164,11 @@ fn tiers() {
     let no_model = item("Space heater", Some("Dreo"), None);
     assert_eq!(t(&no_model), vec![Some(Tier::Quiet)]);
     assert!(wants_model(&no_model));
+    // A room or other word in front of the kind of thing does not hide it.
+    assert_eq!(
+        t(&item("Bedroom space heater", Some("Dreo"), None)),
+        vec![Some(Tier::Quiet)]
+    );
     assert!(!wants_model(&item(
         "Space heater",
         Some("Dreo"),

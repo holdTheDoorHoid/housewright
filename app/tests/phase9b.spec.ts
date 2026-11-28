@@ -30,13 +30,16 @@ async function goHash(page: Page, hash: string) {
 
 /** A belonging from the master inventory's quick form. */
 async function belonging(page: Page, name: string, kind: string, o: { value?: string; make?: string; model?: string } = {}) {
-  await goHash(page, '#/inventory/add');
+  await goHash(page, '#/inventory');
+  await page.getByTestId('add-belonging').click();
   const f = page.getByTestId('belonging-form');
   await f.getByLabel('What is it?').fill(name);
   await f.getByLabel('Kind').selectOption({ label: kind });
   if (o.value) await f.getByLabel(/Worth now/).fill(o.value);
   if (o.make || o.model) {
-    await f.getByRole('button', { name: /Add price, receipt/ }).click();
+    // The extra fields stay open after the first belonging.
+    const more = f.getByRole('button', { name: /Add price, receipt/ });
+    if (await more.count()) await more.click();
     if (o.make) await f.getByLabel('Make').fill(o.make);
     if (o.model) await f.getByLabel('Model').fill(o.model);
   }
@@ -131,7 +134,7 @@ test('master inventory: belongings, the insurance flag and the export that follo
   // A system with no value: in the master inventory, not insured by default.
   await goHash(page, '#/add');
   await page.getByLabel('What is it?').fill('furnace');
-  await page.getByRole('button', { name: /^Furnace/ }).click();
+  await page.getByRole('button', { name: /^Furnace \d+ tasks/ }).click();
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('button', { name: 'Not now' }).click();
   await expect(page.getByRole('button', { name: 'Edit details' })).toBeVisible();
