@@ -14,8 +14,10 @@ mod binder;
 mod contractors;
 mod dto;
 mod insurance;
+mod inventory;
 pub mod library;
 mod plan;
+mod recalls;
 mod records;
 mod sync;
 mod templates;
@@ -116,9 +118,17 @@ pub const COMMANDS: &[&str] = &[
     "recalls",
     "set_recalls",
     "recall_import",
+    "recall_check",
     "dismiss_recall",
     "undismiss_recall",
     "insurance",
+    "inventory",
+    "add_belonging",
+    "rate_contractor",
+    "add_contractor_note",
+    "remove_contractor_note",
+    "contractor_settings",
+    "set_contractor_settings",
     "floors",
     "save_floor",
     "delete_floor",
@@ -395,7 +405,10 @@ impl Api {
                             Some(r) => r,
                             None => match self.library_call(other, a.clone()) {
                                 Some(r) => r,
-                                None => self.records_call(other, a),
+                                None => match self.inventory_call(other, a.clone()) {
+                                    Some(r) => r,
+                                    None => self.records_call(other, a),
+                                },
                             },
                         },
                     },
@@ -673,9 +686,10 @@ impl Api {
         let p = self.first_property()?;
         let suggestion = self.store.weekly_suggestion(p.id, now)?;
         let has_profile = self.store.profile(p.id)?.is_some();
-        let recall_matches = self.recall_alert_count()?;
+        let (recall_matches, recall_quiet) = self.recall_alert_count()?;
         Ok(TodayOut {
             recall_matches,
+            recall_quiet,
             suggestion,
             has_profile,
             tasks,
@@ -1005,6 +1019,9 @@ impl Api {
             None => None,
         };
         let (maker, family_suggestion) = self.maker_parts(&item, &item_tasks);
+        let insured = housewright_core::inventory::insured(&item);
+        let insured_by_default = housewright_core::inventory::insured_by_default(&item);
+        let wants_model = housewright_core::recalls::wants_model(&item);
         Ok(ItemDetail {
             maker,
             family_suggestion,
@@ -1028,6 +1045,19 @@ impl Api {
             serial_sensitive,
             sensitive: item.sensitivity == Sensitivity::Sensitive,
             warranty,
+            insured,
+            insured_by_default,
+            insure: item.insure.map(|b| if b { "yes" } else { "no" }),
+            belonging: item
+                .category
+                .clone()
+                .filter(|c| housewright_core::inventory::is_belonging(Some(c))),
+            belonging_label: item
+                .category
+                .as_deref()
+                .and_then(housewright_core::inventory::belonging_label)
+                .map(str::to_string),
+            wants_model,
             price: item.price,
             value: item.value,
         })

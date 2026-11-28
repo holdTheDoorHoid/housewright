@@ -1579,6 +1579,18 @@ impl SyncClient {
         }
     }
 
+    /// A plain GET of a public address with this client's transport, for
+    /// downloads that are not sync (the CPSC recall list when there is no
+    /// feed). No signature, no cookies, only `Accept: application/json`.
+    pub fn get_public(&mut self, url: &str) -> std::result::Result<HttpResponse, String> {
+        self.transport.send(HttpRequest {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![("accept".into(), "application/json".into())],
+            body: vec![],
+        })
+    }
+
     // -- the recall feed (D-154) -----------------------------------------
 
     /// One page of the sync server's recall feed, after `since`, checked

@@ -1,11 +1,15 @@
 //! Phase 9 commands: contractors (D-28): contacts and trades, licence and
 //! insurance, the household's private opinion, and the jobs they did.
 //!
-//! The private fields (rating, "would hire again", private notes) are
-//! shown to the household's owner and members, never to limited members,
-//! and never leave the household's own screens: the binder drops them, the
-//! Home Assistant bridge never reads contractors, and no server extra gets
-//! them (D-16).
+//! The household's opinion (each person's rating and "would hire again",
+//! and dated household notes, D-156) is shown to the owner and members,
+//! to limited members only when an owner allows it, and never leaves the
+//! household's own screens: the binder drops it, the Home Assistant bridge
+//! never reads contractors, and no server extra gets it (D-16).
+//!
+//! Each contractor also gets one-tap searches on Google Maps, Yelp and the
+//! BBB (D-158): links built here from the name and service area, opened
+//! outside the app; nothing is fetched or stored.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +24,11 @@ use crate::*;
 /// A licence or insurance certificate within this many days of lapsing
 /// shows as "ending soon".
 const CREDENTIAL_SOON_DAYS: i64 = 30;
+
+#[derive(Deserialize)]
+pub struct SettingsArgs {
+    pub limited_see_opinions: bool,
+}
 
 /// A contractor as saved. Fields marked "absent = unchanged" can be left
 /// out by screens that do not show them (the binder's "Who to call").
@@ -75,12 +84,146 @@ pub struct CredentialOut {
     pub state: &'static str,
 }
 
-/// The household's own opinion. Never printed or shared.
+/// One person's rating.
 #[derive(Serialize)]
-pub struct PrivateOut {
+pub struct RatingOut {
+    /// Absent for a rating saved before ratings were per person.
+    pub member_id: Option<String>,
+    pub name: String,
     pub rating: Option<u8>,
     pub would_hire_again: Option<bool>,
-    pub notes: Option<String>,
+    pub at: Option<jiff::Timestamp>,
+    pub mine: bool,
+}
+
+/// A household note about a contractor.
+#[derive(Serialize)]
+pub struct NoteOut {
+    /// Absent for a note saved before notes had authors.
+    pub id: Option<String>,
+    pub by: Option<String>,
+    pub at: Option<jiff::Timestamp>,
+    pub text: String,
+    /// The viewer may remove it (its author, or an owner).
+    pub can_remove: bool,
+}
+
+/// The household's own opinion (D-156). Never printed or shared.
+#[derive(Serialize)]
+pub struct PrivateOut {
+    /// The household score: the average of everyone's 1 to 5.
+    pub average: Option<f64>,
+    pub count: usize,
+    pub yes: usize,
+    pub no: usize,
+    pub would_hire_again: bool,
+    /// The viewer's own rating.
+    pub rating: Option<u8>,
+    pub my_would_hire_again: Option<bool>,
+    pub ratings: Vec<RatingOut>,
+    pub notes: Vec<NoteOut>,
+    /// The viewer may rate and add notes (not limited members).
+    pub can_rate: bool,
+}
+
+/// A search for the contractor on a review site, opened outside the app.
+#[derive(Serialize)]
+pub struct LookUpOut {
+    pub site: &'static str,
+    pub label: &'static str,
+    pub url: String,
+}
+
+#[derive(Serialize)]
+pub struct ContractorSettingsOut {
+    pub limited_see_opinions: bool,
+    pub can_change: bool,
+}
+
+#[derive(Deserialize)]
+pub struct RateArgs {
+    pub id: String,
+    /// 1 to 5; 0 clears.
+    #[serde(default)]
+    pub rating: Option<u8>,
+    /// "yes", "no" or "" (not said).
+    #[serde(default)]
+    pub would_hire_again: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct NoteArgs {
+    pub id: String,
+    pub text: String,
+}
+
+/// Percent-encode a search term for a query string.
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.trim().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Searches for a contractor on Google Maps, Yelp and the BBB (D-158),
+/// from the business (or person's) name and the area they work in.
+pub fn look_up(c: &Contractor) -> Vec<LookUpOut> {
+    let who = c
+        .company
+        .as_deref()
+        .filter(|x| !x.trim().is_empty())
+        .unwrap_or(&c.name)
+        .trim()
+        .to_string();
+    let place = c
+        .service_area
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty());
+    let both = match place {
+        Some(p) => format!("{who} {p}"),
+        None => who.clone(),
+    };
+    let loc = |key: &str| {
+        place
+            .map(|p| format!("&{key}={}", enc(p)))
+            .unwrap_or_default()
+    };
+    vec![
+        LookUpOut {
+            site: "google_maps",
+            label: "Google Maps",
+            url: format!(
+                "https://www.google.com/maps/search/?api=1&query={}",
+                enc(&both)
+            ),
+        },
+        LookUpOut {
+            site: "yelp",
+            label: "Yelp",
+            url: format!(
+                "https://www.yelp.com/search?find_desc={}{}",
+                enc(&who),
+                loc("find_loc")
+            ),
+        },
+        LookUpOut {
+            site: "bbb",
+            label: "BBB",
+            url: format!(
+                "https://www.bbb.org/search?find_text={}{}",
+                enc(&who),
+                loc("find_loc")
+            ),
+        },
+    ]
 }
 
 #[derive(Serialize)]
@@ -98,8 +241,10 @@ pub struct ContractorOut {
     pub emergency: bool,
     pub licence: Option<CredentialOut>,
     pub insurance: Option<CredentialOut>,
-    /// Absent for limited members.
+    /// Absent for limited members (unless an owner allows it).
     pub private: Option<PrivateOut>,
+    /// Searches on review sites (opened outside the app).
+    pub look_up: Vec<LookUpOut>,
     pub jobs: usize,
     /// What they were paid, in the household's currency (minor units).
     pub spent: i64,
@@ -213,6 +358,63 @@ impl Api {
                 self.save_contractor(a)?;
                 ok(self.contractors()?)
             }),
+            "rate_contractor" => args(a).and_then(|a: RateArgs| {
+                self.rate_contractor(a)?;
+                ok(())
+            }),
+            "add_contractor_note" => args(a).and_then(|a: NoteArgs| {
+                let me = self.me()?;
+                if !me.role.can_edit_plan() {
+                    return Err(ApiError::invalid(
+                        "only household members can do this".to_string(),
+                    ));
+                }
+                let id: ContractorId = parse_id(&a.id, "contractor")?;
+                let _: Contractor = self.store.fetch(&id.to_string())?;
+                let text = a.text.trim().to_string();
+                if text.is_empty() {
+                    return Err(ApiError::invalid("write the note first".to_string()));
+                }
+                if text.chars().count() > 4000 {
+                    return Err(ApiError::invalid(
+                        "a note is at most 4,000 characters".to_string(),
+                    ));
+                }
+                let now = self.store.now();
+                self.store.append(&ContractorNote {
+                    id: ContractorNoteId::new(),
+                    contractor: id,
+                    by: me.id,
+                    at: now,
+                    text,
+                })?;
+                ok(())
+            }),
+            "remove_contractor_note" => args(a).and_then(|a: IdArgs| {
+                let me = self.me()?;
+                let id: ContractorNoteId = parse_id(&a.id, "note")?;
+                let n: ContractorNote = self.store.fetch(&id.to_string())?;
+                if n.by != me.id && me.role != Role::Owner {
+                    return Err(ApiError::invalid(
+                        "only whoever wrote a note, or an owner, can remove it".to_string(),
+                    ));
+                }
+                self.store
+                    .delete(EntityKind::ContractorNote, &id.to_string())?;
+                ok(())
+            }),
+            "contractor_settings" => self.contractor_settings().and_then(ok),
+            "set_contractor_settings" => args(a).and_then(|a: SettingsArgs| {
+                if self.me()?.role != Role::Owner {
+                    return Err(ApiError::invalid(
+                        "only an owner can change this".to_string(),
+                    ));
+                }
+                let mut h = self.household()?;
+                h.limited_see_opinions = a.limited_see_opinions;
+                self.store.put(&h)?;
+                ok(self.contractor_settings()?)
+            }),
             "delete_contractor" => args(a).and_then(|a: IdArgs| {
                 if !self.me()?.role.can_edit_plan() {
                     return Err(ApiError::invalid(
@@ -229,15 +431,139 @@ impl Api {
         })
     }
 
+    fn contractor_settings(&self) -> Result<ContractorSettingsOut, ApiError> {
+        Ok(ContractorSettingsOut {
+            limited_see_opinions: self.household()?.limited_see_opinions,
+            can_change: self.me()?.role == Role::Owner,
+        })
+    }
+
+    /// Whether this person sees the household's opinions (D-156).
+    fn sees_opinions(&self, me: &Member) -> Result<bool, ApiError> {
+        Ok(me.role.can_edit_plan()
+            || (me.role == Role::Limited && self.household()?.limited_see_opinions))
+    }
+
+    fn opinion_out(
+        &self,
+        c: &Contractor,
+        ratings: &[ContractorRating],
+        notes: &[ContractorNote],
+        me: &Member,
+    ) -> PrivateOut {
+        let o = contractors::opinion(c, ratings);
+        let mine = o.of(me.id);
+        let mut rs: Vec<RatingOut> = o
+            .ratings
+            .iter()
+            .map(|r| RatingOut {
+                member_id: Some(r.member.to_string()),
+                name: self.store.member_name(r.member),
+                rating: r.rating,
+                would_hire_again: r.would_hire_again,
+                at: Some(r.at),
+                mine: r.member == me.id,
+            })
+            .collect();
+        if let Some((rating, again)) = o.earlier {
+            rs.push(RatingOut {
+                member_id: None,
+                name: "Saved before ratings were per person".into(),
+                rating,
+                would_hire_again: again,
+                at: None,
+                mine: false,
+            });
+        }
+        let mut ns: Vec<NoteOut> = notes
+            .iter()
+            .filter(|n| n.contractor == c.id)
+            .map(|n| NoteOut {
+                id: Some(n.id.to_string()),
+                by: Some(self.store.member_name(n.by)),
+                at: Some(n.at),
+                text: n.text.clone(),
+                can_remove: n.by == me.id || me.role == Role::Owner,
+            })
+            .collect();
+        ns.sort_by_key(|n| std::cmp::Reverse(n.at));
+        if let Some(t) = c.private_notes.as_deref().filter(|t| !t.trim().is_empty()) {
+            ns.push(NoteOut {
+                id: None,
+                by: None,
+                at: None,
+                text: t.to_string(),
+                can_remove: false,
+            });
+        }
+        PrivateOut {
+            average: o.average,
+            count: o.count,
+            yes: o.yes,
+            no: o.no,
+            would_hire_again: o.would_hire_again(),
+            rating: mine.and_then(|r| r.rating),
+            my_would_hire_again: mine.and_then(|r| r.would_hire_again),
+            ratings: rs,
+            notes: ns,
+            can_rate: me.role.can_edit_plan(),
+        }
+    }
+
+    fn rate_contractor(&mut self, a: RateArgs) -> Result<(), ApiError> {
+        let me = self.me()?;
+        if !me.role.can_edit_plan() {
+            return Err(ApiError::invalid(
+                "only household members can do this".to_string(),
+            ));
+        }
+        let id: ContractorId = parse_id(&a.id, "contractor")?;
+        let _: Contractor = self.store.fetch(&id.to_string())?;
+        let rid = ContractorRating::id_for(id, me.id);
+        let old: Option<ContractorRating> = self.store.fetch(&rid.to_string()).ok();
+        let rating = match a.rating {
+            Some(0) => None,
+            Some(r @ 1..=5) => Some(r),
+            Some(_) => return Err(ApiError::invalid("a rating is 1 to 5".to_string())),
+            None => old.as_ref().and_then(|r| r.rating),
+        };
+        let again = match a.would_hire_again.as_deref() {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            Some("") => None,
+            Some(x) => return Err(ApiError::invalid(format!("'{x}' is not yes or no"))),
+            None => old.as_ref().and_then(|r| r.would_hire_again),
+        };
+        if old
+            .as_ref()
+            .is_some_and(|o| o.rating == rating && o.would_hire_again == again)
+        {
+            return Ok(());
+        }
+        let now = self.store.now();
+        self.store.put(&ContractorRating {
+            id: rid,
+            contractor: id,
+            member: me.id,
+            rating,
+            would_hire_again: again,
+            at: now,
+        })?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn contractor_out(
         &self,
         c: Contractor,
         jobs: &BTreeMap<ContractorId, Vec<contractors::Job>>,
         today: Date,
         me: &Member,
+        see_private: bool,
+        ratings: &[ContractorRating],
+        notes: &[ContractorNote],
     ) -> ContractorOut {
         let see_sensitive = me.role.can_see_sensitive();
-        let see_private = me.role.can_edit_plan();
         let cred = |x: Option<Credential>| {
             x.map(|x| {
                 let state = match x.expires {
@@ -265,6 +591,8 @@ impl Api {
             .as_ref()
             .is_some_and(|n| n.sensitivity == Sensitivity::Sensitive);
         let js = jobs.get(&c.id).map(Vec::as_slice).unwrap_or(&[]);
+        let private_out = see_private.then(|| self.opinion_out(&c, ratings, notes, me));
+        let links = look_up(&c);
         ContractorOut {
             id: c.id.to_string(),
             name: c.name,
@@ -282,14 +610,24 @@ impl Api {
             emergency: c.emergency,
             licence: cred(c.licence),
             insurance: cred(c.insurance),
-            private: see_private.then_some(PrivateOut {
-                rating: c.private_rating,
-                would_hire_again: c.would_hire_again,
-                notes: c.private_notes,
-            }),
+            private: private_out,
+            look_up: links,
             jobs: js.len(),
             spent: js.iter().map(|j| j.total).sum(),
         }
+    }
+
+    /// Everyone's ratings and notes, read only for someone who may see
+    /// them.
+    #[allow(clippy::type_complexity)]
+    fn opinions(
+        &self,
+        see: bool,
+    ) -> Result<(Vec<ContractorRating>, Vec<ContractorNote>), ApiError> {
+        if !see {
+            return Ok((vec![], vec![]));
+        }
+        Ok((self.store.list()?, self.store.list()?))
     }
 
     fn contractors(&self) -> Result<Vec<ContractorOut>, ApiError> {
@@ -297,10 +635,12 @@ impl Api {
         let p = self.first_property()?;
         let today = self.today_in(&p.time_zone)?;
         let jobs = contractors::jobs(&self.store)?;
+        let see = self.sees_opinions(&me)?;
+        let (ratings, notes) = self.opinions(see)?;
         let mut v: Vec<Contractor> = self.store.list()?;
         v.sort_by_key(|c| c.name.to_lowercase());
         Ok(v.into_iter()
-            .map(|c| self.contractor_out(c, &jobs, today, &me))
+            .map(|c| self.contractor_out(c, &jobs, today, &me, see, &ratings, &notes))
             .collect())
     }
 
@@ -373,8 +713,10 @@ impl Api {
             .collect();
         let currency = self.household()?.currency().to_string();
         let jobs_map = std::mem::take(&mut all);
+        let see_op = self.sees_opinions(&me)?;
+        let (ratings, notes) = self.opinions(see_op)?;
         Ok(ContractorPage {
-            contractor: self.contractor_out(c, &jobs_map, today, &me),
+            contractor: self.contractor_out(c, &jobs_map, today, &me, see_op, &ratings, &notes),
             jobs,
             currency,
             attachments,
@@ -416,19 +758,19 @@ impl Api {
             Some(w) => website(&w)?,
             None => old(|c| c.website.clone()),
         };
-        let rating = match a.private_rating {
-            Some(0) => None,
-            Some(r @ 1..=5) => Some(r),
-            Some(_) => return Err(ApiError::invalid("a rating is 1 to 5".to_string())),
-            None => existing.as_ref().and_then(|c| c.private_rating),
-        };
-        let again = match a.would_hire_again.as_deref() {
-            Some("yes") => Some(true),
-            Some("no") => Some(false),
-            Some("") => None,
-            Some(x) => return Err(ApiError::invalid(format!("'{x}' is not yes or no"))),
-            None => existing.as_ref().and_then(|c| c.would_hire_again),
-        };
+        // Ratings are per person now (D-156): the form's rating and "would
+        // hire again" are this person's own (saved below); the contractor's
+        // older shared fields are kept as they were.
+        if let Some(r) = a.private_rating
+            && r > 5
+        {
+            return Err(ApiError::invalid("a rating is 1 to 5".to_string()));
+        }
+        if let Some(x) = a.would_hire_again.as_deref()
+            && !matches!(x, "yes" | "no" | "")
+        {
+            return Err(ApiError::invalid(format!("'{x}' is not yes or no")));
+        }
         let c = Contractor {
             id: existing.as_ref().map(|c| c.id).unwrap_or_default(),
             name,
@@ -453,13 +795,26 @@ impl Api {
                 a.insurance_number,
                 a.insurance_expires,
             )?,
-            private_rating: rating,
+            private_rating: existing.as_ref().and_then(|c| c.private_rating),
             notes,
             emergency: a.emergency,
-            would_hire_again: again,
-            private_notes: keep_or(a.private_notes, |c| c.private_notes.clone()),
+            would_hire_again: existing.as_ref().and_then(|c| c.would_hire_again),
+            private_notes: existing.as_ref().and_then(|c| c.private_notes.clone()),
         };
         self.store.put(&c)?;
+        if a.private_rating.is_some() || a.would_hire_again.is_some() {
+            self.rate_contractor(RateArgs {
+                id: c.id.to_string(),
+                rating: a.private_rating,
+                would_hire_again: a.would_hire_again,
+            })?;
+        }
+        if let Some(t) = a.private_notes.filter(|t| !t.trim().is_empty()) {
+            self.call(
+                "add_contractor_note",
+                serde_json::json!({"id": c.id.to_string(), "text": t}),
+            )?;
+        }
         Ok(c.id)
     }
 }

@@ -456,6 +456,31 @@ impl Api {
         if let Some(v) = a.price {
             it.price = amount(v)?;
         }
+        if let Some(v) = a.insure.as_deref() {
+            it.insure = match v {
+                "yes" => Some(true),
+                "no" => Some(false),
+                "default" | "" => None,
+                x => {
+                    return Err(ApiError::invalid(format!(
+                        "'{x}' is not yes, no or default"
+                    )));
+                }
+            };
+        }
+        if let Some(c) = a.belonging.as_deref().map(str::trim) {
+            if c.is_empty() {
+                if housewright_core::inventory::is_belonging(it.category.as_deref()) {
+                    it.category = None;
+                }
+            } else if housewright_core::inventory::is_belonging(Some(c)) {
+                it.category = Some(c.to_string());
+            } else {
+                return Err(ApiError::invalid(format!(
+                    "'{c}' is not a belongings category"
+                )));
+            }
+        }
         if let Some(v) = a.value {
             it.value = amount(v)?;
         }

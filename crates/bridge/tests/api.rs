@@ -593,6 +593,14 @@ async fn contractors_and_their_private_fields_never_come_out() {
         .as_str()
         .unwrap()
         .to_string();
+    // Per-person ratings and dated household notes (D-156) as well.
+    api.call("rate_contractor", json!({"id": k, "rating": 2}))
+        .unwrap();
+    api.call(
+        "add_contractor_note",
+        json!({"id": k, "text": "PRIVATE-HOUSEHOLD-NOTE late again"}),
+    )
+    .unwrap();
     let t = api.call("today", Value::Null).unwrap();
     let task = t["tasks"]
         .as_array()

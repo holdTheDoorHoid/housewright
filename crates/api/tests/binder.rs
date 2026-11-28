@@ -178,7 +178,7 @@ fn demo() -> Demo {
             room: None,
             parent: None,
             name: "Heirloom silver".into(),
-            category: Some("other".into()),
+            category: Some("collections".into()),
             make: Some("SentrySafe".into()),
             model: None,
             serial: Some(Flagged::sensitive("SAFE-SN-00912".into())),
@@ -600,7 +600,7 @@ fn the_private_rating_is_never_printed() {
         .iter()
         .find(|c| c["name"] == "Ace Plumbing")
         .unwrap();
-    assert_eq!(ace["private"]["notes"], PRIVATE_NOTE);
+    assert_eq!(ace["private"]["notes"][0]["text"], PRIVATE_NOTE);
     assert_eq!(ace["private"]["would_hire_again"], false);
 }
 

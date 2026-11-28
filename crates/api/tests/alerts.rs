@@ -92,7 +92,8 @@ fn a_contractor_with_licence_rating_and_jobs() {
     );
     let c = &call(&mut a, "contractors", Value::Null)[0];
     assert_eq!(c["company"], "Ruiz Plumbing");
-    assert_eq!(c["private"]["notes"], "Fair and quick");
+    assert_eq!(c["private"]["notes"][0]["text"], "Fair and quick");
+    assert_eq!(c["private"]["notes"].as_array().unwrap().len(), 1);
     assert_eq!(c["licence"]["number"], "PL-4411");
 
     // A job: Done first (P1), then "who did it" and the cost.

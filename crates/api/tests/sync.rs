@@ -18,7 +18,10 @@ fn server() -> (String, std::path::PathBuf) {
         .unwrap()
         .port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let state = AppState::open(Config::new(&dir)).unwrap();
+    let mut cfg = Config::new(&dir);
+    // No downloads from the real CPSC in tests.
+    cfg.recalls.enabled = false;
+    let state = AppState::open(cfg).unwrap();
     std::thread::spawn(move || {
         tokio::runtime::Runtime::new()
             .unwrap()
@@ -257,5 +260,129 @@ fn restore_with_the_recovery_key_through_the_api() {
         call(&mut fresh, "sync_status", Value::Null)["role"],
         "owner"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+struct FakeCpsc;
+
+impl housewright_server::recalls::Fetch for FakeCpsc {
+    fn get(
+        &self,
+        _url: &str,
+        _etag: Option<&str>,
+        _lm: Option<&str>,
+    ) -> Result<housewright_server::recalls::Fetched, String> {
+        Ok(housewright_server::recalls::Fetched {
+            status: 200,
+            body: include_bytes!("../../core/tests/fixtures/cpsc/recalls-2026-10.json").to_vec(),
+            ..Default::default()
+        })
+    }
+}
+
+/// A server with the recall feed, filled from a stand-in CPSC (its own
+/// schedule points at a closed port, so it never reaches the real one).
+fn feed_server(on: bool) -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("hw-api-feed-{}", uuid::Uuid::now_v7()));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut cfg = Config::new(&dir);
+    cfg.recalls.enabled = on;
+    cfg.recalls.source = "http://127.0.0.1:9/RestWebServices/Recall".into();
+    cfg.recalls.every_ms = 24 * 60 * 60 * 1000;
+    let state = AppState::open(cfg).unwrap();
+    if on {
+        housewright_server::recalls::fetch_round(&state, &FakeCpsc, &|_| {}).unwrap();
+    }
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(serve(state, "", Listen::Plain(addr)))
+            .unwrap();
+    });
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    (format!("http://127.0.0.1:{port}"), dir)
+}
+
+fn synced_device(url: &str) -> Api {
+    let mut a = api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    let _ = url;
+    a
+}
+
+#[test]
+fn recalls_come_from_the_feed_and_fall_back_when_it_is_stale_or_off() {
+    let (url, dir) = feed_server(true);
+    let mut a = synced_device(&url);
+    let id = call(&mut a, "add_from_template", json!({"template": "furnace"}))["item_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &mut a,
+        "update_item",
+        json!({"id": id, "name": "Space heater", "make": "Dreo", "model": "DR-HSH015"}),
+    );
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    // Without sync on this device the plan would be a direct download;
+    // with it, the feed comes first and nothing is fetched from the CPSC.
+    let r = call(&mut a, "set_recalls", json!({"on": true}));
+    assert_eq!(r["source"]["sync"], true);
+    assert!(r["source"]["direct_reason"].is_null());
+    assert!(r["next"].as_array().unwrap().is_empty());
+    let r = call(&mut a, "recall_check", json!({"force": true}));
+    assert_eq!(r["stored"], 7, "{r}");
+    assert_eq!(r["matches"].as_array().unwrap().len(), 1);
+    assert!(r["source"]["feed_ok_at"].is_string());
+    assert!(r["next"].as_array().unwrap().is_empty());
+    // The server's copy four days old: this device also fetches directly.
+    let mut cs: Value =
+        serde_json::from_str(&a.store().meta("recalls_check").unwrap().unwrap()).unwrap();
+    let four_days_ago = jiff::Timestamp::now().as_millisecond() - 4 * 86_400_000;
+    cs["feed_fetched_ms"] = json!(four_days_ago);
+    a.store()
+        .set_meta("recalls_check", &cs.to_string())
+        .unwrap();
+    let then = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::from_millisecond(four_days_ago).unwrap())
+        .date();
+    a.store()
+        .set_meta("recalls_feed_covers_to", &then.to_string())
+        .unwrap();
+    let r = call(&mut a, "recalls", Value::Null);
+    assert_eq!(r["source"]["direct_reason"], "feed_stale");
+    assert!(!r["next"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A server without the feed: straight to the direct download.
+    let (url, dir) = feed_server(false);
+    let mut b = synced_device(&url);
+    call(
+        &mut b,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ben's laptop"}),
+    );
+    call(&mut b, "set_recalls", json!({"on": true}));
+    let r = call(&mut b, "recall_check", json!({"force": true}));
+    assert_eq!(r["source"]["direct_reason"], "feed_off");
+    assert!(!r["next"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

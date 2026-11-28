@@ -50,6 +50,13 @@ struct Args {
     /// How often to download new recalls, in minutes.
     #[arg(long, env = "HW_RECALL_EVERY_MINUTES", default_value_t = 60)]
     recall_every_minutes: u64,
+    /// Where to download recalls from (for testing against a stand-in;
+    /// the default is the CPSC Recalls API).
+    #[arg(long, env = "HW_RECALL_SOURCE", hide = true)]
+    recall_source: Option<String>,
+    /// Pause between requests during the first download, in milliseconds.
+    #[arg(long, env = "HW_RECALL_PAUSE_MS", hide = true)]
+    recall_pause_ms: Option<u64>,
 }
 
 #[tokio::main]
@@ -61,6 +68,12 @@ async fn main() {
     cfg.quota_bytes = a.household_quota_mb.saturating_mul(1024 * 1024);
     cfg.recalls.enabled = !a.no_recall_feed;
     cfg.recalls.every_ms = a.recall_every_minutes.max(5).saturating_mul(60_000);
+    if let Some(s) = a.recall_source.filter(|s| !s.is_empty()) {
+        cfg.recalls.source = s;
+    }
+    if let Some(p) = a.recall_pause_ms {
+        cfg.recalls.pause_ms = p;
+    }
     cfg.registration_token = if a.open_registration {
         None
     } else if let Some(t) = a.registration_token.filter(|t| !t.is_empty()) {

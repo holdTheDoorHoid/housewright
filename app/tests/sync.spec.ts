@@ -18,7 +18,7 @@ let dataDir = '';
 let server: ChildProcess | null = null;
 
 async function startServer() {
-  server = spawn(BIN, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', dataDir, '--registration-token', TOKEN], {
+  server = spawn(BIN, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', dataDir, '--registration-token', TOKEN, '--no-recall-feed'], {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   for (let i = 0; i < 100; i++) {
