@@ -65,19 +65,21 @@ Required fields are in **bold**.
 
 | Kind | Fields |
 |---|---|
-| `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial) |
+| `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial), limited_see_opinions (version 9: `true` lets limited members see contractor ratings and notes, D-155) |
 | `member` | **id**, **name**, **role** (`owner`, `member`, `limited`), kind (version 5: `home_assistant` for the Home Assistant bridge, D-122; absent for people), contact (wrapped), reminders `{quiet_hours: {start, end}, maintenance_window: {days, start, end}}` (times as `"HH:MM:SS"`, days as weekday names; D-59) |
 | `property` | **id**, **name**, **time_zone**, **climate** `{hemisphere: north/south, first_frost_doy, last_frost_doy, hard_freeze}`, address (wrapped) |
 | `floor` | **id**, **property**, **name**, level, background (version 6: `{attachment, at: {x, y}, width, opacity}`, a picture of an existing plan to trace over; `at` is its top-left corner and `width` its real-life width, in plan millimetres; `opacity` 0 to 100) |
 | `room` | **id**, **property**, **name**, floor, outline (version 6: the room's shape on its floor's plan, a list of `{x, y}` corners in plan millimetres; a simple polygon) |
-| `item` | **id**, **property**, **name**, room, parent (item id), category, make, model, serial (wrapped), purchased, installed, warranty `{expires, months, register_url, provider, transferable, reference (wrapped)}` (version 7: `months` is the warranty's length when given as one, counted from the earlier of `installed` and `purchased`, and `expires` is then worked out from it; `register_url` is an https link), location_note (wrapped), template, extra_fields, custom, sensitivity, price, value (version 7: Money, what it cost and the household's own estimate of what it is worth now), family (version 8: the appliance library model family the person confirmed, `"<brand>/<family>"` such as `"rheem/endeavor-central-ac"`, or `"none"` when they said none of the suggestions fit; D-149) |
+| `item` | **id**, **property**, **name**, room, parent (item id), category, make, model, serial (wrapped), purchased, installed, warranty `{expires, months, register_url, provider, transferable, reference (wrapped)}` (version 7: `months` is the warranty's length when given as one, counted from the earlier of `installed` and `purchased`, and `expires` is then worked out from it; `register_url` is an https link), location_note (wrapped), template, extra_fields, custom, sensitivity, price, value (version 7: Money, what it cost and the household's own estimate of what it is worth now), family (version 8: the appliance library model family the person confirmed, `"<brand>/<family>"` such as `"rheem/endeavor-central-ac"`, or `"none"` when they said none of the suggestions fit; D-149), insure (version 9: `true` or `false`, whether it is in the insurance inventory; absent follows the default: on for a belongings `category` or a thing with a price or value, D-163). Version 9 belongings use one of these `category` values and no template: `furniture`, `electronics`, `small_appliances`, `jewellery`, `art`, `tools`, `bikes_sports`, `instruments`, `collections`, `clothing`, `books_media`, `kitchenware`, `belongings_other` |
 | `template` | the template, exactly as in `templates/README.md` |
 | `task` | **id**, **property**, **title**, **owner** (member id), **priority**, **schedule**, **start** (date), item, room, window, steps, why `{text, source, link}` (version 8: `link`, an https page the advice comes from, set for manufacturer guidance), minutes, completion_fields, template `{template, task}`, active, paused, not_applicable, guidance (version 8: `{family, follows: "maker" or "generic"}`, the person's choice between the manufacturer's and the usual advice for this task, D-150) |
 | `completion` | **id**, **task**, **by**, **at**, notes (wrapped), cost, values, contractor, attachments, voids, done_by (version 5: the member it was done for, when `by` is the Home Assistant bridge) |
 | `snooze` | **id**, **task**, **by**, **at**, **until** (date), reason |
 | `meter` | **id**, **key**, **name**, **unit**, item |
 | `meter_reading` | **id**, **meter**, **at**, **value**, **by** |
-| `contractor` | **id**, **name**, trades, phone, email, licence and insurance `{number (wrapped), expires}`, private_rating (1-5), notes (wrapped), emergency (version 4: `true` puts them on the binder's emergency page), company, website, service_area, would_hire_again (`true`/`false`), private_notes (version 7). `private_rating`, `would_hire_again` and `private_notes` are the household's private opinion (D-136): never printed, never sent to Home Assistant or a server extra. They are in a full export, which is the household's own data. |
+| `contractor` | **id**, **name**, trades, phone, email, licence and insurance `{number (wrapped), expires}`, private_rating (1-5), notes (wrapped), emergency (version 4: `true` puts them on the binder's emergency page), company, website, service_area, would_hire_again (`true`/`false`), private_notes (version 7). `private_rating`, `would_hire_again` and `private_notes` are the household's private opinion (D-136): never printed, never sent to Home Assistant or a server extra. They are in a full export, which is the household's own data. From version 9 ratings are per person (`contractor_rating`) and notes are dated household notes (`contractor_note`); these three fields are kept and still count (D-162). |
+| `contractor_rating` | (version 9) **id**, **contractor**, **member**, **at**, rating (1-5), would_hire_again (`true`/`false`). One per person and contractor; the id is derived from the two (D-162). The household's opinion: never printed or sent outside the household. |
+| `contractor_note` | (version 9) **id**, **contractor**, **by**, **at**, **text**. Append-only; removed with a tombstone. Like `contractor_rating`, never printed or sent outside the household. |
 | `attachment` | **id**, **sha256** (hex), **name**, **media_type**, **size**, **kind** (`manual`, `receipt`, `warranty`, `photo`, `other`), **about** `{kind, id}`, sensitivity, thumb_sha256 (hex, photos), width, height (pixels), by (member id), at (instant), source (version 8: the https link a manual was downloaded from, D-151) |
 | `note` | **id**, **about** `{kind, id}`, **by**, **at**, **text** (wrapped). A note about a `property`, `room` or `item` is a "quirk only you know", printed in the house binder (main volume, or the sealed volume when sensitive). |
 | `fact` | **id**, **property**, **category** (`shutoffs`, `sizes`, `finishes`, `access`, `utilities`, `other`), **label**, **value**, **sensitivity**, key (the suggested question it answers, e.g. `water_main`; `sealed_volume_location` is where the binder's sealed volume is kept, always normal so the main binder can print it), room, pin (version 6: the `plan_pin` showing where it is) |
@@ -227,7 +229,9 @@ synced household (merging it back) is not supported.
 
 The downloaded US recall list (`recall_cache`, D-141) is public data kept
 on one device only: it is not in an export or a backup, is not synced, and
-is downloaded again when needed.
+is downloaded again when needed. So are the device's recall check state
+and its record of which recall notifications it has planned (`meta` keys
+`recalls_check`, `recalls_pushes`, `recalls_alert_list`; D-160, D-161).
 
 The appliance library (D-147, D-148) is not household data either: the
 copy that came with the app is part of the program, and a downloaded
@@ -286,3 +290,12 @@ removes one, or adds a new kind bumps `version`.
   version 7 program refuses a version 8 file, and when it saves a thing or
   a task it does not know the new fields, so its save clears them: every
   device in a household should run this version.
+- **Version 9** (Phase 9b) added the `contractor_rating` and
+  `contractor_note` kinds (storage schema 8) and optional fields
+  `item.insure` and `household.limited_see_opinions` (D-165). Version 1 to
+  8 files import unchanged (the Phase 2 and Phase 3 fixtures still import
+  in the core's tests). A thing from an older file has no `insure`, so it
+  follows the default: a thing with no price, value or belongings kind is
+  no longer in the insurance inventory until switched on. A version 8
+  program refuses a version 9 file and cannot apply the new kinds over
+  sync; every device in a household should run this version.

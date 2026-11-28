@@ -1,6 +1,6 @@
 <script lang="ts">
   import { call, type Suggestion, type SuggestionAnswer } from '../lib/api';
-  import { refresh, toast } from '../lib/state.svelte';
+  import { go, refresh, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
 
   let { suggestion }: { suggestion: Suggestion } = $props();
@@ -10,6 +10,12 @@
     busy = true;
     try {
       const out = await call('answer_suggestion', { key: suggestion.key, answer: a });
+      // "Add the model": open the thing with its label reader (D-153).
+      if (a === 'added' && suggestion.action.kind === 'add_model') {
+        refresh();
+        go(`#/thing/${suggestion.action.item}/label`);
+        return;
+      }
       const text =
         a === 'added'
           ? out.switched_on.length > 0

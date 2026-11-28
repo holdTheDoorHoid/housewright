@@ -110,6 +110,19 @@ starts from Home Assistant's Debian base image (Apache-2.0) and installs
 
 No new Rust or JavaScript libraries were added in Phase 9.
 
+### Phase 9b
+
+- The sync server now downloads the same CPSC list itself and serves it to
+  its households' devices (D-154); the data and its licence are unchanged.
+  It keeps a copy in the server's database, never in a repository.
+- No new third-party libraries: the server now uses `ureq` (MIT OR
+  Apache-2.0, already used by the sync client since Phase 6), `jiff` and
+  `sha2` (already in the workspace). The new `housewright-recalls` crate
+  is our own (AGPL-3.0-only).
+- Google Maps, Yelp and the Better Business Bureau are only linked to (a
+  search opened outside the app, D-156); no data, logos or ratings from
+  them are used or stored.
+
 ## Library hookup: the Housewright appliance library
 
 - **Housewright appliance library**, by Housewright appliance library

@@ -4,7 +4,7 @@ export type Route =
   | { name: 'today' }
   | { name: 'task'; id: string; sheet?: 'reschedule' | 'details' }
   | { name: 'things' }
-  | { name: 'thing'; id: string }
+  | { name: 'thing'; id: string; edit?: 'edit' | 'label' | null }
   | { name: 'add' }
   | { name: 'history' }
   | { name: 'settings' }
@@ -23,6 +23,7 @@ export type Route =
   | { name: 'warranties' }
   | { name: 'recalls' }
   | { name: 'insurance' }
+  | { name: 'inventory'; add: boolean }
   | { name: 'plans'; floor: string | null; pin: string | null; place: string | null };
 
 export function parse(hash: string): Route {
@@ -39,7 +40,9 @@ export function parse(hash: string): Route {
     case 'things':
       return { name: 'things' };
     case 'thing':
-      return parts[1] ? { name: 'thing', id: parts[1] } : { name: 'things' };
+      return parts[1]
+        ? { name: 'thing', id: parts[1], edit: parts[2] === 'edit' || parts[2] === 'label' ? parts[2] : null }
+        : { name: 'things' };
     case 'add':
       return { name: 'add' };
     case 'history':
@@ -76,6 +79,8 @@ export function parse(hash: string): Route {
       return { name: 'recalls' };
     case 'insurance':
       return { name: 'insurance' };
+    case 'inventory':
+      return { name: 'inventory', add: parts[1] === 'add' };
     case 'plans':
       // #/plans, #/plans/<floor>, #/plans/<floor>/pin/<pin>, #/plans/place/<thing>
       if (parts[1] === 'place') return { name: 'plans', floor: null, pin: null, place: parts[2] ?? null };
@@ -126,5 +131,6 @@ export function noticeHash(open: string): string {
   const [kind, id] = open.split('/');
   if (kind === 'item' && id) return `#/thing/${id}`;
   if (kind === 'contractor' && id) return `#/contractor/${id}`;
+  if (kind === 'recall') return '#/recalls';
   return '#/';
 }

@@ -36,7 +36,8 @@ lets the server stay unable to read anything (D-14).
 | `crates/crypto` | Device keys, the household key chain, HPKE key envelopes, encrypted signed batches and files, the roster, signed requests, pairing, the recovery key (D-15, D-89 to D-94). |
 | `crates/sync` | The sync client: push, pull, files, pairing, removal, recovery (D-97). Hybrid logical clocks and merge stay in the core. |
 | `crates/binder` | The house binder (D-40 to D-43, D-80 to D-88): gathers one property's data, redacts it for the main volume, builds the editions as a document model, typesets them with an embedded Typst (fonts compiled in, no file system or network), fingerprints sections for reprints. Also the insurance inventory PDF and CSV (D-143). |
-| `crates/server` | The sync relay: stores and relays ciphertext only (Phase 6); later share links and paid extras. |
+| `crates/server` | The sync relay: stores and relays ciphertext only (Phase 6); also downloads the public US recall list on a schedule and serves it as a feed by cursor (D-154, D-158, D-159); later share links and paid extras. |
+| `crates/recalls` | The public recall list shared by devices and the server: the compact `Recall`, CPSC parsing and date windows, the feed's page format and checks, and when a device checks and from where (D-158, D-160). Pure; nothing about any household. |
 | `crates/cli` | A command-line front end over the core, for testing and for power users. |
 | `app/` | Svelte interface and Tauri 2 shell (Android, iOS, desktop); `app/src-tauri/plugins/reminders` holds Android reminders (D-62). |
 | `web/` | The API compiled to WebAssembly (SQLite on OPFS in a worker, D-61); the interface's web mode loads it. |
@@ -303,6 +304,48 @@ binder::insurance (Inventory -> Document with Block::Inventory -> Typst; CSV)
 - **Private contractor fields** stay inside the core and the app's own
   screens: the binder's `gather` drops them (`Contractor::without_private`),
   and the bridge never reads contractors.
+
+## Recalls, ratings and the inventory (Phase 9b)
+
+```
+housewright-recalls  (Recall, parse_cpsc, windows; feed::{FeedPage, read_page,
+                      check_recall}; check::plan: feed hourly / CPSC ~daily / stale)
+   │                         │
+   │                server::recalls (fetch_round on a schedule -> table `recalls`
+   │                             with a growing seq; GET /v1/recalls?since=N)
+   │                         │
+core::recalls (matching; tier: Alert / Quiet / nothing; wants_model)
+sync::SyncClient::recall_feed (signed GET, checked page)
+   │
+api::recalls (recalls, recall_check, recall_import, recall_check_background,
+              recall_pushes -> reminder_plan)
+api::contractors (rate_contractor, notes, look_up links, limited setting)
+api::inventory (inventory, add_belonging); update_item: insure, belonging
+binder::insurance (follows core::inventory::insured)
+```
+
+- **Which list.** `check::plan` (pure, "now" a parameter) decides per
+  call: the feed when the household syncs (at most hourly), the CPSC
+  directly when it does not, when the server has no feed, or when the
+  server's copy is three days old (at most every 20 hours). The front end
+  (`app/src/lib/recalls.ts`) runs `recall_check` (the feed, inside the
+  core through the sync transport) and then, if the core says so, fetches
+  `next` from the CPSC itself as before. Android's daily alarm
+  (`RecallReceiver`) calls `recall_check_background`, which does both in
+  Rust through the same transport (`SyncClient::get_public`), then
+  re-plans reminders.
+- **Tiers and the one notification.** `recalls()` works out the matches
+  and keeps the strong ones' keys in device meta; `recall_pushes`, part of
+  `reminder_plan`, gives each strong match on this person's things one
+  moment (stored in device meta the first time) and plans it until it has
+  passed. Quiet matches are grouped per thing and never planned.
+- **Ratings** are separate records (`ContractorRating`, one per person by
+  a derived id; `ContractorNote`, append-only), folded by
+  `core::contractors::opinion` into the household score; D-138's licence
+  reminders use its "would hire again".
+- **The inventory flag** is `item.insure` over `core::inventory::insured`'s
+  default (a belonging, or a price or value); the binder's insurance
+  inventory skips things it leaves out and counts them on the cover.
 
 ## The appliance library (library hookup)
 

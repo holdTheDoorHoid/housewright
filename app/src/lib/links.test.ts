@@ -21,6 +21,7 @@ describe('links that leave the app', () => {
   it('sends notices to what they are about', () => {
     expect(noticeHash('item/abc')).toBe('#/thing/abc');
     expect(noticeHash('contractor/k1')).toBe('#/contractor/k1');
+    expect(noticeHash('recall/abc')).toBe('#/recalls');
     expect(noticeHash('nonsense')).toBe('#/');
   });
 });

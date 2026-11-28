@@ -11,7 +11,27 @@ export const CATEGORY_LABELS: Record<string, string> = {
   yard: 'Yard, garden and pool',
 };
 
+/** The belongings categories (D-157). Must match `BELONGINGS` in
+ * crates/core/src/inventory.rs (a vitest checks it). */
+export const BELONGINGS: [string, string][] = [
+  ['furniture', 'Furniture'],
+  ['electronics', 'Electronics'],
+  ['small_appliances', 'Small appliances'],
+  ['jewellery', 'Jewellery and watches'],
+  ['art', 'Art and decor'],
+  ['tools', 'Tools and equipment'],
+  ['bikes_sports', 'Bikes and sports gear'],
+  ['instruments', 'Musical instruments'],
+  ['collections', 'Collections'],
+  ['clothing', 'Clothing (a total)'],
+  ['books_media', 'Books and media'],
+  ['kitchenware', 'Kitchenware'],
+  ['belongings_other', 'Other belongings'],
+];
+
 export function categoryLabel(key: string | null | undefined): string {
+  const b = BELONGINGS.find(([id]) => id === key);
+  if (b) return b[1];
   const k = key ?? 'general';
   return CATEGORY_LABELS[k] ?? k.replaceAll('_', ' ');
 }

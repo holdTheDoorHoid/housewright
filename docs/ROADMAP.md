@@ -15,6 +15,7 @@ assumption early. Status as of 2026-11-28.
 | 7 | Home Assistant | Tasks as HA to-do/calendar/sensors, HA meters and events trigger tasks, device import, server as add-on | built on branch `phase-7-home-assistant` (2026-11-28): Rust bridge, Python integration (D-117), add-on files; Rust, Python (against the real bridge, HA 2026.10.4) and browser (Playwright) checks; the add-on image is not built or run yet; see below |
 | 8 | Floor plans | Stage A: rooms on a grid, floors, item pins. Stage B: measured walls, angles, windows, area, PDF | built on branch `phase-8-floor-plans` (2026-11-28): Stage A and Stage B, binder pages, Rust, web (Playwright) and Android emulator touch checks; see below |
 | 9 | Contractors and alerts | Contractor records and job history, warranty expiry, CPSC recall checks, insurance export, binder editions (handover, succession) | built on branch `phase-9-contractors` (2026-11-28): contractors with private fields and job history, warranties and notices, on-device CPSC recall checks (web included: the API allows any origin), insurance inventory PDF and CSV; Rust, web (Playwright) and Android emulator checks; see below |
+| 9b | Recalls, ratings, inventory | The owner's answers to Q-18 to Q-22: tiered recall alerts with one notification, a recall feed from the sync server and automatic checks, household contractor ratings and look-up links, the master inventory with belongings and an insurance flag | built on branch `phase-9b-recalls-ratings-inventory` (2026-11-28): see "Phase 9b notes" below |
 | — | Library hookup | The appliance library (D-127 to D-129) in the app: shipped offline, optional updates, matching from make and model, the manufacturer's section on a thing, manual saving | built on branch `library-hookup` (2026-11-28): see "Library hookup notes" below |
 | 10 | iOS | Apple account, Mac/cloud builds, App Store | |
 | 11 | Hosted + extras | Paid hosting, opt-in disclosure extras (email/SMS reminders, recalls), AI label reading, share links for contractors and tenants | |
@@ -531,3 +532,57 @@ Not built: whole new tasks a family might add (the library has none yet);
 a family on a Home Assistant import (the thing's page asks, Q-27);
 templates moving to the library repository (D-128, later); signed
 releases (Q-24).
+
+## Phase 9b notes
+
+Built on branch `phase-9b-recalls-ratings-inventory` (2026-11-28): the
+owner's answers D-153 to D-157 and the build's D-158 to D-165; new owner
+questions Q-28 to Q-33. What is sent where:
+[SECURITY.md](SECURITY.md#phase-9b-the-recall-feed-household-ratings-outside-look-ups-d-153-to-d-165);
+the server option: [SELF-HOSTING.md](SELF-HOSTING.md#the-recall-feed);
+the stored shapes: [FILE-FORMAT.md](FILE-FORMAT.md), version 9.
+
+- **Recall tiers** (D-153): a recall that names a thing's model (or its
+  series, brand matching) is a card and one notification, once, in the
+  person's maintenance window and out of quiet hours, with the hazard,
+  what to do and the official notice; a thing whose model is recorded
+  and not named gets nothing; a thing with a brand and no model gets one
+  quiet card (no notification) for all its brand-and-kind recalls, with
+  "Photograph the label", "Type the model" and "None of these are mine".
+  Things with a brand and no model are also asked about, one at a time,
+  in the weekly suggestion slot and on their own page.
+- **The recall feed** (D-154, D-158, D-159): `housewright-server`
+  downloads the CPSC list hourly (configurable, conditional requests,
+  back-off; `--no-recall-feed` to switch off) and serves pages by cursor
+  to signed devices; the devices check every page and match on the
+  device. A small shared crate, `crates/recalls`, holds the format.
+- **Automatic checks** (D-160): with sync, the feed about hourly while the
+  app is open; without sync, or when the server has no feed or its copy
+  is three days old, the CPSC directly about once a day; on Android also
+  a daily inexact alarm (`RecallReceiver`) that checks in the background
+  and re-plans reminders.
+- **Household ratings** (D-155, D-162): each person's rating and "would
+  hire again", the household score, dated household notes; limited
+  members see them only when an owner switches it on (Contractors). Still
+  never printed or sent to Home Assistant.
+- **Look-up links** (D-156): Google Maps, Yelp and BBB searches from the
+  contractor's page, opened outside the app; nothing fetched or stored.
+- **Master inventory** (D-157, D-163): Home, Master inventory: every
+  thing with filters (room, kind, value, listed or not) and totals; "Add
+  a belonging" (thirteen kinds, no tasks; photo, value, receipt, make,
+  model and serial optional; "Save and add another"); an "Insure" switch
+  per thing (on for belongings and things with a price or value), also
+  on the thing's edit form; the insurance PDF and CSV follow it and the
+  cover says how many things are not listed.
+- Storage schema 8, export version 9 (D-165); older files import.
+
+Verified: see the "Verified" line in the report of this build (Rust
+format, clippy native and wasm, tests, cargo deny; svelte-check, vitest,
+the web build and Playwright including `app/tests/phase9b.spec.ts`);
+screenshots in `docs/phase-9b-evidence/`.
+
+Not built: Q-29's weekly spot check of the feed against the CPSC; one
+notification per person rather than per device (Q-30); live outside
+ratings (Q-28); attaching a photo from the master inventory's list (the
+quick form takes one when adding; afterwards on the thing's page).
+

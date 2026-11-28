@@ -566,6 +566,65 @@ through the reminders plugin's `open_link`, which accepts only `tel:`
 (dialer, nothing dialled), `mailto:` and `http(s):`; stored warranty
 registration links must be https with a real host.
 
+### Phase 9b: the recall feed, household ratings, outside look-ups (D-153 to D-165)
+
+This section supersedes the paragraph above that says recalls are not
+proxied through the sync server, and the description of private
+contractor fields.
+
+**Where a device's recall list comes from, and what each party learns.**
+
+| Path | Request | What the other side can learn |
+|---|---|---|
+| Device → its sync server (household syncs, D-154) | `GET /v1/recalls?since=<number>`, signed with the device's key like every sync request; no body; any other query parameter is refused by the server | that a device of this household checks recalls, how often, and how far through the feed it is (the cursor). Nothing about any thing: matching happens on the device. |
+| Sync server → CPSC (on its own schedule, D-159) | `GET https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDateStart=…&RecallDateEnd=…`, user agent "Housewright sync server (recall feed)", optional `If-None-Match` / `If-Modified-Since`, no cookies | that a server at this address downloads recalls hourly. Nothing about any household: the request is the same whoever uses the server. |
+| Device → CPSC directly (no sync, no feed, or the feed stale for three days; D-160) | as before (D-141): two dates and the format, `credentials: 'omit'`, no referrer | as before: this IP address checks recalls, and when. On Android the background check uses the app's own HTTP client with no cookies. |
+
+The server keeps only public recall notices (table `recalls`, and its
+download state in `recall_state`); `crates/sync/tests/recall_feed.rs`
+syncs a household with a thing whose make and model are distinctive,
+asks the feed, and checks that the one request carried only the cursor,
+no body and no header naming the thing, and that no file the server keeps
+contains its name or model. A device with recall checks off never asks.
+
+**What a device does not take on trust from the feed (D-158).** The page
+size (2 MB at most), its version, a cursor that never goes backwards,
+no repeated recall, every field's length and every list's size, the
+recall number's form, and an official link that must be https on
+`cpsc.gov` or `saferproducts.gov` (so a feed cannot point people at
+another site); and a SHA-256 of the recalls. The checksum comes from the
+server itself, so it catches damage, not a server that lies: a hostile
+or broken server could hold recalls back (the device falls back to the
+CPSC only when the server's own "last downloaded" date is old, which a
+lying server could fake) or invent one (shown with a link to a cpsc.gov
+page that does not exist). Q-29 proposes a weekly spot check against the
+CPSC. The server is the household's own (or the hosted one they chose),
+and it never sees the household's data either way. The recall
+notification (D-161) is planned on the device from the matched data, like
+any reminder.
+
+**Household ratings and notes (D-155, D-162).** Each person's rating and
+every household note are ordinary records (`contractor_rating`,
+`contractor_note`), end-to-end encrypted in sync and readable by every
+device of the household, like every record. Owners and members see them;
+limited members' screens do not get them unless an owner switches
+`limited_see_opinions` on, which is a screen rule, not cryptography (D-98,
+Q-10). The binder still never prints them (its gathering does not read
+these kinds; `crates/api/tests/binder.rs` saves a rating and a note
+through the app's own command and looks for them in every edition), the
+insurance inventory never includes contractors, and the Home Assistant
+bridge never reads them (`crates/bridge/tests/api.rs` saves a rating and
+a note and checks no bridge answer contains them).
+
+**Outside look-ups (D-156).** "Google Maps", "Yelp" and "BBB" on a
+contractor's page are links built on the device from the contractor's
+(or company's) name and the area they work in; nothing is fetched, and
+nothing comes back into the app. Opening one shows that search, and
+whatever those sites learn from a normal visit (cookies, IP address), to
+that site; the page says so. The household's own address is never used.
+No content security policy change was needed (the links open outside the
+app).
+
 ### Library hookup: library updates and manual downloads (D-148, D-151)
 
 **Library updates send nothing about the household.** "Get appliance
@@ -624,6 +683,13 @@ downloads do not go through the WebView at all.
 
 ### Known weaknesses and open questions
 
+- **The recall feed is trusted for completeness.** A sync server that
+  lies can hold recalls back or invent well-formed ones (D-158, Q-29);
+  the device checks shape, size, links and damage only. It never learns
+  what anyone owns.
+- **Feed requests show activity.** A server sees when each device asks
+  the recall feed, so it can tell that a household has recall checks on
+  and when its devices are used.
 - **The Home Assistant machine holds the keys.** A bridge is a full
   member device (see above). Encrypting its database at rest would protect
   only against a stolen disk, not against someone who controls Home

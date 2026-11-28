@@ -1,5 +1,6 @@
 <script lang="ts">
   import { autoCheckLibrary } from './lib/library';
+  import { autoCheckRecalls } from './lib/recalls';
   import { onMount } from 'svelte';
   import { connect, call, onCommand, ApiFailure, type Status } from './lib/api';
   import { changed, startSync } from './lib/sync';
@@ -30,6 +31,7 @@
   import Warranties from './screens/Warranties.svelte';
   import Recalls from './screens/Recalls.svelte';
   import Insurance from './screens/Insurance.svelte';
+  import Inventory from './screens/Inventory.svelte';
 
   let fatal = $state<{ text: string; locked: boolean } | null>(null);
 
@@ -50,6 +52,9 @@
       void startSync();
       // Weekly, only when switched on in Settings (D-148).
       void autoCheckLibrary();
+      // While recall checks are on: the sync server's feed about hourly, or
+      // the CPSC about daily (D-154). Quiet unless something is found.
+      void autoCheckRecalls();
     }
   }
 
@@ -86,7 +91,7 @@
       ? 'today'
       : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan'
         ? 'things'
-        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance'].includes(app.route.name)
+        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory'].includes(app.route.name)
           ? 'home'
           : app.route.name === 'sync' || app.route.name === 'home-assistant'
             ? 'settings'
@@ -115,7 +120,7 @@
     {#if app.route.name === 'today'}<Today />
     {:else if app.route.name === 'task'}{#key app.route.id}<TaskDetail id={app.route.id} sheet={app.route.sheet} />{/key}
     {:else if app.route.name === 'things'}<Things />
-    {:else if app.route.name === 'thing'}{#key app.route.id}<Thing id={app.route.id} />{/key}
+    {:else if app.route.name === 'thing'}{#key `${app.route.id}/${app.route.edit ?? ''}`}<Thing id={app.route.id} edit={app.route.edit ?? null} />{/key}
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />
     {:else if app.route.name === 'settings'}<Settings />
@@ -134,6 +139,7 @@
     {:else if app.route.name === 'warranties'}<Warranties />
     {:else if app.route.name === 'recalls'}<Recalls />
     {:else if app.route.name === 'insurance'}<Insurance />
+    {:else if app.route.name === 'inventory'}{#key app.route.add}<Inventory add={app.route.add} />{/key}
     {:else if app.route.name === 'plans'}{#key `${app.route.floor}/${app.route.place}`}<Plans floorId={app.route.floor} pinId={app.route.pin} placeItem={app.route.place} />{/key}
     {/if}
   </main>

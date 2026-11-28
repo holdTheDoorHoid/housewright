@@ -1467,6 +1467,188 @@ No storage migration was needed. Export version 8 adds `item.family`,
 `task.guidance`, `task.why.link` and `attachment.source`; version 7 and
 older files import unchanged.
 
+## Phase 9b: recalls, ratings and the inventory (2026-11-28)
+
+The owner answered Q-18 to Q-22 on 2026-11-28. D-153 to D-157 record those
+answers (*Owner*); D-158 onwards are the build's own design choices
+(*Proposed*).
+
+**D-153 Recall alerts are tiered (Owner).** Answers Q-18 and Q-19;
+refines D-141 and D-142.
+- The thing has a model and a recall names that exact model, or the
+  model fits a recalled series by a confirmed match (the brand matching
+  too): a real notification on the reminder channel, respecting quiet
+  hours, once per recall per thing, saying the hazard, what to do and
+  where the official notice is (P9).
+- The thing has a model and no recall names it: nothing, even when the
+  brand and kind of thing match (no "maybe" noise).
+- The thing has no model and a recall matches its brand and kind: a
+  quieter notice in the app only (no notification), one card per thing
+  (not one per recall), with a prompt to add the exact model ("photograph
+  the label", the existing label reader) that explains that the model
+  stops unrelated recall notices.
+- A gentle, one-time prompt on things with a brand but no model, even
+  before any recall, so recalls can be matched exactly; one at a time,
+  through the weekly suggestion slot (P3), not a flood.
+
+**D-154 Recall checks as often as is cheap; the sync server keeps the
+list (Owner).** Answers Q-21; supersedes D-141's "only on Check now".
+The household's sync server (`housewright-server`: self-hosted now, the
+paid hosted service later) downloads the CPSC recall list on a schedule
+(hourly by default, configurable; politely: conditional requests where
+the source supports them, date-range deltas, back-off) and serves a
+compact, versioned recall feed (the changes since a cursor) to the
+household's authenticated devices. Devices download the feed and match on
+the device: the server never learns what anyone owns (D-14 stands; the
+feed request carries only a cursor). Devices without sync keep fetching
+from the CPSC directly, now automatically about once a day (Android: the
+reminders plugin's inexact alarm; desktop and web: while the app is
+open). The switch stays, off by default, but "on" now means automatic.
+The feed must be robust: size limits, checked by the device (at least its
+shape and size), and a device still works when the server's feed is
+stale (it falls back to fetching directly after a few days).
+
+**D-155 Contractor ratings belong to the whole household (Owner).**
+Answers Q-20; refines D-28 and D-136. Ratings and notes are seen by
+everyone in the household (owners and members). Each person rates
+separately (1 to 5, and "would hire again"); the contractor shows a
+household score (the average, with how many ratings) and each person's
+rating. Notes are shared household notes, each with its author and date.
+Limited members (outside helpers) do not see ratings or notes, unless an
+owner switches that on. They are still never printed in the binder or
+the handover editions, never sent to the Home Assistant bridge or any
+server extra (the tests stay).
+
+**D-156 Outside ratings are links, not data (Owner).** Each contractor's
+page has one-tap searches for them on Google Maps, Yelp and the BBB,
+built from the name (the company's when there is one) and the area they
+work in, opened outside the app; nothing is fetched or stored, and the
+page says that opening one shows the search to that site. Google Places
+and Yelp's APIs are not called: live ratings need a paid key and come
+with storage terms, so they are a possible hosted extra for Phase 11
+that needs the owner's decision on billing (Q-28).
+
+**D-157 The insurance inventory is the master inventory (Owner).**
+Answers Q-22; refines D-143. The inventory lists everything relevant to
+insurance, not only maintained systems: belongings too (furniture,
+electronics, jewellery, art, tools, bikes, instruments, collections,
+clothing totals and so on). Adding belongings is quick: a set of
+belongings kinds that need no maintenance template, with photo, value,
+receipt and serial optional. A master inventory view lists every thing,
+filters by room, kind and value, and totals them. Each thing has an
+"include in the insurance inventory" choice, on by default for anything
+with a value or a belongings kind, which the owner can switch off; the
+insurance PDF and CSV follow it. The "include sensitive items" opt-in
+stays for sensitive things.
+
+**D-158 The recall feed's shape and checks (Proposed).** Implements
+D-154. The server keeps one row per recall (the compact form of D-141)
+with a sequence number that grows each time a recall is new or changes
+(a SHA-256 of its stored form tells). `GET /v1/recalls?since=N`, signed
+like every sync request by any registered, not removed device of any
+household on the server, answers a page (`version` 1, `cursor`, `more`,
+`covers_to` (the last day the server's copy covers), `fetched_ms` (its
+last good download), the recalls, and a SHA-256 of them): at most 1,000
+recalls and 1 MB; any query other than `since` is refused, and a cursor
+ahead of the server's (its list was started again) gets
+`recall_cursor_reset`, after which the device asks from 0. The device
+refuses a page over 2 MB, of another version, with a cursor that went
+backwards, a repeated recall, an over-long field or list, a number not in
+the CPSC's form, a link that is not https on cpsc.gov or saferproducts.gov,
+or a checksum that does not match; it keeps nothing from a refused page.
+The server runs the same per-recall checks before serving anything. The
+checksum catches damage, not a server that lies (Q-29). The parsing and
+these checks live in a small shared crate, `housewright-recalls`, so the
+server does not depend on the household data model.
+
+**D-159 How the server downloads (Proposed).** Implements D-154. The
+first download is ten years in yearly windows, oldest first, 1.5 seconds
+apart, each finished window moving the mark on (so an interrupted
+download resumes); later rounds ask from 14 days before the mark, as the
+devices do. The same request as last time carries `If-None-Match` and
+`If-Modified-Since` when the source gave validators. An answer may be at
+most 32 MB; a round that fails leaves what is served as it was, and the
+next round waits twice as long, up to a day. The interval is
+`--recall-every-minutes` (default 60, at least 5); `--no-recall-feed`
+switches it all off. The user agent is "Housewright sync server (recall
+feed)"; no cookies.
+
+**D-160 When a device checks, and from where (Proposed).** Implements
+D-154 (`housewright_recalls::check`, pure). With sync set up, the feed is
+asked at most hourly; a server that says it has no feed is asked again
+daily. The device downloads from the CPSC itself when the household does
+not sync, when the server has no feed, or when the server's copy (its
+last good download, or before any, the device's first question) is more
+than three days old; then at most every 20 hours ("about daily"), from
+the later of its own and the feed's last covered day. "Check now" runs
+whatever applies at once. The web and desktop app check on opening and
+every hour while open; Android also gets a daily inexact alarm
+(`RecallReceiver`, set only while recall checks are on and left alone
+once set) that runs `recall_check_background` within 25 seconds (it
+resumes next time) and then re-plans reminders.
+
+**D-161 The one notification (Proposed).** Implements D-153. A strong
+match (D-153's first tier) is placed, the first time it is seen, at the
+next moment D-59 allows for the person who looks after the thing (P8; the
+owners when nobody does): in their maintenance window, never in quiet
+hours, today or within two weeks. That moment is remembered on the
+device; the reminder plan carries the notification until the moment has
+passed, and never again for that recall and thing. It is a notice
+(D-140: no Done or Reschedule), titled "Recall: your <thing>" with the
+recall's title, the hazard, what to do and "Tap for the official
+notice", and opens the Recalls screen; a thing marked private is not
+named. "Not mine" before the moment cancels it. Each device remembers on
+its own (Q-30).
+
+**D-162 Per-person ratings and older ratings (Proposed).** Implements
+D-155. A rating is one `contractor_rating` record per person and
+contractor whose id is worked out from the two (a SHA-256 made into a
+version 8 UUID), so a person rating from two devices edits one record
+(last writer wins per field, like any record). A note is an append-only
+`contractor_note` (author, date, text, at most 4,000 characters); its
+author or an owner may remove it (a tombstone). "Would hire again" for
+the household (D-138's licence reminders) is more yes than no, a tie
+with a yes counting as yes. A rating or private notes saved before this
+(on the contractor itself) still count: the rating as one more voice,
+shown as "Saved before ratings were per person", the notes as an
+undated note. The contractor form now edits only the viewer's own
+rating; notes are added on the contractor's page. The owner switch for
+limited members is `household.limited_see_opinions`, on the Contractors
+screen.
+
+**D-163 Belongings and the default (Proposed).** Implements D-157.
+Belongings are things with one of thirteen kinds in `item.category`
+(furniture, electronics, small appliances, jewellery and watches, art and
+decor, tools and equipment, bikes and sports gear, musical instruments,
+collections, clothing (a total), books and media, kitchenware, other
+belongings) and no template, so they have no tasks. "In the insurance
+inventory" is `item.insure` (absent follows the default): on for a
+belonging or for a thing with a price paid or a value (a price counts
+too: an insurer asks what it cost), off otherwise, so the roof and the
+gutters leave the inventory unless switched on. Switching a thing to
+what the default would be clears the choice, so a later value is
+followed again. The inventory's cover says how many things are not
+listed. Belongings are added from the master inventory (Home) in one
+short form (name and kind; value and photo shown; price, receipt, make,
+model and serial behind "Add …"), with "Save and add another".
+
+**D-164 The model prompt (Proposed).** Implements D-153's last point. A
+thing with a make and no model (and not marked private) can be this
+week's suggestion: "Add the model number of your <thing>", saying why;
+one thing at a time, after urgent and seasonal suggestions, ranked as
+property-loss; "Add the model" opens the thing with the label reader,
+"Not for us" stops it for that thing, "Later" asks again in four weeks.
+The thing's own page shows the same prompt while the model is missing.
+The quiet recall card offers "Photograph the label", "Type the model"
+and "None of these are mine" (one answer for every recall on the card).
+
+**D-165 Storage schema 8, export version 9 (Proposed).** Schema 8 adds
+the `contractor_rating` and `contractor_note` tables. Export version 9
+adds those kinds, `item.insure` and `household.limited_see_opinions`.
+Version 8 and older files import unchanged (a thing without `insure`
+follows the default, which can leave a roof out of an inventory that
+listed it before; the cover says how many are not listed).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -1528,18 +1710,23 @@ older files import unchanged.
 - **Q-18** Should a strong recall match (model named in the recall) also
   send one notification, beyond the card on Today? Proposed: yes, once per
   new match, in the person's maintenance window; not built.
+  *Closed 2026-11-28: yes, tiered (D-153, Owner).*
 - **Q-19** "Same brand and kind of thing" recall matches (D-142) catch
   recalls that name no model, but some will not apply. Keep them (as
   built, marked "check the model numbers"), or show only model matches?
+  *Closed 2026-11-28: keep them only for things with no model, as a quiet card with a prompt to add the model; nothing for things whose model is recorded (D-153, Owner).*
 - **Q-20** Who sees a contractor's private rating and notes: the owner and
   members (as built), or the owner only?
+  *Closed 2026-11-28: the whole household; each person rates; limited members only if an owner allows it (D-155, Owner).*
 - **Q-21** Once recall checks are on, should the app check by itself (for
   example once a week when it is opened) instead of only on "Check now"?
   Proposed: yes, weekly, on the device; not built.
+  *Closed 2026-11-28: yes, as often as is cheap: the sync server keeps the list, devices without sync check about daily (D-154, Owner).*
 - **Q-22** The insurance inventory lists everything recorded, including
   parts of the house (roof, gutters) in one line per room. Should it list
   only belongings (appliances, electronics, valuables), or leave it to a
   per-thing "include in the inventory" choice?
+  *Closed 2026-11-28: both: everything relevant to insurance, belongings included, with a per-thing choice that defaults on for things with a value or a belongings kind (D-157, Owner).*
 - **Q-23** Library releases. The app reads updates from a `published`
   branch of `holdTheDoorHoid/housewright-library` (D-148), which does not
   exist yet: until it does, "Check now" says no updates have been
@@ -1562,3 +1749,29 @@ older files import unchanged.
 - **Q-27** Should Home Assistant's device import link a family when the
   model number matches strongly? Proposed: no (as built): the thing's page
   asks, so the person confirms.
+- **Q-28** Live outside ratings (D-156): showing Google or Yelp star
+  ratings in the app needs the Google Places or Yelp API, a paid key, and
+  terms that limit storing and showing their data. Proposed: leave it as
+  links until the hosted service (Phase 11) exists, then decide whether
+  it is worth paying for and how it would be billed.
+- **Q-29** The recall feed is checked for shape, size, links and damage
+  (D-158), but a server that lies could still invent a recall (whose link
+  would lead to a page that does not exist on cpsc.gov) or hold one back.
+  Proposed: once a week the device checks one recall from the feed, at
+  random, against the CPSC directly, and says so plainly if they differ.
+  Not built.
+- **Q-30** One person with two phones gets the recall notification on
+  both, because each device remembers its own (D-161). Proposed: record
+  "notified" as a small synced record per person, recall and thing.
+- **Q-31** The first check covers ten years, so an exact-model recall
+  from years ago also notifies once. Proposed: keep it (a recalled heater
+  is still a hazard, and it happens once); the alternative is a
+  notification only for recalls from the last two years and a card for
+  older ones.
+- **Q-32** The insurance default includes things with only a price paid
+  (D-163), not only a value as worded in D-157. Confirm, or count the
+  value only.
+- **Q-33** The hosted service's recall feed: D-31 listed recall alerts as
+  a paid server-run extra, but the feed is now part of every
+  self-hosted server. Proposed: include it in hosted sync at no extra
+  charge.

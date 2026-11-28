@@ -1,7 +1,7 @@
 <script lang="ts">
   import { categoryLabel } from '../lib/labels';
   import { call, type ItemDetail, type Card } from '../lib/api';
-  import { app, refresh, toast } from '../lib/state.svelte';
+  import { app, go, refresh, toast } from '../lib/state.svelte';
   import { errorText, markDone } from '../lib/actions';
   import { resync } from '../lib/reminders';
   import { dueText, when, shortDate } from '../lib/format';
@@ -14,10 +14,13 @@
   import PlanThumb from './PlanThumb.svelte';
   import Maker from './Maker.svelte';
 
-  let { id }: { id: string } = $props();
+  let { id, edit = null }: { id: string; edit?: 'edit' | 'label' | null } = $props();
   let d = $state<ItemDetail | null>(null);
   let error = $state<string | null>(null);
-  let editing = $state(false);
+  // svelte-ignore state_referenced_locally
+  let editing = $state(edit !== null);
+  // svelte-ignore state_referenced_locally
+  const readLabel = edit === 'label';
   let offered = $state<Card[]>([]);
   let stale = $state<Card[]>([]);
   let revealed = $state<Record<string, string>>({});
@@ -126,6 +129,7 @@
     {#if editing}
       <ThingEdit
         {d}
+        {readLabel}
         ondone={(r) => {
           editing = false;
           if (r) {
@@ -141,7 +145,7 @@
     {:else}
       <dl class="facts">
         {#if d.row.room_name}<dt>Room</dt><dd>{d.row.room_name}</dd>{/if}
-        {#if d.row.category}<dt>Kind</dt><dd>{categoryLabel(d.row.category)}</dd>{/if}
+        {#if d.row.category}<dt>Kind</dt><dd>{d.belonging_label ?? categoryLabel(d.row.category)}</dd>{/if}
         {#if d.make}<dt>Make</dt><dd>{d.make}</dd>{/if}
         {#if d.model}<dt>Model</dt><dd>{d.model}</dd>{/if}
         {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{:else if d.serial_sensitive}
@@ -180,6 +184,22 @@
         </div>
       {:else if d.warranty?.register_url && d.warranty.state === 'active'}
         <p class="small"><button class="quiet" onclick={() => d?.warranty?.register_url && openExternal(d.warranty.register_url)}>Register the product</button></p>
+      {/if}
+      <p class="small muted" data-testid="thing-insured">
+        {d.insured ? 'In the insurance inventory' : 'Not in the insurance inventory'}{d.insure ? ' (your choice)' : ''}.
+        <a href="#/inventory">Master inventory</a>
+      </p>
+      {#if d.wants_model}
+        <div class="card offer" data-testid="add-model">
+          <p>
+            No model number yet. With it, product recall checks match this {d.row.name.toLowerCase()} exactly, and recalls
+            for other {d.make} models stop showing.
+          </p>
+          <div class="row">
+            <button class="primary" onclick={() => go(`#/thing/${d?.row.id}/label`)}>Photograph the label</button>
+            <button onclick={() => go(`#/thing/${d?.row.id}/edit`)}>Type the model</button>
+          </div>
+        </div>
       {/if}
       <p><button onclick={() => (editing = true)}>Edit details</button></p>
     {/if}
