@@ -17,6 +17,7 @@ from .const import CONF_TOKEN, DOMAIN
 from .coordinator import HousewrightConfigEntry, HousewrightCoordinator
 from .links import async_setup_links
 from .services import async_setup_services
+from .shopping import ShoppingSync
 
 PLATFORMS = [Platform.BUTTON, Platform.CALENDAR, Platform.SENSOR, Platform.TODO]
 
@@ -37,6 +38,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HousewrightConfigEntry) 
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(async_setup_links(hass, entry))
+
+    shopping = ShoppingSync(hass, entry.entry_id, dict(entry.options), client)
+    await shopping.async_load()
+    coordinator.shopping = shopping
+
+    async def _copy_shopping() -> None:
+        if await shopping.async_sync(coordinator.data.shopping):
+            await coordinator.async_request_refresh()
+
+    def _on_update() -> None:
+        hass.async_create_task(_copy_shopping())
+
+    entry.async_on_unload(coordinator.async_add_listener(_on_update))
+    hass.async_create_task(_copy_shopping())
     return True
 
 

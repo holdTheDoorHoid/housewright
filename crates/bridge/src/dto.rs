@@ -124,6 +124,47 @@ pub struct SnapshotOut {
     pub tasks: Vec<TaskOut>,
     pub items: Vec<ItemOut>,
     pub members: Vec<MemberOut>,
+    /// What to buy for tasks coming due (D-177).
+    pub shopping: ShoppingOut,
+}
+
+/// The shopping list as Home Assistant gets it (D-177): only what is
+/// missing, no places, no tasks on private things.
+#[derive(Clone, Debug, Serialize)]
+pub struct ShoppingOut {
+    /// How many days ahead it looks.
+    pub days: u32,
+    pub items: Vec<ShoppingItemOut>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShoppingItemOut {
+    /// Stable for one kind and size ("furnace-filter|16x25x1"); send it
+    /// back to mark it bought.
+    pub key: String,
+    /// "Furnace filter 16x25x1".
+    pub name: String,
+    pub qty: u32,
+    /// "Furnace filter 16x25x1 ×2": what goes on a to-do list.
+    pub text: String,
+    pub store: String,
+    pub store_label: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoughtIn {
+    pub key: String,
+    #[serde(default)]
+    pub qty: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BoughtOut {
+    pub key: String,
+    pub name: String,
+    /// Tasks that were waiting for the next store trip and are back.
+    pub released: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

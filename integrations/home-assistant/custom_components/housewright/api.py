@@ -131,5 +131,14 @@ class BridgeClient:
     async def pair_confirm(self, matches: bool) -> dict[str, Any]:
         return await self._request("POST", "pairing/confirm", {"matches": matches})
 
+    async def shopping(self) -> dict[str, Any]:
+        return await self._request("GET", "shopping")
+
+    async def bought(self, key: str, qty: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"key": key}
+        if qty:
+            body["qty"] = qty
+        return await self._request("POST", "shopping/bought", body)
+
     async def sync(self) -> dict[str, Any]:
         return await self._request("POST", "sync")

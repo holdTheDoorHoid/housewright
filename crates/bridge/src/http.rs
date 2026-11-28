@@ -173,6 +173,17 @@ pub fn router(s: Shared) -> Router {
             get(|State(s): State<Shared>| async move { with(&s, false, |b| b.items()).await }),
         )
         .route(
+            "/api/v1/shopping",
+            get(|State(s): State<Shared>| async move { with(&s, false, |b| b.shopping()).await }),
+        )
+        .route(
+            "/api/v1/shopping/bought",
+            post(|State(s): State<Shared>, a: In<BoughtIn>| async move {
+                let a = body(a)?;
+                with(&s, true, move |b| b.bought(a)).await
+            }),
+        )
+        .route(
             "/api/v1/members",
             get(|State(s): State<Shared>| async move { with(&s, false, |b| b.members()).await }),
         )

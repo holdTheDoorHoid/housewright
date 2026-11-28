@@ -42,8 +42,11 @@ from .const import (
     CONF_DEFAULT_MEMBER,
     CONF_LINKS,
     CONF_SCAN_INTERVAL,
+    CONF_SHOPPING_ENTITY,
+    CONF_SHOPPING_SYNC,
     CONF_TOKEN,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SHOPPING_ENTITY,
     DEFAULT_URL,
     DOMAIN,
     LINK_EVENT,
@@ -269,6 +272,9 @@ class HousewrightOptionsFlow(OptionsFlowWithReload):
                 **{
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                     CONF_DEFAULT_MEMBER: user_input.get(CONF_DEFAULT_MEMBER, ""),
+                    CONF_SHOPPING_SYNC: bool(user_input.get(CONF_SHOPPING_SYNC, True)),
+                    CONF_SHOPPING_ENTITY: user_input.get(CONF_SHOPPING_ENTITY)
+                    or DEFAULT_SHOPPING_ENTITY,
                 }
             )
         people = [
@@ -297,6 +303,13 @@ class HousewrightOptionsFlow(OptionsFlowWithReload):
                         CONF_DEFAULT_MEMBER,
                         description={"suggested_value": opts.get(CONF_DEFAULT_MEMBER) or None},
                     ): SelectSelector(SelectSelectorConfig(options=people)),
+                    vol.Optional(
+                        CONF_SHOPPING_SYNC, default=opts.get(CONF_SHOPPING_SYNC, True)
+                    ): BooleanSelector(),
+                    vol.Optional(
+                        CONF_SHOPPING_ENTITY,
+                        default=opts.get(CONF_SHOPPING_ENTITY, DEFAULT_SHOPPING_ENTITY),
+                    ): EntitySelector(EntitySelectorConfig(domain="todo")),
                 }
             ),
         )

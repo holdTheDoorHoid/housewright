@@ -1,5 +1,10 @@
 {
   "_comment": "Written by crates/bridge/tests/api.rs (schema_fixture_is_current). Keys of each object the bridge returns.",
+  "bought": [
+    "key",
+    "name",
+    "released"
+  ],
   "device_match": [
     "existing_item",
     "id",
@@ -55,9 +60,22 @@
     "tasks",
     "value"
   ],
+  "shopping": [
+    "days",
+    "items"
+  ],
+  "shopping_item": [
+    "key",
+    "name",
+    "qty",
+    "store",
+    "store_label",
+    "text"
+  ],
   "snapshot": [
     "items",
     "members",
+    "shopping",
     "status",
     "tasks"
   ],

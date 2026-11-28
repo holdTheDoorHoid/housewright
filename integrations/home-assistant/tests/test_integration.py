@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+from pathlib import Path
 
 from homeassistant import config_entries
 from homeassistant.components.todo import TodoItemStatus
@@ -15,7 +16,13 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.housewright.const import CONF_LINKS, CONF_TOKEN, DOMAIN
+from custom_components.housewright.const import (
+    CONF_LINKS,
+    CONF_SHOPPING_ENTITY,
+    CONF_SHOPPING_SYNC,
+    CONF_TOKEN,
+    DOMAIN,
+)
 from custom_components.housewright.diagnostics import async_get_config_entry_diagnostics
 
 from .conftest import SCHEMA, TOKEN, Bridge
@@ -436,6 +443,130 @@ async def test_bridge_matches_the_shared_schema(bridge: Bridge) -> None:
             assert sorted(m) == SCHEMA["meter"]
     for m in snap["members"]:
         assert sorted(m) == SCHEMA["member"]
+    assert sorted(snap["shopping"]) == SCHEMA["shopping"]
+    for i in snap["shopping"]["items"]:
+        assert sorted(i) == SCHEMA["shopping_item"]
     from custom_components.housewright.const import STATES
 
     assert SCHEMA["states"] == STATES
+
+
+# -- missing supplies on the shopping list (D-177) ------------------------------
+
+FILTER = "Furnace filter 16x25x1"
+
+
+async def shopping_items(hass: HomeAssistant, entity: str = "todo.shopping_list") -> list[dict]:
+    resp = await hass.services.async_call(
+        "todo", "get_items", {"entity_id": entity}, blocking=True, return_response=True
+    )
+    return resp[entity]["items"]
+
+
+@pytest.fixture
+def fresh_shopping_list(hass: HomeAssistant):
+    """Home Assistant's Shopping list keeps its items in a file in the shared
+    test config folder: start and end with none."""
+    path = Path(hass.config.path(".shopping_list.json"))
+    path.unlink(missing_ok=True)
+    yield
+    path.unlink(missing_ok=True)
+
+
+async def shopping_list(hass: HomeAssistant) -> None:
+    """Home Assistant's own Shopping list (todo.shopping_list)."""
+    e = MockConfigEntry(domain="shopping_list")
+    e.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(e.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("todo.shopping_list") is not None
+
+
+def missing_keys(bridge: Bridge) -> set[str]:
+    return {i["key"] for i in bridge.get("shopping")["items"]}
+
+
+async def test_missing_supplies_go_on_the_shopping_list_and_back(
+    hass: HomeAssistant, bridge: Bridge, fresh_shopping_list: None
+) -> None:
+    await shopping_list(hass)
+    entry = await setup(hass, bridge)
+    await hass.async_block_till_done()
+    missing = bridge.get("shopping")["items"]
+    assert FILTER in {i["text"] for i in missing}
+    items = await shopping_items(hass)
+    summaries = [i["summary"] for i in items]
+    assert sorted(summaries) == sorted(i["text"] for i in missing)
+
+    # Polling again adds nothing twice, and nothing private shows.
+    await refresh(hass, entry)
+    await hass.async_block_till_done()
+    assert len(await shopping_items(hass)) == len(summaries)
+    assert "SECRET" not in json.dumps(await shopping_items(hass))
+
+    # Ticked off in Home Assistant: bought in Housewright.
+    await hass.services.async_call(
+        "todo",
+        "update_item",
+        {"entity_id": "todo.shopping_list", "item": FILTER, "status": "completed"},
+        blocking=True,
+    )
+    await refresh(hass, entry)
+    await hass.async_block_till_done()
+    assert "furnace-filter|16x25x1" not in missing_keys(bridge)
+
+    # Bought in the app: ticked off in Home Assistant.
+    others = [i for i in bridge.get("shopping")["items"] if i["key"] != "furnace-filter|16x25x1"]
+    if others:
+        bridge.post("shopping/bought", {"key": others[0]["key"]})
+        await refresh(hass, entry)
+        await hass.async_block_till_done()
+        done = {
+            i["summary"]
+            for i in await shopping_items(hass)
+            if i["status"] == TodoItemStatus.COMPLETED
+        }
+        assert others[0]["text"] in done
+
+
+async def test_an_item_already_on_the_list_is_not_added_again(
+    hass: HomeAssistant, bridge: Bridge, fresh_shopping_list: None
+) -> None:
+    await shopping_list(hass)
+    await hass.services.async_call(
+        "todo", "add_item", {"entity_id": "todo.shopping_list", "item": FILTER}, blocking=True
+    )
+    await setup(hass, bridge)
+    await hass.async_block_till_done()
+    assert [i["summary"] for i in await shopping_items(hass)].count(FILTER) == 1
+
+
+async def test_deleted_in_home_assistant_stays_deleted(
+    hass: HomeAssistant, bridge: Bridge, fresh_shopping_list: None
+) -> None:
+    await shopping_list(hass)
+    entry = await setup(hass, bridge)
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "todo", "remove_item", {"entity_id": "todo.shopping_list", "item": [FILTER]}, blocking=True
+    )
+    await refresh(hass, entry)
+    await hass.async_block_till_done()
+    assert FILTER not in [i["summary"] for i in await shopping_items(hass)]
+    # Still missing in Housewright, just not pushed again.
+    assert "furnace-filter|16x25x1" in missing_keys(bridge)
+
+
+async def test_shopping_sync_can_be_switched_off(
+    hass: HomeAssistant, bridge: Bridge, fresh_shopping_list: None
+) -> None:
+    await shopping_list(hass)
+    await setup(hass, bridge, options={CONF_SHOPPING_SYNC: False})
+    await hass.async_block_till_done()
+    assert await shopping_items(hass) == []
+
+
+async def test_no_shopping_list_entity_is_fine(hass: HomeAssistant, bridge: Bridge) -> None:
+    entry = await setup(hass, bridge, options={CONF_SHOPPING_ENTITY: "todo.nothing_here"})
+    await hass.async_block_till_done()
+    assert entry.state is config_entries.ConfigEntryState.LOADED

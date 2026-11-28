@@ -26,6 +26,8 @@ class Snapshot:
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     items: dict[str, dict[str, Any]] = field(default_factory=dict)
     members: list[dict[str, Any]] = field(default_factory=list)
+    # Missing tools and supplies for tasks coming due (D-177).
+    shopping: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def household(self) -> str:
@@ -55,6 +57,8 @@ class HousewrightCoordinator(DataUpdateCoordinator[Snapshot]):
             update_interval=timedelta(seconds=seconds),
         )
         self.client = client
+        # Set up in __init__.py: copies missing supplies to a to-do list.
+        self.shopping: Any = None
 
     async def _async_update_data(self) -> Snapshot:
         try:
@@ -68,4 +72,5 @@ class HousewrightCoordinator(DataUpdateCoordinator[Snapshot]):
             tasks={t["id"]: t for t in data["tasks"]},
             items={i["id"]: i for i in data["items"]},
             members=data["members"],
+            shopping=(data.get("shopping") or {}).get("items", []),
         )

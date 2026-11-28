@@ -71,6 +71,16 @@ class Bridge:
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
 
+    def post(self, path: str, body: dict) -> dict:
+        req = urllib.request.Request(
+            f"{self.url}/api/v1/{path}",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())
+
     def stop(self) -> None:
         self.proc.terminate()
         try:
