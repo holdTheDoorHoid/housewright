@@ -832,6 +832,8 @@ mod tests {
             paused: false,
             not_applicable: false,
             guidance: None,
+            contractor: None,
+            cost_category: None,
         }
     }
 

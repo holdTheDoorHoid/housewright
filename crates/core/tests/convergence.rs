@@ -145,6 +145,7 @@ fn run(w: &mut World, a: &Action) {
                 attachments: vec![],
                 voids: None,
                 done_by: None,
+                via_link: None,
             };
             w.stores[r].append(&c).unwrap();
         }

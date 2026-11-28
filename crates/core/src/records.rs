@@ -54,6 +54,18 @@ impl Store {
     /// Store a file's bytes and record it. The bytes go to the blob store
     /// first: an attachment record never points at missing bytes.
     pub fn add_attachment(&mut self, blobs: &mut dyn BlobStore, f: NewFile) -> Result<Attachment> {
+        self.add_attachment_as(blobs, f, AttachmentId::new())
+    }
+
+    /// [`Store::add_attachment`] with a given id: a photo that arrived
+    /// through a link gets an id worked out from its report, so two
+    /// devices importing it make one record (Phase 12).
+    pub fn add_attachment_as(
+        &mut self,
+        blobs: &mut dyn BlobStore,
+        f: NewFile,
+        id: AttachmentId,
+    ) -> Result<Attachment> {
         self.check_about(&f.about)?;
         if f.bytes.is_empty() {
             return Err(Error::Invalid("the file is empty".into()));
@@ -72,7 +84,7 @@ impl Store {
         };
         let name = f.name.trim();
         let a = Attachment {
-            id: AttachmentId::new(),
+            id,
             sha256,
             name: if name.is_empty() {
                 "file".into()
@@ -335,6 +347,33 @@ impl Store {
             values,
             contractor: None,
             contractor_cleared: false,
+            category: None,
+        };
+        self.append(&d)?;
+        Ok(d)
+    }
+
+    /// Say what a completion's costs count as (D-183): maintenance, a
+    /// repair or an improvement. Append-only; the latest one wins.
+    pub fn set_cost_category(
+        &mut self,
+        completion: CompletionId,
+        category: crate::model::CostCategory,
+    ) -> Result<CompletionDetail> {
+        let c: Completion = self.fetch(&completion.to_string())?;
+        if c.voids.is_some() {
+            return Err(Error::Invalid("that record cancels another".into()));
+        }
+        let d = CompletionDetail {
+            id: CompletionDetailId::new(),
+            completion,
+            by: self.author()?,
+            at: self.now(),
+            costs: None,
+            values: Default::default(),
+            contractor: None,
+            contractor_cleared: false,
+            category: Some(category),
         };
         self.append(&d)?;
         Ok(d)
@@ -364,6 +403,7 @@ impl Store {
             values: Default::default(),
             contractor,
             contractor_cleared: contractor.is_none(),
+            category: None,
         };
         self.append(&d)?;
         Ok(d)

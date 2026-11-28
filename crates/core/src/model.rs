@@ -113,10 +113,21 @@ pub enum EntityKind {
     /// Something the household has on hand for maintenance: a tool, a
     /// supply or a counted consumable (D-171). Edited in place.
     Supply,
+    /// A report link (for a tenant) or a job link (for a contractor):
+    /// its secret, its keys and what it shares (Phase 12, D-179 to D-186).
+    ShareLink,
+    /// Something that arrived through a link: a tenant's problem report or
+    /// a contractor's job update. Imported from the sync server's
+    /// ciphertext by a household device; never trusted on arrival.
+    LinkReport,
+    /// A status message the household posted back to a link (append-only).
+    LinkReply,
+    /// A move-in or move-out inspection (Phase 12).
+    Inspection,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 29] = [
+    pub const ALL: [EntityKind; 33] = [
         EntityKind::Household,
         EntityKind::Member,
         EntityKind::Property,
@@ -146,6 +157,10 @@ impl EntityKind {
         EntityKind::ContractorRating,
         EntityKind::ContractorNote,
         EntityKind::Supply,
+        EntityKind::ShareLink,
+        EntityKind::LinkReport,
+        EntityKind::LinkReply,
+        EntityKind::Inspection,
     ];
 
     /// The floor plan kinds (Phase 8, schema 6).
@@ -209,6 +224,10 @@ impl EntityKind {
             EntityKind::ContractorRating => "contractor_rating",
             EntityKind::ContractorNote => "contractor_note",
             EntityKind::Supply => "supply",
+            EntityKind::ShareLink => "share_link",
+            EntityKind::LinkReport => "link_report",
+            EntityKind::LinkReply => "link_reply",
+            EntityKind::Inspection => "inspection",
         }
     }
 
@@ -230,6 +249,7 @@ impl EntityKind {
                 | EntityKind::BinderPrint
                 | EntityKind::RecallDismissal
                 | EntityKind::ContractorNote
+                | EntityKind::LinkReply
         )
     }
 
@@ -243,6 +263,7 @@ impl EntityKind {
                 | EntityKind::SuggestionAnswer
                 | EntityKind::CompletionDetail
                 | EntityKind::BinderPrint
+                | EntityKind::LinkReply
         )
     }
 }
@@ -308,8 +329,9 @@ impl Household {
     }
 }
 
-/// Roles (D-23). Contractor/tenant links are not members; they arrive with
-/// share links in Phase 11.
+/// Roles (D-23). Contractor/tenant links are not members: they are
+/// [`crate::landlord::ShareLink`]s (Phase 12), which can only send the
+/// household something to look at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -377,8 +399,29 @@ pub struct Property {
     /// IANA time zone; all due dates for this property are civil dates here.
     pub time_zone: String,
     pub climate: Climate,
+    /// Apartments or units in one building (Phase 12, D-185). Empty for a
+    /// house. Rooms belong to the property; a unit lists which ones are
+    /// its own, and the rest are shared (hallways, the boiler room).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<Unit>,
 }
 entity!(Property, Property);
+
+/// One apartment or unit of a property (D-185).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unit {
+    /// Stable within the property (a UUID string).
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<RoomId>,
+}
+
+impl Property {
+    pub fn unit(&self, id: &str) -> Option<&Unit> {
+        self.units.iter().find(|u| u.id == id)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Floor {
@@ -692,6 +735,14 @@ pub struct Task {
     /// Manufacturer or generic recommendation, when the person chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guidance: Option<Guidance>,
+    /// A contractor this job is handed to (Phase 12). The task still has
+    /// one named owner in the household who follows it up (P8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contractor: Option<ContractorId>,
+    /// What its costs count as by default (D-183): repairs for a task made
+    /// from a problem report; maintenance when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_category: Option<CostCategory>,
 }
 entity!(Task, Task);
 
@@ -735,6 +786,12 @@ pub struct Completion {
     /// this is that device's word for who did it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_by: Option<MemberId>,
+    /// Confirmed from a contractor's job link (Phase 12, D-184): the work
+    /// was reported through this link and a household member confirmed it
+    /// (`by`). Shown as "via <contractor>'s link"; never applied without
+    /// that confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_link: Option<crate::ids::ShareLinkId>,
 }
 entity!(Completion, Completion);
 
@@ -944,6 +1001,44 @@ pub enum CostKind {
     Other,
 }
 
+/// What a cost counts as, for a landlord's yearly totals (D-183). Plain
+/// words, not tax categories: the app gives no tax advice.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CostCategory {
+    /// Regular upkeep: the planned tasks.
+    #[default]
+    Maintenance,
+    /// Fixing something that broke.
+    Repair,
+    /// Making something better or new (a new roof, an added bathroom).
+    Improvement,
+}
+
+impl CostCategory {
+    pub const ALL: [CostCategory; 3] = [
+        CostCategory::Maintenance,
+        CostCategory::Repair,
+        CostCategory::Improvement,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CostCategory::Maintenance => "maintenance",
+            CostCategory::Repair => "repair",
+            CostCategory::Improvement => "improvement",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            CostCategory::Maintenance => "Maintenance",
+            CostCategory::Repair => "Repairs",
+            CostCategory::Improvement => "Improvements",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CostLine {
     pub kind: CostKind,
@@ -972,6 +1067,10 @@ pub struct CompletionDetail {
     /// Set when this detail says "not a contractor after all".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub contractor_cleared: bool,
+    /// Maintenance, repair or improvement (D-183). A later detail that
+    /// says one replaces an earlier one; absent means the task's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<CostCategory>,
 }
 entity!(CompletionDetail, CompletionDetail);
 

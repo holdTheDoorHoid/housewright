@@ -247,6 +247,7 @@ impl Store {
             attachments: vec![],
             voids: None,
             done_by: done_by.filter(|m| Some(*m) != self.author().ok()),
+            via_link: None,
         };
         self.append(&c)?;
         Ok(c)
@@ -274,6 +275,7 @@ impl Store {
             attachments: vec![],
             voids: Some(completion),
             done_by: None,
+            via_link: None,
         };
         self.append(&c)?;
         Ok(c)

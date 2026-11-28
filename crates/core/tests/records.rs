@@ -34,6 +34,7 @@ fn home() -> Home {
             address: None,
             time_zone: "America/New_York".into(),
             climate: Climate::default(),
+            units: vec![],
         })
         .unwrap();
     let item = ItemId::new();
@@ -86,6 +87,8 @@ fn home() -> Home {
             paused: false,
             not_applicable: false,
             guidance: None,
+            contractor: None,
+            cost_category: None,
         })
         .unwrap();
     Home {
@@ -267,6 +270,6 @@ fn a_phase_2_export_still_imports_with_records() {
     let e = export::from_json(text).unwrap();
     let mut s = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
     export::import(&mut s, &e, None).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 9);
+    assert_eq!(s.schema_version().unwrap(), 10);
     assert!(costs::summarise(&s).unwrap().by_year.is_empty());
 }

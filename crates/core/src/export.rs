@@ -28,9 +28,12 @@ pub const EXPORT_FORMAT: &str = "housewright-export";
 /// `task.guidance`, `task.why.link` and `attachment.source`; version 9
 /// (Phase 9b) adds `contractor_rating`, `contractor_note`, `item.insure`
 /// and `household.limited_see_opinions`; version 10 (tools and supplies)
-/// adds `supply` and `household.shopping_days`. Older files import
-/// unchanged.
-pub const EXPORT_VERSION: u32 = 10;
+/// adds `supply` and `household.shopping_days`; version 11 (Phase 12,
+/// landlord depth) adds `share_link`, `link_report`, `link_reply`,
+/// `inspection`, `property.units`, `task.contractor`,
+/// `task.cost_category`, `completion.via_link` and
+/// `completion_detail.category`. Older files import unchanged.
+pub const EXPORT_VERSION: u32 = 11;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Export {

@@ -99,6 +99,14 @@ define_id!(
     ContractorNoteId,
     /// A tool or supply the household has on hand.
     SupplyId,
+    /// A tenant report link or a contractor job link.
+    ShareLinkId,
+    /// A report or job update that arrived through a link.
+    LinkReportId,
+    /// A status message posted back to a link.
+    LinkReplyId,
+    /// A move-in or move-out inspection.
+    InspectionId,
     /// An operation in the operation log.
     OpId,
 );
