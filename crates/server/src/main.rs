@@ -43,6 +43,13 @@ struct Args {
     /// Most households this server will hold.
     #[arg(long, env = "HW_MAX_HOUSEHOLDS", default_value_t = 20)]
     max_households: u64,
+    /// Do not download the public US recall list (CPSC) for the
+    /// households' devices; they then fetch it themselves (D-154).
+    #[arg(long, env = "HW_NO_RECALL_FEED")]
+    no_recall_feed: bool,
+    /// How often to download new recalls, in minutes.
+    #[arg(long, env = "HW_RECALL_EVERY_MINUTES", default_value_t = 60)]
+    recall_every_minutes: u64,
 }
 
 #[tokio::main]
@@ -52,6 +59,8 @@ async fn main() {
     cfg.behind_proxy = a.behind_proxy;
     cfg.max_households = a.max_households;
     cfg.quota_bytes = a.household_quota_mb.saturating_mul(1024 * 1024);
+    cfg.recalls.enabled = !a.no_recall_feed;
+    cfg.recalls.every_ms = a.recall_every_minutes.max(5).saturating_mul(60_000);
     cfg.registration_token = if a.open_registration {
         None
     } else if let Some(t) = a.registration_token.filter(|t| !t.is_empty()) {

@@ -1579,6 +1579,23 @@ impl SyncClient {
         }
     }
 
+    // -- the recall feed (D-154) -----------------------------------------
+
+    /// One page of the sync server's recall feed, after `since`, checked
+    /// ([`housewright_core::recalls::feed::read_page`]). The request is
+    /// signed like every sync request and carries only the cursor.
+    pub fn recall_feed(
+        &mut self,
+        store: &Store,
+        since: u64,
+    ) -> Result<housewright_core::recalls::feed::FeedPage> {
+        let st = State::load(store)?;
+        let server = st.config.server.clone();
+        let path = housewright_core::recalls::feed::feed_path(since);
+        let r = self.call(store, &server, Some(&st.secret), "GET", &path, vec![])?;
+        housewright_core::recalls::feed::read_page(&r.body, since).map_err(SyncError::Invalid)
+    }
+
     // -- devices ----------------------------------------------------------
 
     /// The household's devices, from the verified roster, with "last seen"
