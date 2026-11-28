@@ -576,10 +576,23 @@ the stored shapes: [FILE-FORMAT.md](FILE-FORMAT.md), version 9.
   cover says how many things are not listed.
 - Storage schema 8, export version 9 (D-165); older files import.
 
-Verified: see the "Verified" line in the report of this build (Rust
-format, clippy native and wasm, tests, cargo deny; svelte-check, vitest,
-the web build and Playwright including `app/tests/phase9b.spec.ts`);
-screenshots in `docs/phase-9b-evidence/`.
+Verified: `cargo fmt --check`; clippy (workspace, all targets, and the
+two wasm crates); `cargo test --workspace` (recall tiers on the recorded
+CPSC response; feed pages, checks and the check plan; the server's
+downloads from a stand-in CPSC with deltas by cursor, conditional
+requests, page limits, authentication, and no household data on the
+server; the real HTTP fetcher against a local stand-in; the device's
+fallback when the feed is stale or off; the one notification in the
+window and out of quiet hours, never twice; per-person ratings, the
+household score, the limited-member switch, nothing in the binder or the
+bridge; belongings, the insurance flag and the export that follows it;
+exports round-trip and older fixtures import); `cargo deny` (advisories,
+licences, sources); svelte-check, vitest; the web build and every
+Playwright spec, including `app/tests/phase9b.spec.ts` (tiers, the feed
+through a real server, the master inventory, household ratings and
+look-ups); the Android emulator (one recall notification for the named
+model at the end of quiet hours, a quiet card and no notification for the
+brand-only heater; `docs/phase-9b-evidence/android/`).
 
 Not built: Q-29's weekly spot check of the feed against the CPSC; one
 notification per person rather than per device (Q-30); live outside
