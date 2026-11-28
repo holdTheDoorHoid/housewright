@@ -19,4 +19,4 @@ headless) with a real `housewright-server` on 127.0.0.1, 2026-11-28.
 | `inspection-move-in.png`, `move-in.pdf` | A move-in inspection, signed, and its PDF |
 | `inspection-compare.png`, `move-out-compared.pdf` | A move-out compared with the move-in, the worse line marked |
 
-The Android emulator was not run for Phase 12 (see ROADMAP, Phase 12 notes).
+Android emulator screenshots are in `android/`.

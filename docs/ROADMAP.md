@@ -709,4 +709,4 @@ tasks per unit (Q-43), proof-of-work on links, a tenant account or
 anything a tenant can do besides report and read replies, push
 notifications when a report arrives (it is fetched at each sync while the
 app is open), SMS or e-mail to tenants, a printed QR poster layout, and
-the Android emulator check (see below).
+and an Android check of making a task and replying (the emulator check covered the switcher, the portfolio and receiving a report: [phase-12-evidence/android/](phase-12-evidence/android/README.md)).
