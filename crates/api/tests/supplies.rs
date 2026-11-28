@@ -332,7 +332,7 @@ fn reminders_name_at_most_two_missing_things() {
         t["body"]
             .as_str()
             .unwrap()
-            .contains("You'll need a furnace filter (16x25x1)."),
+            .contains("You'll need a 16x25x1 furnace filter."),
         "{t}"
     );
     let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
@@ -346,7 +346,7 @@ fn reminders_name_at_most_two_missing_things() {
         r["body"]
             .as_str()
             .unwrap()
-            .contains("You'll need a furnace filter (16x25x1)."),
+            .contains("You'll need a 16x25x1 furnace filter."),
         "{r}"
     );
     // Recorded and then run out: "you're out".
@@ -360,7 +360,7 @@ fn reminders_name_at_most_two_missing_things() {
         t["body"]
             .as_str()
             .unwrap()
-            .contains("(16x25x1) (you're out)."),
+            .contains("16x25x1 furnace filter (you're out)."),
         "{t}"
     );
     // Bought: the clause goes away.

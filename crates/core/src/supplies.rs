@@ -153,15 +153,25 @@ impl SupplyType {
         }
     }
 
-    /// How it reads in a sentence ("a furnace filter (16x25x1)").
+    /// How it reads in a sentence ("a 16x25x1 furnace filter", "a 9V
+    /// battery"): the size goes before the name, a part number after it.
     pub fn phrase(&self, attr: Option<&str>) -> String {
         let base = self
             .phrase
             .clone()
             .unwrap_or_else(|| lower_first(&self.name));
-        match attr.filter(|a| !a.trim().is_empty()) {
-            Some(a) => format!("{base} ({})", a.trim()),
-            None => base,
+        let Some(a) = attr.map(str::trim).filter(|a| !a.is_empty()) else {
+            return base;
+        };
+        let size = self.attribute.as_ref().is_some_and(|x| x.key == "size");
+        match base.split_once(' ') {
+            Some(("a" | "an", rest)) if size => {
+                // "an 8x20x1 filter", "an 11..."; "a 16x25x1 filter".
+                let an = a.starts_with('8') || a.starts_with("11") || a.starts_with("18");
+                format!("{} {a} {rest}", if an { "an" } else { "a" })
+            }
+            _ if size => format!("{a} {base}"),
+            _ => format!("{base} {a}"),
         }
     }
 }
@@ -1010,6 +1020,8 @@ pub struct ShoppingLine {
 /// (two tasks needing silicone lubricant are one line), counted things
 /// summed before they are compared with the count on hand, optional
 /// needs and "check you have it" left out, sorted by store, then name.
+/// A thing that is only low because the task would use the last one is
+/// not listed (it was often just bought); one marked running low is.
 pub fn shopping_list(
     demands: &[Demand],
     inventory: &[Supply],
@@ -1053,7 +1065,12 @@ pub fn shopping_list(
         let Some(line) = match_need(&need, inventory, vocab) else {
             continue;
         };
+        // "This uses your last one" is said on the task; on the list it
+        // would show a thing just bought, so only a record the household
+        // marked running low is listed.
+        let marked_low = line.have.iter().any(|h| h.status == SupplyStatus::Low);
         let qty = match line.status {
+            NeedStatus::Low if line.last_one && !marked_low => continue,
             NeedStatus::Buy => line.buy.max(1),
             NeedStatus::Low if line.kind == SupplyKind::Counted => need.qty,
             NeedStatus::Low => 1,
