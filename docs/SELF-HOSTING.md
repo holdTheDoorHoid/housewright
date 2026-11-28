@@ -117,6 +117,34 @@ Every flag also reads an environment variable.
 | `--open-registration` | `HW_OPEN_REGISTRATION` | off | Anyone who can reach the server may add a household. Only on a private network. |
 | `--max-households` | `HW_MAX_HOUSEHOLDS` | 20 | A cap on households. It does not limit storage on its own. |
 | `--household-quota-mb` | `HW_HOUSEHOLD_QUOTA_MB` | 2048 | The most one household may store (changes and files). With the household cap, this bounds disk use. |
+| `--no-recall-feed` | `HW_NO_RECALL_FEED` | off (the feed is on) | Do not download the US recall list for your households' devices; they then download it themselves (see below). |
+| `--recall-every-minutes` | `HW_RECALL_EVERY_MINUTES` | 60 | How often to download new recalls (at least 5). |
+
+## The recall feed
+
+The server downloads the public US product recall list from the Consumer
+Product Safety Commission (`https://www.saferproducts.gov`, public domain)
+and serves it to the devices of the households it holds, so phones with
+recall checks switched on get new recalls within about an hour without
+each downloading the list (D-154). It needs outgoing HTTPS to
+`www.saferproducts.gov`; allow it in a firewall, or use
+`--no-recall-feed`.
+
+- The first download is about ten years of recalls, about 13 MB in
+  yearly parts, 1.5 seconds apart; later downloads ask for the last few
+  weeks each hour, with conditional requests where the CPSC supports
+  them. After an error it waits twice as long each time, up to a day.
+- It keeps the recalls in the server's database (tables `recalls` and
+  `recall_state`, about 10 to 15 MB): public notices, nothing about any
+  household.
+- Devices ask `GET /v1/recalls?since=<cursor>`, signed by the device like
+  every sync request; the request carries the cursor and nothing else, and
+  devices match recalls against their things themselves. The server never
+  learns what anyone owns (SECURITY.md).
+- If the feed is off or has not been refreshed for three days, devices
+  fall back to downloading from the CPSC directly, about once a day.
+- Errors are logged as one line, without household details:
+  `recall list download failed: …`.
 
 ## Backups of the server
 

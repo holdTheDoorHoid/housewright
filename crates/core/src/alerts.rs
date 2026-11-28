@@ -117,12 +117,17 @@ pub fn warranty_notices(
     out
 }
 
-/// Licence and insurance notices, only for contractors marked "would hire
-/// again", dated today or later.
-pub fn contractor_notices(contractors: &[Contractor], today: Date) -> Vec<Notice> {
+/// Licence and insurance notices, only for contractors the household
+/// would hire again (`hire_again`; see
+/// [`crate::contractors::Opinion::would_hire_again`]), dated today or later.
+pub fn contractor_notices(
+    contractors: &[Contractor],
+    hire_again: &dyn Fn(&Contractor) -> bool,
+    today: Date,
+) -> Vec<Notice> {
     let mut out = Vec::new();
     for c in contractors {
-        if c.would_hire_again != Some(true) {
+        if !hire_again(c) {
             continue;
         }
         let who = c.company.clone().unwrap_or_else(|| c.name.clone());
@@ -198,6 +203,7 @@ mod tests {
             price: None,
             value: None,
             family: None,
+            insure: None,
         }
     }
 
@@ -267,7 +273,11 @@ mod tests {
             would_hire_again: again,
             private_notes: None,
         };
-        let n = contractor_notices(&[mk(Some(true)), mk(Some(false)), mk(None)], today);
+        let n = contractor_notices(
+            &[mk(Some(true)), mk(Some(false)), mk(None)],
+            &|c: &Contractor| c.would_hire_again == Some(true),
+            today,
+        );
         // Insurance lapses in 12 days: its 30-day notice has passed.
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].kind, NoticeKind::LicenceExpiring);

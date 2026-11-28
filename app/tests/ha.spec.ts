@@ -48,7 +48,7 @@ async function bridge(method: string, path: string, body?: unknown) {
 test.beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'hw-e2e-ha-'));
   procs.push(
-    spawn(SERVER, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', join(dir, 'server'), '--registration-token', TOKEN], {
+    spawn(SERVER, ['--listen', `127.0.0.1:${PORT}`, '--data-dir', join(dir, 'server'), '--registration-token', TOKEN, '--no-recall-feed'], {
       stdio: 'ignore',
     }),
   );

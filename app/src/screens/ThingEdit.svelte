@@ -8,13 +8,17 @@
   import { errorText } from '../lib/actions';
   import { readFile } from '../lib/files';
   import LabelReader, { type LabelChoice } from './LabelReader.svelte';
+  import { BELONGINGS } from '../lib/labels';
 
   let {
     d,
     ondone,
+    readLabel = false,
   }: {
     d: ItemDetail;
     ondone: (r: { detail: ItemDetail; offered: Card[]; no_longer_apply: Card[] } | null) => void;
+    /** Open with the label reader showing (from "add the model"). */
+    readLabel?: boolean;
   } = $props();
 
   // A snapshot of the thing when editing starts; the form is a local copy.
@@ -42,12 +46,18 @@
   let wTransfers = $state(w0?.transferable ?? false);
   const owner = $derived(app.status?.me?.role === 'owner');
   let wholePrivate = $state(start.sensitive);
+  // The insurance inventory (D-157): the default, or the household's choice.
+  let insure = $state<'default' | 'yes' | 'no'>(start.insure ?? 'default');
+  let belonging = $state(start.belonging ?? '');
+  // Belongings categories are offered for things without maintenance tasks.
+  const canBeBelonging = $derived(start.belonging !== null || start.tasks.length === 0);
   let serialPrivate = $state(start.serial_sensitive);
   let values = $state<Record<string, string>>(
     Object.fromEntries(start.edit.map((f) => [f.def.key, f.value ?? ''])),
   );
   let edit = $state(start.edit);
-  let reading = $state(false);
+  // svelte-ignore state_referenced_locally
+  let reading = $state(readLabel);
   let busy = $state(false);
   // Adding a field.
   let adding = $state(false);
@@ -122,6 +132,8 @@
         warranty: warrantyArgs(),
         ...(owner && wholePrivate !== start.sensitive ? { sensitive: wholePrivate } : {}),
         ...(owner && serialPrivate !== start.serial_sensitive ? { serial_sensitive: serialPrivate } : {}),
+        ...(insure !== (start.insure ?? 'default') ? { insure } : {}),
+        ...(canBeBelonging && belonging !== (start.belonging ?? '') ? { belonging } : {}),
       });
       if (labelFamily) {
         try {
@@ -249,6 +261,19 @@
     </div>
   </div>
   <p class="small muted">For the insurance inventory. In your household's currency.</p>
+  {#if canBeBelonging}
+    <label for="e-belonging">Kind of belonging</label>
+    <select id="e-belonging" bind:value={belonging}>
+      <option value="">Not a belonging</option>
+      {#each BELONGINGS as [id, label] (id)}<option value={id}>{label}</option>{/each}
+    </select>
+  {/if}
+  <label for="e-insure">In the insurance inventory</label>
+  <select id="e-insure" bind:value={insure} data-testid="thing-insure">
+    <option value="default">Automatic ({start.insured_by_default ? 'yes' : 'no'}: {start.insured_by_default ? 'it has a value or is a belonging' : 'no price, value or belongings kind yet'})</option>
+    <option value="yes">Yes, list it</option>
+    <option value="no">No, leave it out</option>
+  </select>
 
   <fieldset class="warranty">
     <legend>Warranty</legend>

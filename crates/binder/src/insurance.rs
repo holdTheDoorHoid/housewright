@@ -53,6 +53,9 @@ pub struct Inventory {
     pub lines: Vec<Line>,
     /// Things left out because they are marked sensitive.
     pub withheld_items: usize,
+    /// Things not in the insurance inventory (switched off, or by default:
+    /// no price, no value and not a belonging; D-157).
+    pub not_included: usize,
     /// Serials, references, photos and receipts left out of printed things.
     pub withheld_details: usize,
     /// Totals in the household's currency (minor units); amounts in other
@@ -147,7 +150,12 @@ pub fn inventory(d: &HouseData, opts: InsuranceOptions) -> Inventory {
     let mut lines = Vec::new();
     let mut withheld_items = 0;
     let mut withheld_details = 0;
+    let mut not_included = 0;
     for it in &d.items {
+        if !housewright_core::inventory::insured(&it.item) {
+            not_included += 1;
+            continue;
+        }
         if sens(it.item.sensitivity) && !opts.include_sensitive {
             withheld_items += 1;
             continue;
@@ -173,6 +181,7 @@ pub fn inventory(d: &HouseData, opts: InsuranceOptions) -> Inventory {
     Inventory {
         lines,
         withheld_items,
+        not_included,
         withheld_details,
         total_price,
         total_value,
@@ -252,6 +261,16 @@ pub fn document(d: &HouseData, inv: &Inventory, opts: InsuranceOptions) -> Docum
                 if inv.withheld_items == 1 { "thing" } else { "things" },
                 inv.withheld_details,
                 if inv.withheld_details == 1 { "detail" } else { "details" },
+            ),
+        });
+    }
+    if inv.not_included > 0 {
+        cover.push(Block::Para {
+            text: format!(
+                "{} other {} in the house {} not listed here (parts of the house and systems with no price or value recorded, or switched off in the inventory).",
+                inv.not_included,
+                if inv.not_included == 1 { "thing" } else { "things" },
+                if inv.not_included == 1 { "is" } else { "are" },
             ),
         });
     }

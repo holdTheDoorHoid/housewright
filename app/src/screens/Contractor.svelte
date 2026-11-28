@@ -15,6 +15,8 @@
   let error = $state<string | null>(null);
   let editing = $state(false);
   let tick = $state(0);
+  let note = $state('');
+  let saving = $state(false);
 
   $effect(() => {
     void app.tick;
@@ -36,6 +38,48 @@
       toast({ text: errorText(e) });
     }
   }
+
+  async function rate(rating: number | undefined, again: 'yes' | 'no' | '' | undefined) {
+    if (!c?.id) return;
+    try {
+      await call('rate_contractor', {
+        id: c.id,
+        ...(rating !== undefined ? { rating } : {}),
+        ...(again !== undefined ? { would_hire_again: again } : {}),
+      });
+      tick++;
+    } catch (e) {
+      toast({ text: errorText(e) });
+    }
+  }
+
+  async function addNote(e: SubmitEvent) {
+    e.preventDefault();
+    if (!c?.id || !note.trim()) return;
+    saving = true;
+    try {
+      await call('add_contractor_note', { id: c.id, text: note });
+      note = '';
+      tick++;
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function removeNote(nid: string) {
+    if (!confirm('Remove this note for everyone in the household?')) return;
+    try {
+      await call('remove_contractor_note', { id: nid });
+      tick++;
+    } catch (e) {
+      toast({ text: errorText(e) });
+    }
+  }
+
+  const againText = (v: boolean | null) => (v === true ? 'would hire again' : v === false ? 'would not hire again' : '');
+  const againValue = (v: boolean | null): 'yes' | 'no' | '' => (v === true ? 'yes' : v === false ? 'no' : '');
 
   async function remove() {
     if (!c?.id) return;
@@ -112,14 +156,103 @@
     {/if}
 
     {#if c.private}
+      {@const o = c.private}
       <section class="card private" aria-labelledby="kp-private" data-testid="private">
-        <h2 id="kp-private">Just for you <span class="pill">Private</span></h2>
-        <p class="small muted">Never printed or shared outside your household.</p>
-        <p>
-          Your rating: <strong>{c.private.rating ? `${c.private.rating} of 5` : 'not rated'}</strong>.
-          Hire again: <strong>{c.private.would_hire_again === true ? 'yes' : c.private.would_hire_again === false ? 'no' : 'not sure yet'}</strong>.
+        <h2 id="kp-private">Your household's view <span class="pill">Household only</span></h2>
+        <p class="small muted">
+          Seen by the people in your household{#if !o.can_rate} (an owner lets limited members see it){/if}. Never
+          printed, never sent to Home Assistant or anywhere else.
         </p>
-        {#if c.private.notes}<p>{c.private.notes}</p>{/if}
+        <p data-testid="household-score">
+          {#if o.average !== null}
+            Household score: <strong>{o.average.toFixed(1)} of 5</strong>
+            <span class="muted">({o.count} {o.count === 1 ? 'rating' : 'ratings'})</span>
+          {:else}
+            No ratings yet.
+          {/if}
+          {#if o.yes || o.no}
+            <br /><span class="small">Would hire again: {o.yes} yes, {o.no} no.</span>
+          {/if}
+        </p>
+        {#if o.ratings.length}
+          <ul class="ratings small" aria-label="Everyone's ratings">
+            {#each o.ratings as r (r.member_id ?? 'earlier')}
+              <li>
+                <strong>{r.mine ? 'You' : r.name}</strong>:
+                {r.rating ? `${r.rating} of 5` : 'not rated'}{#if againText(r.would_hire_again)}, {againText(r.would_hire_again)}{/if}
+                {#if r.at}<span class="muted"> · {date(r.at.slice(0, 10))}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if o.can_rate}
+          <div class="row mine">
+            <div>
+              <label for="kp-rating">Your rating</label>
+              <select
+                id="kp-rating"
+                value={o.rating ?? 0}
+                onchange={(e) => rate(Number((e.currentTarget as HTMLSelectElement).value), undefined)}
+              >
+                <option value={0}>Not rated</option>
+                <option value={5}>5: excellent</option>
+                <option value={4}>4: good</option>
+                <option value={3}>3: fine</option>
+                <option value={2}>2: poor</option>
+                <option value={1}>1: never again</option>
+              </select>
+            </div>
+            <div>
+              <label for="kp-again">Would you hire them again?</label>
+              <select
+                id="kp-again"
+                value={againValue(o.my_would_hire_again)}
+                onchange={(e) => rate(undefined, (e.currentTarget as HTMLSelectElement).value as 'yes' | 'no' | '')}
+              >
+                <option value="">Not sure yet</option>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </select>
+            </div>
+          </div>
+        {/if}
+        <h3>Notes</h3>
+        {#if o.notes.length === 0}<p class="small muted">No notes yet.</p>{/if}
+        <ul class="notes">
+          {#each o.notes as n, i (n.id ?? `earlier-${i}`)}
+            <li data-testid="household-note">
+              <p>{n.text}</p>
+              <p class="small muted">
+                {#if n.by}{n.by}{#if n.at}, {date(n.at.slice(0, 10))}{/if}{:else}Saved before notes had authors{/if}
+                {#if n.can_remove && n.id}
+                  <button class="quiet small" onclick={() => removeNote(n.id ?? '')}>Remove</button>
+                {/if}
+              </p>
+            </li>
+          {/each}
+        </ul>
+        {#if o.can_rate}
+          <form class="stack" onsubmit={addNote}>
+            <label for="kp-note">Add a note for your household</label>
+            <textarea id="kp-note" bind:value={note} placeholder="Quotes, how it went"></textarea>
+            <p><button type="submit" disabled={saving || !note.trim()}>Add note</button></p>
+          </form>
+        {/if}
+      </section>
+    {/if}
+
+    {#if c.look_up?.length}
+      <section aria-labelledby="kp-look">
+        <h2 id="kp-look">Look them up</h2>
+        <div class="row actions">
+          {#each c.look_up as l (l.site)}
+            <button class="quiet" onclick={() => open(l.url)} data-testid={`look-up-${l.site}`}>{l.label}</button>
+          {/each}
+        </div>
+        <p class="small muted">
+          Opens a search for {c.company || c.name}{#if c.service_area} in {c.service_area}{/if} on that site, outside
+          Housewright. The site sees what was searched for; nothing is fetched or saved here.
+        </p>
       </section>
     {/if}
 
@@ -176,6 +309,23 @@
   }
   .private h2 {
     margin-top: 0;
+  }
+  .ratings,
+  .notes {
+    list-style: none;
+    padding: 0;
+  }
+  .notes li {
+    border-top: 1px solid var(--line);
+    padding: 0.4rem 0;
+  }
+  .notes p {
+    margin: 0.2rem 0;
+  }
+  .mine {
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 0.5rem 0;
   }
   .jobs {
     list-style: none;

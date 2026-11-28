@@ -1,8 +1,9 @@
 <script lang="ts">
   // Add or edit a contractor (D-28). Everything but the name is optional.
-  // The "Just for you" part is the household's own opinion: it is never
-  // printed, never sent to Home Assistant or any server extra, and travels
-  // only inside end-to-end encrypted sync.
+  // The rating part is this person's own opinion, seen by the household
+  // (D-155): never printed, never sent to Home Assistant or any server
+  // extra, and it travels only inside end-to-end encrypted sync. Household
+  // notes are added on the contractor's page, with their author and date.
   import { call, type ContractorInfo, type ContractorIn } from '../lib/api';
   import { toast } from '../lib/state.svelte';
   import { resync } from '../lib/reminders';
@@ -38,8 +39,8 @@
   let again = $state<'yes' | 'no' | ''>(
     c?.private?.would_hire_again === true ? 'yes' : c?.private?.would_hire_again === false ? 'no' : '',
   );
-  let privateNotes = $state(c?.private?.notes ?? '');
-  const showPrivate = $derived(!c || c.private !== null);
+  let firstNote = $state('');
+  const showPrivate = $derived(!c || (!!c.private && c.private.can_rate));
   let busy = $state(false);
 
   async function save(e: SubmitEvent) {
@@ -70,7 +71,7 @@
       if (showPrivate) {
         args.private_rating = rating;
         args.would_hire_again = again;
-        args.private_notes = privateNotes;
+        if (!c && firstNote.trim()) args.private_notes = firstNote;
       }
       const list = await call('save_contractor', args);
       // Licence and insurance dates decide their notices (D-138).
@@ -164,10 +165,10 @@
 
   {#if showPrivate}
     <fieldset class="private" data-testid="private-fields">
-      <legend>Just for you <span class="pill">Private</span></legend>
+      <legend>Your rating <span class="pill">Household only</span></legend>
       <p class="small muted">
-        Your own opinion. Never printed in the binder or the inventory, never sent to Home Assistant, and only
-        shared with your household's devices, encrypted.
+        Your own opinion, seen by your household. Never printed in the binder or the inventory, never sent to Home
+        Assistant, and only shared with your household's devices, encrypted.
       </p>
       <label for="k-rating">Your rating</label>
       <select id="k-rating" bind:value={rating}>
@@ -184,8 +185,10 @@
         <option value="yes">Yes</option>
         <option value="no">No</option>
       </select>
-      <label for="k-private">Private notes</label>
-      <textarea id="k-private" bind:value={privateNotes} placeholder="Quotes, how it went"></textarea>
+      {#if !c}
+        <label for="k-private">A note for your household (optional)</label>
+        <textarea id="k-private" bind:value={firstNote} placeholder="Quotes, how it went"></textarea>
+      {/if}
     </fieldset>
   {/if}
 

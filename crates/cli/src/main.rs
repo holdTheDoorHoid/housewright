@@ -484,6 +484,7 @@ fn run(cli: Cli) -> Result<()> {
                 price: Default::default(),
                 value: Default::default(),
                 family: None,
+                insure: None,
             };
             for kv in set {
                 let (k, v) = kv

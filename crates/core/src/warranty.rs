@@ -157,6 +157,7 @@ mod tests {
             price: None,
             value: None,
             family: None,
+            insure: None,
         }
     }
 

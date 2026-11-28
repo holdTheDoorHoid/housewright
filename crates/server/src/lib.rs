@@ -14,6 +14,7 @@
 
 mod handlers;
 mod limit;
+pub mod recalls;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub struct Config {
     /// Bytes one household may store (batches and files).
     pub quota_bytes: u64,
     pub clock: Clock,
+    /// The public recall list this server downloads and serves (D-154).
+    pub recalls: recalls::RecallFeedConfig,
 }
 
 impl Config {
@@ -71,6 +74,7 @@ impl Config {
             max_households: 20,
             quota_bytes: 2 * 1024 * 1024 * 1024,
             clock: system_clock(),
+            recalls: recalls::RecallFeedConfig::default(),
         }
     }
 }
@@ -93,6 +97,7 @@ impl AppState {
         let conn = Connection::open(cfg.data_dir.join("housewright-server.db"))
             .map_err(|e| format!("database: {e}"))?;
         init_db(&conn).map_err(|e| format!("database: {e}"))?;
+        recalls::init_db(&conn).map_err(|e| format!("database: {e}"))?;
         Ok(AppState(Arc::new(Inner {
             db: Mutex::new(conn),
             blob_dir,
@@ -469,6 +474,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/invitations/{id}/abort", post(abort_invitation))
         .route("/v1/invitations/{id}/confirm", post(confirm_invitation))
         .route("/v1/recovery", get(recovery))
+        .route("/v1/recalls", get(recalls::recall_feed))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .merge(blobs)
         .layer(axum::middleware::map_response_with_state(
@@ -510,6 +516,13 @@ pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(
             st.purge_nonces();
         }
     });
+    // The public recall list, on its own schedule (D-154).
+    if state.cfg().recalls.enabled {
+        tokio::spawn(recalls::run(
+            state.clone(),
+            std::sync::Arc::new(recalls::UreqFetch::default()),
+        ));
+    }
     let app = app(state, base_path).into_make_service_with_connect_info::<SocketAddr>();
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();

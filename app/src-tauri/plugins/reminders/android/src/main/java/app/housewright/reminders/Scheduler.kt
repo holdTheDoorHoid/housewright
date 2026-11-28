@@ -22,6 +22,8 @@ object Scheduler {
     private const val PREFS = "housewright_reminders"
     private const val PLAN_BASE = 1000
     const val TEST_CODE = 7
+    const val ACTION_RECALLS = "app.housewright.reminders.RECALLS"
+    private const val RECALL_CODE = 9
 
     fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -78,12 +80,48 @@ object Scheduler {
     /** Ask the core for the plan and schedule it. Safe to call from any thread. */
     fun syncFromCore(ctx: Context): Int {
         ensureChannel(ctx)
+        ensureRecallCheck(ctx)
         return try {
             val plan = NativeCore.run(ctx, "reminder_plan") as? JSONArray ?: JSONArray()
             scheduleAll(ctx, plan)
         } catch (e: Exception) {
             Log.w(TAG, "could not plan reminders: ${e.message}")
             0
+        }
+    }
+
+    /**
+     * A daily, inexact alarm for recall checks while they are switched on
+     * (D-154); cancelled when they are off. An alarm that is already set is
+     * left alone, so opening the app often does not keep pushing it back.
+     */
+    fun ensureRecallCheck(ctx: Context) {
+        val on = try {
+            NativeCore.run(ctx, "recalls_enabled") as? Boolean ?: false
+        } catch (e: Exception) {
+            false
+        }
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val intent = Intent(ctx, RecallReceiver::class.java).setAction(ACTION_RECALLS)
+        val existing = PendingIntent.getBroadcast(
+            ctx, RECALL_CODE, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (on && existing == null) {
+            val pi = PendingIntent.getBroadcast(
+                ctx, RECALL_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setInexactRepeating(
+                AlarmManager.RTC,
+                System.currentTimeMillis() + AlarmManager.INTERVAL_HOUR,
+                AlarmManager.INTERVAL_DAY,
+                pi
+            )
+            Log.i(TAG, "daily recall check scheduled")
+        } else if (!on && existing != null) {
+            am.cancel(existing)
+            existing.cancel()
+            Log.i(TAG, "daily recall check cancelled")
         }
     }
 }

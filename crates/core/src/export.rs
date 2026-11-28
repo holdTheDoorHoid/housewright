@@ -24,8 +24,11 @@ pub const EXPORT_FORMAT: &str = "housewright-export";
 /// `recall_dismissal`, item `price` and `value`, warranty `months` and
 /// `register_url`, contractor `company`, `website`, `service_area`,
 /// `would_hire_again` and `private_notes`, and completion detail
-/// `contractor`. Older files import unchanged.
-pub const EXPORT_VERSION: u32 = 8;
+/// `contractor`; version 8 (library hookup) adds `item.family`,
+/// `task.guidance`, `task.why.link` and `attachment.source`; version 9
+/// (Phase 9b) adds `contractor_rating`, `contractor_note`, `item.insure`
+/// and `household.limited_see_opinions`. Older files import unchanged.
+pub const EXPORT_VERSION: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Export {

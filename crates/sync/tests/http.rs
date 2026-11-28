@@ -18,7 +18,10 @@ fn two_devices_over_http() {
         .unwrap()
         .port();
     let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let state = AppState::open(Config::new(&dir)).unwrap();
+    let mut cfg = Config::new(&dir);
+    // No downloads from the real CPSC in tests.
+    cfg.recalls.enabled = false;
+    let state = AppState::open(cfg).unwrap();
     std::thread::spawn(move || {
         tokio::runtime::Runtime::new()
             .unwrap()

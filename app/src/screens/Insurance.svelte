@@ -63,6 +63,11 @@
       {#if info.total_value}<li>Estimated value: {money(info.total_value, info.currency)}.</li>{/if}
       {#if info.total_price}<li>Paid when bought: {money(info.total_price, info.currency)}.</li>{/if}
     </ul>
+    <p class="small">
+      Things with a price or value, and belongings, are listed by default; parts of the house (the roof, the
+      gutters) are not. Choose what is listed in the <a href="#/inventory">master inventory</a>, where you can also
+      <a href="#/inventory/add">add belongings</a> quickly.
+    </p>
     {#if info.with_value < info.things}
       <p class="small muted">Add a price or value on a thing's page (“Edit details”) to fill the totals.</p>
     {/if}

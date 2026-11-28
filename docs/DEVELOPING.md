@@ -48,6 +48,18 @@ format or parse rule, change `crates/plan/src/units.rs`,
 `app/src/lib/plan/geometry.ts` and `crates/plan/tests/vectors.json`
 together.
 
+Recalls (Phase 9b): `cargo test -p housewright-recalls` (feed page checks,
+when a device checks and from where), `cargo test -p housewright-sync
+--test recall_feed` (the server's downloads from a stand-in CPSC, deltas
+by cursor, page limits, authentication, and that nothing about the
+household reaches the server), `cargo test -p housewright-server --test
+recall_source` (the real HTTP fetcher against a local stand-in), and
+`cargo test -p housewright-api --test phase9b` (tiers, the one
+notification, ratings, belongings). Tests never reach the real CPSC: test
+servers switch the feed off (`cfg.recalls.enabled = false`, or
+`--no-recall-feed` in the Playwright specs) or point it at a stand-in
+(`--recall-source`, a hidden flag).
+
 Sync's tests (Phase 6) run the real server code in-process
 (`crates/sync/tests/common/mod.rs`) and over a real socket
 (`crates/sync/tests/http.rs`, `crates/api/tests/sync.rs`). The three-device

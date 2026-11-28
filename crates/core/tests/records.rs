@@ -59,6 +59,7 @@ fn home() -> Home {
             price: Default::default(),
             value: Default::default(),
             family: None,
+            insure: None,
         })
         .unwrap();
     let task = TaskId::new();
@@ -266,6 +267,6 @@ fn a_phase_2_export_still_imports_with_records() {
     let e = export::from_json(text).unwrap();
     let mut s = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
     export::import(&mut s, &e, None).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 7);
+    assert_eq!(s.schema_version().unwrap(), 8);
     assert!(costs::summarise(&s).unwrap().by_year.is_empty());
 }

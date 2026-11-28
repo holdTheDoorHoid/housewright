@@ -81,6 +81,7 @@ fn item(h: &Home, name: &str, template: &str) -> Item {
         price: Default::default(),
         value: Default::default(),
         family: None,
+        insure: None,
     }
 }
 

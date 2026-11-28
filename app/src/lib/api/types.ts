@@ -107,8 +107,10 @@ export interface Today {
   welcome_back: { focus: Card[]; others_overdue: number } | null;
   active_count: number;
   suggested_count: number;
-  /** Possible product recalls not yet looked at (0 when recall checks are off). */
+  /** Recalls that name one of your models, not yet looked at (0 when recall checks are off). */
   recall_matches: number;
+  /** Things with no model recorded that share a brand and kind with a recall (quiet cards). */
+  recall_quiet: number;
 }
 
 export interface CompletionInfo {
@@ -208,6 +210,16 @@ export interface ItemDetail {
   price: Money | null;
   value: Money | null;
   warranty: WarrantyInfo | null;
+  /** In the insurance inventory (D-157). */
+  insured: boolean;
+  insured_by_default: boolean;
+  /** The household's choice; absent follows the default. */
+  insure: 'yes' | 'no' | null;
+  /** A belongings category id and its label. */
+  belonging: string | null;
+  belonging_label: string | null;
+  /** Has a brand but no model: recalls would match it better with one (D-153). */
+  wants_model: boolean;
   /** The confirmed model family's links, facts and parts (D-149). */
   maker: MakerInfo | null;
   /** Families that fit the make and model, while none is confirmed. */
@@ -398,11 +410,14 @@ export interface WarrantyIn {
 
 export type MatchLevel = 'model' | 'model_series' | 'brand_and_kind';
 
+export type RecallTier = 'alert' | 'quiet';
+
 export interface RecallMatch {
   item_id: string;
   item_name: string;
   room_name: string | null;
   level: MatchLevel;
+  tier: RecallTier;
   evidence: string[];
   recall: {
     number: string;
@@ -421,11 +436,82 @@ export interface Recalls {
   synced_to: DateStr | null;
   checked_at: string | null;
   stored: number;
+  /** The recall names your model (or its series): a notification, once. */
   matches: RecallMatch[];
+  /** No model recorded; same brand and kind: one quiet card per thing. */
+  quiet: QuietRecall[];
   dismissed: RecallMatch[];
-  /** What to download next: dates only. */
+  /** What to download from the CPSC: dates only (empty when the sync server's feed covers it). */
   next: { start: DateStr; end: DateStr; url: string }[];
   pause_ms: number;
+  source: RecallSource;
+}
+
+export interface QuietRecall {
+  item_id: string;
+  item_name: string;
+  room_name: string | null;
+  make: string;
+  recalls: RecallMatch[];
+}
+
+export type DirectReason = 'no_sync' | 'feed_off' | 'feed_stale';
+
+export interface RecallSource {
+  sync: boolean;
+  feed_ok_at: string | null;
+  server_fetched_at: string | null;
+  feed_error: string | null;
+  direct_reason: DirectReason | null;
+  direct_due: boolean;
+  feed_due: boolean;
+}
+
+// -- the master inventory (D-157) -------------------------------------------
+
+export interface InventoryRow {
+  id: string;
+  name: string;
+  room_id: string | null;
+  room_name: string | null;
+  category: string | null;
+  category_label: string | null;
+  belonging: boolean;
+  make: string | null;
+  model: string | null;
+  /** Minor units in the household's currency. */
+  value: number | null;
+  price: number | null;
+  insured: boolean;
+  insured_by_default: boolean;
+  chosen: boolean;
+  has_photo: boolean;
+  has_receipt: boolean;
+  has_serial: boolean;
+  private: boolean;
+}
+
+export interface Inventory {
+  currency: string;
+  rows: InventoryRow[];
+  rooms: { id: string; name: string }[];
+  categories: { id: string; label: string; belonging: boolean }[];
+  total_value: number;
+  total_price: number;
+  insured: number;
+  hidden: number;
+}
+
+export interface BelongingIn {
+  name: string;
+  category: string;
+  room_id?: string;
+  value?: string;
+  price?: string;
+  make?: string;
+  model?: string;
+  serial?: string;
+  purchased?: string;
 }
 
 export interface InsuranceInfo {
@@ -562,7 +648,8 @@ export interface Suggestion {
   key: string;
   action:
     | { kind: 'add_thing'; template: string; name: string; season?: string }
-    | { kind: 'switch_on'; task: string };
+    | { kind: 'switch_on'; task: string }
+    | { kind: 'add_model'; item: string };
   title: string;
   body: string;
   why: string;
@@ -744,6 +831,10 @@ export interface Commands {
       /** Owner only. */
       sensitive?: boolean;
       serial_sensitive?: boolean;
+      /** In the insurance inventory: yes, no, or back to the default. */
+      insure?: 'yes' | 'no' | 'default';
+      /** A belongings category id; "" clears it. */
+      belonging?: string;
     },
     { detail: ItemDetail; offered: Card[]; no_longer_apply: Card[] },
   ];
@@ -810,9 +901,18 @@ export interface Commands {
   recalls: [None, Recalls];
   set_recalls: [{ on: boolean }, Recalls];
   recall_import: [{ json: string; start: DateStr; end: DateStr }, { received: number; stored: number }];
-  dismiss_recall: [{ item_id: string; number: string }, Recalls];
+  recall_check: [{ force?: boolean } | None, Recalls];
+  recalls_enabled: [None, boolean];
+  dismiss_recall: [{ item_id: string; number?: string; numbers?: string[] }, Recalls];
   undismiss_recall: [{ id: string }, Recalls];
   insurance: [None, InsuranceInfo];
+  inventory: [None, Inventory];
+  add_belonging: [BelongingIn, { item_id: string }];
+  rate_contractor: [{ id: string; rating?: number; would_hire_again?: 'yes' | 'no' | '' }, null];
+  add_contractor_note: [{ id: string; text: string }, null];
+  remove_contractor_note: [{ id: string }, null];
+  contractor_settings: [None, ContractorSettings];
+  set_contractor_settings: [{ limited_see_opinions: boolean }, ContractorSettings];
   // -- floor plans (Phase 8) --
   floors: [None, FloorInfo[]];
   save_floor: [{ id?: string; name: string; level?: number }, FloorInfo[]];
@@ -1116,8 +1216,10 @@ export interface ContractorInfo {
   service_area?: string | null;
   licence?: CredentialInfo | null;
   insurance?: CredentialInfo | null;
-  /** The household's own opinion: never printed or shared. Null for limited members. */
-  private?: { rating: number | null; would_hire_again: boolean | null; notes: string | null } | null;
+  /** The household's own opinion (D-155): never printed or shared. Null for limited members unless an owner allows it. */
+  private?: ContractorOpinion | null;
+  /** Searches on review sites, opened outside the app (D-156). */
+  look_up?: { site: string; label: string; url: string }[];
   jobs?: number;
   /** Minor units in the household's currency. */
   spent?: number;
@@ -1144,6 +1246,33 @@ export interface ContractorIn {
   private_rating?: number;
   would_hire_again?: 'yes' | 'no' | '';
   private_notes?: string;
+}
+
+export interface ContractorOpinion {
+  /** The household score: the average of everyone's 1 to 5, one decimal. */
+  average: number | null;
+  count: number;
+  yes: number;
+  no: number;
+  would_hire_again: boolean;
+  /** Your own. */
+  rating: number | null;
+  my_would_hire_again: boolean | null;
+  ratings: {
+    member_id: string | null;
+    name: string;
+    rating: number | null;
+    would_hire_again: boolean | null;
+    at: string | null;
+    mine: boolean;
+  }[];
+  notes: { id: string | null; by: string | null; at: string | null; text: string; can_remove: boolean }[];
+  can_rate: boolean;
+}
+
+export interface ContractorSettings {
+  limited_see_opinions: boolean;
+  can_change: boolean;
 }
 
 export interface ContractorJob {
@@ -1302,9 +1431,18 @@ export const COMMANDS: Command[] = [
   'recalls',
   'set_recalls',
   'recall_import',
+  'recall_check',
+  'recalls_enabled',
   'dismiss_recall',
   'undismiss_recall',
   'insurance',
+  'inventory',
+  'add_belonging',
+  'rate_contractor',
+  'add_contractor_note',
+  'remove_contractor_note',
+  'contractor_settings',
+  'set_contractor_settings',
   'floors',
   'save_floor',
   'delete_floor',

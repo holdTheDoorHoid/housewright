@@ -593,6 +593,14 @@ async fn contractors_and_their_private_fields_never_come_out() {
         .as_str()
         .unwrap()
         .to_string();
+    // Per-person ratings and dated household notes (D-155) as well.
+    api.call("rate_contractor", json!({"id": k, "rating": 2}))
+        .unwrap();
+    api.call(
+        "add_contractor_note",
+        json!({"id": k, "text": "PRIVATE-HOUSEHOLD-NOTE late again"}),
+    )
+    .unwrap();
     let t = api.call("today", Value::Null).unwrap();
     let task = t["tasks"]
         .as_array()
@@ -621,7 +629,15 @@ async fn contractors_and_their_private_fields_never_come_out() {
     ] {
         let v = ok(&s, "GET", p, Value::Null).await;
         let text = v.to_string();
-        for bad in ["PRIVATE", "Ruiz", "555-0199", "987", "never again"] {
+        // (The cost as text or as minor units; a bare "987" can occur in a random id.)
+        for bad in [
+            "PRIVATE",
+            "Ruiz",
+            "555-0199",
+            "987.65",
+            ":98765",
+            "never again",
+        ] {
             assert!(!text.contains(bad), "{p} shows {bad}: {text}");
         }
     }

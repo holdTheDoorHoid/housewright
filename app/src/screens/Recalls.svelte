@@ -1,9 +1,11 @@
 <script lang="ts">
-  // US product recalls (D-27), checked on this device. Off until switched
-  // on. The phone downloads the public recall list from the US Consumer
-  // Product Safety Commission by date only and compares it with your things
-  // here; nothing about your home is sent anywhere.
-  import { call, type Recalls, type RecallMatch } from '../lib/api';
+  // US product recalls (D-27, D-153, D-154, D-158), matched on this device. Off
+  // until switched on; then checked by itself: through the household's sync
+  // server's recall feed about hourly, or from the US Consumer Product
+  // Safety Commission about daily. Nothing about your home is sent.
+  import { call, type Recalls, type RecallMatch, type QuietRecall } from '../lib/api';
+  import { checkRecalls } from '../lib/recalls';
+  import { resync } from '../lib/reminders';
   import { app, refresh, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { shortDate, when } from '../lib/format';
@@ -22,38 +24,25 @@
       .catch((e) => (error = errorText(e)));
   });
 
-  const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+  let openQuiet = $state<Record<string, boolean>>({});
 
-  /** Download what is missing, one date range at a time, politely. */
+  /** "Check now": the feed and, when this device needs it, the CPSC. */
   async function check() {
     if (!r) return;
     busy = true;
     try {
-      let plan = r.next;
-      if (plan.length === 0) plan = (await call('recalls')).next;
-      for (let i = 0; i < plan.length; i++) {
-        const w = plan[i];
-        progress = plan.length > 1 ? `Downloading ${i + 1} of ${plan.length}…` : 'Downloading…';
-        // The request carries two dates and nothing else: no identifiers,
-        // no cookies, no referrer.
-        const res = await fetch(w.url, {
-          credentials: 'omit',
-          referrerPolicy: 'no-referrer',
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) throw new Error(`The recall service answered ${res.status}. Try again later.`);
-        await call('recall_import', { json: await res.text(), start: w.start, end: w.end });
-        if (i < plan.length - 1) await sleep(r.pause_ms);
-      }
-      r = await call('recalls');
+      r = await checkRecalls(true, (t) => (progress = t));
       progress = '';
       refresh();
+      resync();
+      const n = r.matches.length;
       toast(
         {
-          text: r.matches.length
-            ? `${r.matches.length} possible ${r.matches.length === 1 ? 'match' : 'matches'} to look at.`
-            : 'No recalls found for your things.',
+          text: n
+            ? `${n} ${n === 1 ? 'recall names one of your models' : 'recalls name your models'}.`
+            : r.quiet.length
+              ? 'No recall names your models. Some things have no model recorded; see below.'
+              : 'No recalls found for your things.',
         },
         5000,
       );
@@ -69,6 +58,19 @@
       busy = false;
     }
   }
+
+  async function noneMine(q: QuietRecall) {
+    r = await call('dismiss_recall', { item_id: q.item_id, numbers: q.recalls.map((m) => m.recall.number) });
+    refresh();
+    toast({ text: `Noted: none of these are your ${q.item_name.toLowerCase()}.` }, 3000);
+  }
+
+  const SOURCE: Record<string, string> = {
+    no_sync: 'This device downloads the list from the CPSC about once a day while the app is used.',
+    feed_off: 'Your sync server does not keep the recall list, so this device downloads it from the CPSC about once a day.',
+    feed_stale:
+      'Your sync server has not refreshed the recall list for a few days, so this device is also downloading it from the CPSC.',
+  };
 
   async function setOn(on: boolean) {
     try {
@@ -101,14 +103,14 @@
   }
 
   const LEVEL: Record<string, string> = {
-    model: 'Your model is named in this recall',
-    model_series: 'Your model looks like part of a recalled series',
-    brand_and_kind: 'Same brand and kind of thing: check the model numbers',
+    model: 'This recall names your model',
+    model_series: 'Your model is part of a recalled series',
+    brand_and_kind: 'Same brand and kind of thing',
   };
 </script>
 
 {#snippet match(m: RecallMatch, dismissed: boolean)}
-  <li class="card" class:strong={m.level === 'model'} data-testid="recall-match">
+  <li class="card" class:strong={m.tier === 'alert'} data-testid="recall-match">
     <div class="small muted">{LEVEL[m.level]}</div>
     <h3><a href={`#/thing/${m.item_id}`}>{m.item_name}</a>{#if m.room_name}<span class="muted small"> · {m.room_name}</span>{/if}</h3>
     <p><strong>{m.recall.title}</strong> <span class="small muted">({shortDate(m.recall.date)}, recall {m.recall.number})</span></p>
@@ -142,31 +144,77 @@
         Consumer Product Safety Commission; nothing about your home is sent.
       </p>
       <p class="small muted">
-        The first check downloads about ten years of recalls (roughly 13 MB, in yearly parts); later checks
-        fetch only what is new. Matching uses the make and model you recorded, on this device.
+        Once on, it checks by itself: through your household's sync server about every hour if you sync (the
+        server keeps the public list; it is never told what you own), otherwise straight from the CPSC about once a
+        day. Without sync the first check downloads about ten years of recalls (roughly 13 MB). You get a
+        notification only when a recall names the exact model of one of your things.
       </p>
       <p><button class="primary" onclick={() => setOn(true)} data-testid="recalls-on">Turn on recall checks</button></p>
     </div>
   {:else}
-    <p class="small muted">
+    <p class="small muted" data-testid="recall-status">
       {#if r.synced_to}
         {r.stored} recalls on this device, up to {shortDate(r.synced_to)}{#if r.checked_at}; checked {when(r.checked_at)}{/if}.
       {:else}
         Not downloaded yet.
       {/if}
+      {#if r.source.sync && !r.source.direct_reason}
+        Checked through your sync server about every hour.
+      {:else if r.source.direct_reason}
+        {SOURCE[r.source.direct_reason]}
+      {/if}
+      {#if r.source.feed_error}<br />The sync server's recall feed: {r.source.feed_error}{/if}
     </p>
     <p class="row">
       <button onclick={check} disabled={busy} data-testid="recalls-check">{busy ? progress || 'Checking…' : 'Check now'}</button>
     </p>
     {#if r.synced_to}
       {#if r.matches.length === 0}
-        <p data-testid="no-recalls">No recalls found for your things. Things with a make and model recorded are matched best.</p>
+        <p data-testid="no-recalls">No recall names the model of any of your things.</p>
       {:else}
         <p>
-          These may apply. Matches are made on this device from the make and model you recorded, so check the
-          official notice before acting.
+          These recalls name the model of one of your things. Check the model number on the thing against the
+          official notice, then follow its steps.
         </p>
         <ul class="stack list">{#each r.matches as m (m.item_id + m.recall.number)}{@render match(m, false)}{/each}</ul>
+      {/if}
+      {#if r.quiet.length}
+        <h2>Add a model number to check these exactly</h2>
+        <p class="small muted">
+          These things have a brand but no model recorded, and there are recalls for that brand and kind of thing.
+          Most will not be yours. With the model added, Housewright can tell, and unrelated recalls stop showing.
+        </p>
+        <ul class="stack list">
+          {#each r.quiet as q (q.item_id)}
+            <li class="card quiet" data-testid="recall-quiet">
+              <h3><a href={`#/thing/${q.item_id}`}>{q.item_name}</a>{#if q.room_name}<span class="muted small"> · {q.room_name}</span>{/if}</h3>
+              <p class="small">
+                {q.recalls.length} {q.recalls.length === 1 ? 'recall' : 'recalls'} for {q.make} products of this kind. No
+                model number is recorded for this {q.item_name.toLowerCase()}.
+              </p>
+              <div class="row">
+                <a class="button primary" href={`#/thing/${q.item_id}/label`}>Photograph the label</a>
+                <a class="button" href={`#/thing/${q.item_id}/edit`}>Type the model</a>
+              </div>
+              <p>
+                <button class="quiet small" onclick={() => (openQuiet[q.item_id] = !openQuiet[q.item_id])}>
+                  {openQuiet[q.item_id] ? 'Hide' : 'Show'} the {q.recalls.length === 1 ? 'recall' : 'recalls'}
+                </button>
+                <button class="quiet small" onclick={() => noneMine(q)}>None of these are mine</button>
+              </p>
+              {#if openQuiet[q.item_id]}
+                <ul class="small evidence">
+                  {#each q.recalls as m (m.recall.number)}
+                    <li>
+                      {m.recall.title} ({shortDate(m.recall.date)})
+                      <button class="quiet small" onclick={() => openNotice(m.recall.url)}>Official notice</button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </li>
+          {/each}
+        </ul>
       {/if}
     {/if}
     {#if r.dismissed.length}
@@ -194,6 +242,9 @@
   }
   .strong {
     border-left: 4px solid var(--accent);
+  }
+  .quiet {
+    background: var(--surface-2);
   }
   h3 {
     margin: 0.2rem 0;

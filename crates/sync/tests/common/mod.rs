@@ -27,6 +27,10 @@ pub struct Lab {
     pub app: Arc<Mutex<Router>>,
     pub clock: ManualClock,
     pub log: Arc<Mutex<Vec<HttpRequest>>>,
+    /// The running server's state (for the recall feed's downloader).
+    pub state: Arc<Mutex<Option<AppState>>>,
+    /// Start the server with its recall feed switched off.
+    pub recalls_off: AtomicBool,
 }
 
 impl Lab {
@@ -47,6 +51,8 @@ impl Lab {
             app: Arc::new(Mutex::new(Router::new())),
             clock,
             log: Default::default(),
+            state: Default::default(),
+            recalls_off: AtomicBool::new(false),
         };
         lab.restart();
         lab
@@ -56,6 +62,7 @@ impl Lab {
     /// on the same files.
     pub fn restart(&self) {
         *self.app.lock().unwrap() = Router::new();
+        *self.state.lock().unwrap() = None;
         let mut cfg = Config::new(&self.dir);
         let c = self.clock.clone();
         cfg.clock = Arc::new(move || c.now_ms());
@@ -63,7 +70,11 @@ impl Lab {
         if q != u64::MAX {
             cfg.quota_bytes = q;
         }
-        *self.app.lock().unwrap() = housewright_server::router(AppState::open(cfg).unwrap());
+        cfg.recalls.enabled = !self.recalls_off.load(Ordering::SeqCst);
+        *self.state.lock().unwrap() = None;
+        let st = AppState::open(cfg).unwrap();
+        *self.state.lock().unwrap() = Some(st.clone());
+        *self.app.lock().unwrap() = housewright_server::router(st);
     }
 
     pub fn transport(&self, online: Arc<AtomicBool>) -> LabTransport {

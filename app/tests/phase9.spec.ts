@@ -110,7 +110,7 @@ test('contractors, warranties, recalls and the insurance inventory', async ({ pa
   await form.getByLabel('Licence ends').fill(isoIn(20));
   await form.getByLabel('Your rating').selectOption('5');
   await form.getByLabel('Would you hire them again?').selectOption('yes');
-  await form.getByLabel('Private notes').fill('Fair prices, call before 8');
+  await form.getByLabel('A note for your household (optional)').fill('Fair prices, call before 8');
   await form.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('heading', { name: 'Ana Ruiz', level: 1 })).toBeVisible();
   await expect(page.getByTestId('licence')).toContainText('PL-4411');
@@ -166,6 +166,8 @@ test('contractors, warranties, recalls and the insurance inventory', async ({ pa
   await page.getByLabel('Ends on').fill(isoIn(-10));
   // A private thing, for the inventory.
   await page.getByTestId('thing-private').check();
+  // No price or value: listed in the insurance inventory only when chosen (D-157).
+  await page.getByTestId('thing-insure').selectOption('yes');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByTestId('thing-warranty')).toContainText('Ended');
 
@@ -184,7 +186,7 @@ test('contractors, warranties, recalls and the insurance inventory', async ({ pa
   await page.getByTestId('recalls-on').click();
   await expect(page.getByTestId('recall-match')).toHaveCount(1, { timeout: 120_000 });
   const m = page.getByTestId('recall-match');
-  await expect(m).toContainText('Your model is named in this recall');
+  await expect(m).toContainText('This recall names your model');
   await expect(m).toContainText('DR-HSH015');
   await expect(m.getByRole('button', { name: 'Read the official notice' })).toBeVisible();
   // Only dates were asked for: no make, model, serial or anything else.

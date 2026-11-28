@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use housewright_core::ids::{ItemId, PropertyId};
 use housewright_core::model::Item;
 use housewright_core::recalls::*;
+use housewright_core::recalls::{Tier, tier, wants_model};
 
 const FIXTURE: &str = include_str!("fixtures/cpsc/recalls-2026-10.json");
 
@@ -30,6 +31,7 @@ fn item(name: &str, make: Option<&str>, model: Option<&str>) -> Item {
         price: None,
         value: None,
         family: None,
+        insure: None,
     }
 }
 
@@ -135,4 +137,43 @@ fn not_mine_is_respected() {
     );
     let gone: BTreeSet<_> = [(i.id, "27087".to_string())].into();
     assert!(matches(std::slice::from_ref(&i), &r, &gone).is_empty());
+}
+
+/// The owner's tiers (D-153): exact model or confirmed series -> alert;
+/// model known and not named -> nothing; no model, same brand and kind ->
+/// quiet card.
+#[test]
+fn tiers() {
+    let t = |i: &Item| -> Vec<Option<Tier>> { one(i).iter().map(|m| tier(i, m)).collect() };
+    // The recall names the model: a notification.
+    assert_eq!(
+        t(&item("Space heater", Some("Dreo"), Some("DR HSH015"))),
+        vec![Some(Tier::Alert)]
+    );
+    // A recalled series the model belongs to, brand matching: a notification.
+    assert_eq!(
+        t(&item("Boiler", Some("NTI"), Some("FTVN199"))),
+        vec![Some(Tier::Alert)]
+    );
+    // Model recorded, not named, same brand and kind: nothing at all.
+    assert_eq!(
+        t(&item("Space heater", Some("DREO"), Some("DR-HSP004"))),
+        vec![None]
+    );
+    // No model: the quiet card (and the thing wants its model).
+    let no_model = item("Space heater", Some("Dreo"), None);
+    assert_eq!(t(&no_model), vec![Some(Tier::Quiet)]);
+    assert!(wants_model(&no_model));
+    // A room or other word in front of the kind of thing does not hide it.
+    assert_eq!(
+        t(&item("Bedroom space heater", Some("Dreo"), None)),
+        vec![Some(Tier::Quiet)]
+    );
+    assert!(!wants_model(&item(
+        "Space heater",
+        Some("Dreo"),
+        Some("X1")
+    )));
+    assert!(!wants_model(&item("Space heater", None, None)));
+    assert!(!wants_model(&item("Space heater", Some("  "), None)));
 }

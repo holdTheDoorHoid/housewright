@@ -81,10 +81,17 @@
     {/if}
     {#if today.recall_matches > 0}
       <a class="card recall" href="#/recalls" data-testid="recall-card">
-        <strong>Possible product {today.recall_matches === 1 ? 'recall' : 'recalls'}</strong>
+        <strong>Product {today.recall_matches === 1 ? 'recall' : 'recalls'} for your things</strong>
         <span class="small">
-          {today.recall_matches === 1 ? 'One of your things looks like' : `${today.recall_matches} of your things look like`}
-          something on the US recall list. See what matched and the official notice.
+          {today.recall_matches === 1 ? 'A US recall names the model of one of your things.' : `US recalls name the models of ${today.recall_matches} of your things.`}
+          See what to do and the official notice.
+        </span>
+      </a>
+    {:else if today.recall_quiet > 0}
+      <a class="card recall quiet" href="#/recalls" data-testid="recall-quiet-card">
+        <span class="small">
+          {today.recall_quiet === 1 ? 'One thing has' : `${today.recall_quiet} things have`} a brand with recalls but no
+          model number recorded. Add the model to check exactly.
         </span>
       </a>
     {/if}
@@ -127,5 +134,8 @@
     color: inherit;
     text-decoration: none;
     border-left: 4px solid var(--accent);
+  }
+  .recall.quiet {
+    border-left-color: var(--line);
   }
 </style>

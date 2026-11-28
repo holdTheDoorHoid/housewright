@@ -74,6 +74,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (5, migration_5),
     (6, migration_6),
     (7, migration_7),
+    (8, migration_8),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -173,6 +174,14 @@ fn migration_7(conn: &Connection) -> rusqlite::Result<()> {
              data TEXT NOT NULL
          );",
     );
+    conn.execute_batch(&sql)
+}
+
+/// Phase 9b: per-person contractor ratings and dated household notes
+/// (D-155).
+fn migration_8(conn: &Connection) -> rusqlite::Result<()> {
+    let mut sql = entity_table(EntityKind::ContractorRating);
+    sql.push_str(&entity_table(EntityKind::ContractorNote));
     conn.execute_batch(&sql)
 }
 

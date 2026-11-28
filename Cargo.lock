@@ -1445,6 +1445,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "housewright-plan",
+ "housewright-recalls",
  "jiff",
  "proptest",
  "rusqlite",
@@ -1510,6 +1511,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "housewright-recalls"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "housewright-server"
 version = "0.1.0"
 dependencies = [
@@ -1517,15 +1528,19 @@ dependencies = [
  "axum-server",
  "clap",
  "housewright-crypto",
+ "housewright-recalls",
+ "jiff",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "subtle",
  "tokio",
  "tokio-util",
  "tower",
  "tower-http",
+ "ureq",
 ]
 
 [[package]]

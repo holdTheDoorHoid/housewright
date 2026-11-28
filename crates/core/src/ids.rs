@@ -93,6 +93,10 @@ define_id!(
     PlanLabelId,
     /// A "not mine" answer to a product recall match.
     RecallDismissalId,
+    /// One person's rating of a contractor (one per person and contractor).
+    ContractorRatingId,
+    /// A dated household note about a contractor.
+    ContractorNoteId,
     /// An operation in the operation log.
     OpId,
 );

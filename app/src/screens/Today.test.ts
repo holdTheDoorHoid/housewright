@@ -103,4 +103,18 @@ describe('Today suggestion card', () => {
     render(Today);
     expect(await screen.findByRole('link', { name: 'Answer the home questions' })).toBeTruthy();
   });
+
+  it('a strong recall gets the card; brand-only matches get only a quiet line (D-153)', async () => {
+    useBackend(new FakeBackend({ today: () => today({ recall_matches: 0, recall_quiet: 2 }) }));
+    const { unmount } = render(Today);
+    const quiet = await screen.findByTestId('recall-quiet-card');
+    expect(quiet.textContent).toMatch(/2 things have a brand with recalls but no\s+model number/);
+    expect(screen.queryByTestId('recall-card')).toBeNull();
+    unmount();
+    useBackend(new FakeBackend({ today: () => today({ recall_matches: 1, recall_quiet: 2 }) }));
+    render(Today);
+    expect((await screen.findByTestId('recall-card')).textContent).toMatch(/names the model/);
+    // The strong card takes the place; the quiet line waits on the Recalls screen.
+    expect(screen.queryByTestId('recall-quiet-card')).toBeNull();
+  });
 });

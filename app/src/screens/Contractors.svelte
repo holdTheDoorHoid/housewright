@@ -1,7 +1,7 @@
 <script lang="ts">
   // The people who work on the house (D-28): who they are, what they do,
   // whether their licence and insurance are current, and what they did.
-  import { call, type ContractorInfo } from '../lib/api';
+  import { call, type ContractorInfo, type ContractorSettings } from '../lib/api';
   import { app, go } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { money } from '../lib/money';
@@ -12,12 +12,25 @@
   let adding = $state(false);
   let filter = $state('');
 
+  let settings = $state<ContractorSettings | null>(null);
+
   $effect(() => {
     void app.tick;
     call('contractors')
       .then((l) => (list = l))
       .catch((e) => (error = errorText(e)));
+    call('contractor_settings')
+      .then((s) => (settings = s))
+      .catch(() => (settings = null));
   });
+
+  async function setLimited(on: boolean) {
+    try {
+      settings = await call('set_contractor_settings', { limited_see_opinions: on });
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
 
   const shown = $derived(
     (list ?? []).filter((c) => {
@@ -89,11 +102,28 @@
                   {#if warn}<span class="pill attention">{warn}</span>{/if}
                 </div>
               </div>
-              {#if c.private?.rating}<span class="small muted" aria-label={`Your rating: ${c.private.rating} of 5`}>{c.private.rating}/5</span>{/if}
+              {#if c.private?.average}<span class="small muted" aria-label={`Household score: ${c.private.average} of 5 from ${c.private.count} ${c.private.count === 1 ? 'rating' : 'ratings'}`}>{c.private.average}/5</span>{/if}
             </a>
           </li>
         {/each}
       </ul>
+    {/if}
+    {#if settings?.can_change}
+      <div class="card small settings">
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={settings.limited_see_opinions}
+            onchange={(e) => setLimited((e.currentTarget as HTMLInputElement).checked)}
+            data-testid="limited-see-opinions"
+          />
+          Let limited members (outside helpers) see the household's ratings and notes
+        </label>
+        <p class="muted">
+          Off by default. Owners and members always see them; nobody outside the household does, and they are
+          never printed.
+        </p>
+      </div>
     {/if}
   {/if}
 </section>
@@ -116,5 +146,8 @@
   }
   .pill {
     margin-left: 0.4rem;
+  }
+  .settings {
+    margin-top: 1.5rem;
   }
 </style>

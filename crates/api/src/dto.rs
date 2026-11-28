@@ -257,6 +257,9 @@ pub struct TodayOut {
     /// Possible product recalls not yet looked at (Phase 9; 0 when recall
     /// checks are off on this device).
     pub recall_matches: usize,
+    /// Things with no model that share a brand and kind with a recall
+    /// (one quiet card each, D-153).
+    pub recall_quiet: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -365,6 +368,17 @@ pub struct ItemDetail {
     pub price: Option<housewright_core::model::Money>,
     pub value: Option<housewright_core::model::Money>,
     pub warranty: Option<crate::alerts::WarrantyOut>,
+    /// In the insurance inventory (D-157), and whether that is the default
+    /// or the household's choice.
+    pub insured: bool,
+    pub insured_by_default: bool,
+    /// "yes", "no", or absent (the default).
+    pub insure: Option<&'static str>,
+    /// A belongings category, if it has one.
+    pub belonging: Option<String>,
+    pub belonging_label: Option<String>,
+    /// Recall checks would match it better with its model (D-153).
+    pub wants_model: bool,
     /// The confirmed model family's links, facts and parts (D-149).
     pub maker: Option<crate::library::MakerOut>,
     /// Families that fit the make and model, when none is confirmed yet.
@@ -595,6 +609,14 @@ pub struct UpdateItemArgs {
     /// Mark the serial number private. Owner only. Absent = unchanged.
     #[serde(default)]
     pub serial_sensitive: Option<bool>,
+    /// In the insurance inventory: "yes", "no" or "default" (D-157).
+    /// Absent = unchanged.
+    #[serde(default)]
+    pub insure: Option<String>,
+    /// A belongings category id ("" clears it on a thing without a
+    /// maintenance template). Absent = unchanged.
+    #[serde(default)]
+    pub belonging: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

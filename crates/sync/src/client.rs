@@ -1579,6 +1579,35 @@ impl SyncClient {
         }
     }
 
+    /// A plain GET of a public address with this client's transport, for
+    /// downloads that are not sync (the CPSC recall list when there is no
+    /// feed). No signature, no cookies, only `Accept: application/json`.
+    pub fn get_public(&mut self, url: &str) -> std::result::Result<HttpResponse, String> {
+        self.transport.send(HttpRequest {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![("accept".into(), "application/json".into())],
+            body: vec![],
+        })
+    }
+
+    // -- the recall feed (D-154) -----------------------------------------
+
+    /// One page of the sync server's recall feed, after `since`, checked
+    /// ([`housewright_core::recalls::feed::read_page`]). The request is
+    /// signed like every sync request and carries only the cursor.
+    pub fn recall_feed(
+        &mut self,
+        store: &Store,
+        since: u64,
+    ) -> Result<housewright_core::recalls::feed::FeedPage> {
+        let st = State::load(store)?;
+        let server = st.config.server.clone();
+        let path = housewright_core::recalls::feed::feed_path(since);
+        let r = self.call(store, &server, Some(&st.secret), "GET", &path, vec![])?;
+        housewright_core::recalls::feed::read_page(&r.body, since).map_err(SyncError::Invalid)
+    }
+
     // -- devices ----------------------------------------------------------
 
     /// The household's devices, from the verified roster, with "last seen"
