@@ -32,6 +32,10 @@ steps = [
 ]
 why = "Decks most often fail at loose railings or at the connection to the house."
 source = "common contractor guidance"
+needs = [
+  { type = "flat-screwdriver" },
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "reseal"
@@ -49,6 +53,12 @@ steps = [
 ]
 why = "Sealer keeps water out of the wood; how often depends on the finish and the sun, often every 1 to 3 years."
 source = "common manufacturer guidance"
+needs = [
+  { type = "deck-cleaner" },
+  { type = "deck-sealer" },
+  { type = "stiff-brush" },
+  { type = "garden-hose" },
+]
 
 [[tasks]]
 key = "clean_composite"
@@ -64,3 +74,8 @@ steps = [
 ]
 why = "Dirt and pollen trapped on composite boards feed mould and stains."
 source = "common manufacturer guidance"
+needs = [
+  { type = "stiff-brush" },
+  { type = "deck-cleaner", note = "the cleaner the manufacturer recommends" },
+  { type = "garden-hose" },
+]

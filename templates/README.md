@@ -61,6 +61,10 @@ window = { lead_days = 14, grace_days = 30 } # optional: override the due window
 completion_fields = [         # optional: offered after "Done", never required
   { key = "result", label = "Result", type = "choice", options = ["pass", "fail"] },
 ]
+needs = [                     # required in this folder (may be []): tools and supplies
+  { type = "garden-hose" },
+  { type = "bucket", optional = true },
+]
 ```
 
 ### Schedules
@@ -77,6 +81,40 @@ completion_fields = [         # optional: offered after "Done", never required
 Intervals are written as a whole number and a unit: `"1 day"`, `"2 weeks"`,
 `"3 months"`, `"10 years"`. Templates cannot contain one-off tasks or fixed
 anchor dates; those belong to a particular house.
+
+### Tools and supplies (`needs`)
+
+Every task in this folder says what it needs, even if nothing
+(`needs = []`; the template test checks), so whoever does it knows what to
+grab or buy first (D-167, D-170). Each entry:
+
+| Key | Meaning |
+|---|---|
+| `type` | A kind from `supplies/types.toml` (`silicone-lubricant`, `furnace-filter`, `step-ladder`...). |
+| `qty` | How many, for counted kinds only (filters, batteries, hoses). Default 1. |
+| `optional` | Handy but not needed. Never on the shopping list or in a reminder. |
+| `note` | A few words ("the type printed on the alarm"), at most 120 characters. |
+| `size_from` | The key of one of the template's fields holding the size or part number (`filter_size`, `filter_part`, `battery_type`). |
+| `size` | A fixed size or part number, when the template knows it. |
+
+Keep lists short (at most six) and realistic. A "Book ..." task needs
+nothing: the professional brings the tools. Tools most households have
+(a flashlight, a step ladder, a screwdriver, rags) are marked `common` in
+the vocabulary, so a household that has not recorded them sees "check
+you have one", not "need to buy". When a thing has a confirmed model
+family, the appliance library's parts for that task (`for_task`) fill in
+the exact part number of the first need whose kind takes one (D-168).
+
+`supplies/types.toml` is the vocabulary: 76 generic kinds in our own
+words, no brands. Each has `id`, `name`, `kind` (`tool`, `supply`: used
+up a little at a time, `counted`: used up one at a time), `store`
+(`hardware`, `grocery_pharmacy`, `appliance_parts`, `pool_supply`,
+`garden_centre`), and optionally `phrase` (how it reads in a sentence: "a
+caulk gun"), `with_attribute` ("{value} battery"), `common`, `attribute =
+{ key = "size" | "part", label, values }`, `accepts` (other kinds that do
+the job) and `synonyms` (only for suggestions while typing). The test
+checks that every kind is used by a task, accepted by another, or a
+listed spare.
 
 ### Conditions
 
@@ -140,7 +178,7 @@ cycles are an error.
 | `garage-door-opener.toml` | Safety reverse test, lubricate, book spring check |
 | `exterior-siding.toml` | Spring and autumn walk-round, repaint or repair |
 | `deck.toml` | Spring inspection, reseal (wood), clean (composite) |
-| `windows-doors.toml` | Weatherstripping, locks, escape windows |
+| `windows-doors.toml` | Weatherstripping, locks, escape windows, clean and lubricate tracks |
 | **Structure** | |
 | `roof.toml` | Look from the ground spring and autumn, book inspection |
 | `attic.toml` | Autumn inspection, check after heavy rain |

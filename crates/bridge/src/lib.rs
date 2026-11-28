@@ -342,6 +342,70 @@ impl Bridge {
             tasks: self.tasks()?,
             items: self.items()?,
             members: self.members()?,
+            shopping: self.shopping()?,
+        })
+    }
+
+    /// Missing tools and supplies for tasks coming due (D-177). Running
+    /// low lines are left out: Home Assistant's list is for what is
+    /// missing.
+    pub fn shopping(&mut self) -> Result<ShoppingOut, ApiError> {
+        self.need_household()?;
+        let v = self
+            .api
+            .call("shopping_list", json!({"for_bridge": true}))?;
+        let mut items = Vec::new();
+        for g in v["groups"].as_array().into_iter().flatten() {
+            for l in g["lines"].as_array().into_iter().flatten() {
+                if l["status"] != "buy" {
+                    continue;
+                }
+                let name = l["name"].as_str().unwrap_or_default().to_string();
+                let qty = l["qty"].as_u64().unwrap_or(1) as u32;
+                items.push(ShoppingItemOut {
+                    key: l["key"].as_str().unwrap_or_default().to_string(),
+                    text: if qty > 1 {
+                        format!("{name} \u{d7}{qty}")
+                    } else {
+                        name.clone()
+                    },
+                    name,
+                    qty,
+                    store: g["store"].as_str().unwrap_or_default().to_string(),
+                    store_label: g["label"].as_str().unwrap_or_default().to_string(),
+                });
+            }
+        }
+        Ok(ShoppingOut {
+            days: v["days"].as_u64().unwrap_or(21) as u32,
+            items,
+        })
+    }
+
+    /// Mark a shopping item bought (from Home Assistant's list).
+    pub fn bought(&mut self, a: BoughtIn) -> Result<BoughtOut, ApiError> {
+        self.need_household()?;
+        let key = a.key.trim().to_string();
+        if key.is_empty() || key.len() > 200 {
+            return Err(ApiError::invalid("say which item".to_string()));
+        }
+        let mut args = json!({"key": key});
+        if let Some(q) = a.qty {
+            args["qty"] = json!(q);
+        }
+        let out = self.api.call("shopping_bought", args)?;
+        Ok(BoughtOut {
+            key,
+            name: out["supply"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            released: out["released"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
         })
     }
 
@@ -798,10 +862,17 @@ impl Bridge {
             ("washing-machine", "Laundry"),
             ("smoke-alarm", "Hallway"),
             ("water-heater", "Basement"),
+            ("hvac-air-filter", "Basement"),
         ] {
+            let values = match t {
+                "smoke-alarm" => json!({"power": "battery"}),
+                // A filter size, so the shopping list has an exact line.
+                "hvac-air-filter" => json!({"filter_size": "16x25x1"}),
+                _ => json!({}),
+            };
             api.call(
                 "add_from_template",
-                json!({"template": t, "new_room": room, "values": if t == "smoke-alarm" { json!({"power": "battery"}) } else { json!({}) }}),
+                json!({"template": t, "new_room": room, "values": values}),
             )?;
         }
         let ana = api.store().author()?;

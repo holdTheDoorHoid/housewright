@@ -7,6 +7,7 @@
   import { resync } from '../lib/reminders';
   import Reschedule from './Reschedule.svelte';
   import CompletionDetails from './CompletionDetails.svelte';
+  import Needs from './Needs.svelte';
   import { money } from '../lib/money';
   import { attachmentUrl } from '../lib/files';
 
@@ -95,7 +96,12 @@
         <button class="big" onclick={() => (rescheduling = !rescheduling)}>Reschedule</button>
       </div>
       {#if rescheduling}
-        <Reschedule card={c} interval={t.interval} onclose={() => (rescheduling = false)} />
+        <Reschedule
+          card={c}
+          interval={t.interval}
+          storeTrip={t.needs.some((n) => n.status === 'buy' && !n.optional)}
+          onclose={() => (rescheduling = false)}
+        />
       {:else if c.needs_review}
         <p class="pill attention">Moved {c.snooze_count} times. Tap Reschedule for other options.</p>
       {/if}
@@ -107,6 +113,13 @@
       {#if t.source}<p class="muted small" data-testid="task-source">Source: {t.source}{#if t.source_link}
           · <button type="button" class="quiet srclink" onclick={() => t?.source_link && openExternal(t.source_link)}>the manufacturer’s page</button>{/if}</p>{/if}
     {/if}
+
+    <Needs
+      taskId={id}
+      needs={t.needs ?? []}
+      waiting={t.waiting_for_store ?? false}
+      canWait={c.active && c.state !== 'paused' && c.state !== 'not_applicable'}
+    />
 
     {#if t.steps.length}
       <h2>Steps</h2>

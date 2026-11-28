@@ -24,6 +24,7 @@ steps = [
 ]
 why = "Chimneys should be inspected every year; creosote buildup and cracks are common causes of chimney fires."
 source = "NFPA guidance"
+needs = []
 
 [[tasks]]
 key = "preseason"
@@ -40,6 +41,9 @@ steps = [
 ]
 why = "A stuck damper fills the room with smoke, and a good screen keeps sparks off the floor."
 source = "NFPA guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "ashes"
@@ -55,3 +59,7 @@ steps = [
 ]
 why = "Ashes stay hot long after a fire seems out, and can start a fire in a bin or garage."
 source = "NFPA guidance"
+needs = [
+  { type = "metal-ash-can" },
+  { type = "ash-shovel" },
+]

@@ -19,6 +19,9 @@ steps = [
 ]
 why = "Small leaks under sinks go unnoticed for months and ruin cabinets and floors."
 source = "common plumber guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "supply_lines"
@@ -34,3 +37,7 @@ steps = [
 ]
 why = "Supply lines are under constant pressure, and a burst line floods fast."
 source = "common plumber guidance"
+needs = [
+  { type = "supply-line", optional = true, note = "to replace a plain plastic or rubber line" },
+  { type = "adjustable-wrench" },
+]

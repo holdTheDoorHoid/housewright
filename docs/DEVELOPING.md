@@ -48,6 +48,18 @@ format or parse rule, change `crates/plan/src/units.rs`,
 `app/src/lib/plan/geometry.ts` and `crates/plan/tests/vectors.json`
 together.
 
+Tools and supplies: `cargo test -p housewright-core --lib supplies`
+(matching, sizes, counts, the shopping list's sums, the reminder clause),
+`cargo test -p housewright-core --test templates` (every template task
+declares `needs` with known kinds; `supplies/types.toml` is valid and has
+no unused kinds), `cargo test -p housewright-api --test supplies` (the
+owner's example, bought, the store-trip snooze, used up, export) and
+`cargo test -p housewright-bridge --test api shopping`. Adding a kind to
+`supplies/types.toml` means using it in a template (or listing it as a
+spare in the template test). The Playwright spec is
+`app/tests/supplies.spec.ts`; its screenshots go to
+`docs/supplies-evidence/`.
+
 Recalls (Phase 9b): `cargo test -p housewright-recalls` (feed page checks,
 when a device checks and from where), `cargo test -p housewright-sync
 --test recall_feed` (the server's downloads from a stand-in CPSC, deltas

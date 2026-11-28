@@ -24,6 +24,7 @@ steps = [
 ]
 why = "A fault can quietly cut production for months unless someone looks."
 source = "common installer guidance"
+needs = []
 
 [[tasks]]
 key = "look"
@@ -39,6 +40,9 @@ steps = [
 ]
 why = "Shading, dirt and damage cut output, and loose wiring needs a professional."
 source = "common installer guidance"
+needs = [
+  { type = "binoculars", optional = true },
+]
 
 [[tasks]]
 key = "inspection"
@@ -54,3 +58,4 @@ steps = [
 ]
 why = "Mounts, roof seals and connections loosen over the years; an inspection keeps the warranty and output intact."
 source = "common installer guidance"
+needs = []

@@ -7,8 +7,12 @@
   import { errorText } from '../lib/actions';
   import { todayStr, shortDate } from '../lib/format';
 
-  let { card, interval, onclose }: { card: Card; interval: string | null; onclose: () => void } =
-    $props();
+  let {
+    card,
+    interval,
+    storeTrip = false,
+    onclose,
+  }: { card: Card; interval: string | null; storeTrip?: boolean; onclose: () => void } = $props();
 
   let options = $state<SnoozeOption[]>([]);
   let members = $state<Member[]>([]);
@@ -104,6 +108,20 @@
       </button>
     {/each}
   </div>
+  {#if storeTrip}
+    <button
+      class="trip"
+      disabled={busy}
+      onclick={() =>
+        act(
+          () => call('snooze_store_trip', { id: card.id }),
+          'Waiting for your next store trip. It comes back when its shopping is ticked off.',
+        )}
+    >
+      Next hardware-store trip
+      <span class="muted small">when what it needs is bought</span>
+    </button>
+  {/if}
   <form
     class="row pick"
     onsubmit={(e) => {
@@ -131,6 +149,13 @@
     gap: 0.5rem;
   }
   .choices button {
+    flex-direction: column;
+    gap: 0;
+    padding: 0.4rem;
+  }
+  .trip {
+    width: 100%;
+    margin-top: 0.5rem;
     flex-direction: column;
     gap: 0;
     padding: 0.4rem;

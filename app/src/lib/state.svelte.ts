@@ -24,6 +24,8 @@ export type Route =
   | { name: 'recalls' }
   | { name: 'insurance' }
   | { name: 'inventory'; add: boolean }
+  | { name: 'supplies' }
+  | { name: 'shopping' }
   | { name: 'plans'; floor: string | null; pin: string | null; place: string | null };
 
 export function parse(hash: string): Route {
@@ -79,6 +81,10 @@ export function parse(hash: string): Route {
       return { name: 'recalls' };
     case 'insurance':
       return { name: 'insurance' };
+    case 'supplies':
+      return { name: 'supplies' };
+    case 'shopping':
+      return { name: 'shopping' };
     case 'inventory':
       return { name: 'inventory', add: parts[1] === 'add' };
     case 'plans':

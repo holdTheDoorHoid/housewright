@@ -25,6 +25,10 @@ steps = [
 ]
 why = "Dirt on the outdoor coil makes the AC run longer and cool less."
 source = "US DOE guidance"
+needs = [
+  { type = "garden-hose" },
+  { type = "gloves", optional = true },
+]
 
 [[tasks]]
 key = "condensate"
@@ -40,6 +44,9 @@ steps = [
 ]
 why = "A blocked drain line can overflow and damage ceilings or floors."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "service"
@@ -55,3 +62,4 @@ steps = [
 ]
 why = "A pre-season check finds problems before the first heat wave, when technicians are busiest."
 source = "US DOE guidance"
+needs = []

@@ -19,6 +19,12 @@ steps = [
 ]
 why = "Sealing air leaks around windows and doors is one of the cheapest ways to cut heating and cooling bills."
 source = "US DOE guidance"
+needs = [
+  { type = "weatherstripping" },
+  { type = "caulk-exterior" },
+  { type = "caulk-gun" },
+  { type = "door-sweep", optional = true },
+]
 
 [[tasks]]
 key = "locks"
@@ -34,6 +40,9 @@ steps = [
 ]
 why = "Locks that work smoothly get used, and sticking ones get left open."
 source = "common contractor guidance"
+needs = [
+  { type = "screwdriver-phillips" },
+]
 
 [[tasks]]
 key = "egress"
@@ -49,3 +58,24 @@ steps = [
 ]
 why = "In a fire, a window may be the second way out; it must open quickly."
 source = "NFPA guidance"
+needs = []
+
+[[tasks]]
+key = "lubricate"
+title = "Clean and lubricate window and door tracks"
+priority = "cosmetic"
+schedule = { kind = "seasonal", season = "spring" }
+minutes = 30
+steps = [
+  "Open each window and sliding door fully.",
+  "Vacuum or wipe the dirt and grit out of the tracks.",
+  "Spray a little silicone lubricant onto a rag and wipe it along the tracks, rollers and rubber seals.",
+  "Open and close each one a few times to spread it, then wipe off any excess.",
+]
+why = "Clean, slippery tracks keep vinyl windows and sliding doors opening easily, and protect their seals from wear."
+source = "common manufacturer guidance"
+needs = [
+  { type = "silicone-lubricant" },
+  { type = "rags" },
+  { type = "vacuum-brush", optional = true },
+]

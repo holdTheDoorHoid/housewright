@@ -537,6 +537,13 @@ async fn schema_fixture_is_current() {
         json!({"devices": [{"id": "x", "name": "Dryer"}]}),
     )
     .await;
+    let bought = ok(
+        &s,
+        "POST",
+        "/api/v1/shopping/bought",
+        json!({"key": snap["shopping"]["items"][0]["key"]}),
+    )
+    .await;
     let keys = |v: &Value| -> Value {
         let mut k: Vec<&String> = v.as_object().unwrap().keys().collect();
         k.sort();
@@ -556,6 +563,9 @@ async fn schema_fixture_is_current() {
         "device_match": keys(&matched[0]),
         "import": keys(&imported),
         "imported": keys(&imported["added"][0]),
+        "shopping": keys(&snap["shopping"]),
+        "shopping_item": keys(&snap["shopping"]["items"][0]),
+        "bought": keys(&bought),
         "states": STATES,
     });
     let path = concat!(
@@ -641,4 +651,50 @@ async fn contractors_and_their_private_fields_never_come_out() {
             assert!(!text.contains(bad), "{p} shows {bad}: {text}");
         }
     }
+}
+
+/// The shopping list for Home Assistant (D-177): what is missing for tasks
+/// coming due, without places or anything from private things; marking an
+/// item bought records it in the household's tools and supplies.
+#[tokio::test]
+async fn shopping_list_and_bought() {
+    let (s, _) = demo();
+    let shop = ok(&s, "GET", "/api/v1/shopping", Value::Null).await;
+    assert_eq!(shop["days"], 21);
+    let items = shop["items"].as_array().unwrap();
+    let filter = items
+        .iter()
+        .find(|i| i["key"] == "furnace-filter|16x25x1")
+        .unwrap_or_else(|| panic!("{shop}"));
+    assert_eq!(filter["text"], "Furnace filter 16x25x1");
+    assert_eq!(filter["store_label"], "Hardware store");
+    let text = shop.to_string();
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(!text.contains("location"), "{text}");
+    let b = ok(
+        &s,
+        "POST",
+        "/api/v1/shopping/bought",
+        json!({"key": "furnace-filter|16x25x1"}),
+    )
+    .await;
+    assert_eq!(b["name"], "Furnace filter 16x25x1");
+    let shop = ok(&s, "GET", "/api/v1/shopping", Value::Null).await;
+    assert!(
+        !shop["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "furnace-filter|16x25x1")
+    );
+    // Bad input is refused plainly.
+    let (code, v) = send(
+        &s,
+        "POST",
+        "/api/v1/shopping/bought",
+        Some(TOKEN),
+        json!({"key": "nonsense|1"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
 }

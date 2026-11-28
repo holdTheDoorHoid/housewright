@@ -29,6 +29,9 @@ steps = [
 ]
 why = "Water left in the pipe can freeze, split it, and leak inside the wall when it thaws."
 source = "common plumber guidance"
+needs = [
+  { type = "tap-cover", optional = true },
+]
 
 [[tasks]]
 key = "spring_on"
@@ -44,3 +47,6 @@ steps = [
 ]
 why = "A pipe that split over winter often only shows itself when the water comes back on."
 source = "common plumber guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]

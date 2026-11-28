@@ -31,6 +31,7 @@ steps = [
 ]
 why = "Private wells are the owner's to test; regular testing catches contamination you cannot see or taste."
 source = "EPA guidance"
+needs = []
 
 [[tasks]]
 key = "pressure_tank"
@@ -46,6 +47,7 @@ steps = [
 ]
 why = "A pump that cycles rapidly wears out early, often because the pressure tank has lost its air charge."
 source = "common well contractor guidance"
+needs = []
 
 [[tasks]]
 key = "wellhead"
@@ -61,6 +63,7 @@ steps = [
 ]
 why = "A damaged cap lets insects, surface water and contaminants into your drinking water."
 source = "EPA guidance"
+needs = []
 
 [[tasks]]
 key = "inspection"
@@ -76,3 +79,4 @@ steps = [
 ]
 why = "A periodic inspection finds wear before the pump fails and leaves you without water."
 source = "common well contractor guidance"
+needs = []

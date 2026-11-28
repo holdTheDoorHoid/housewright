@@ -29,6 +29,9 @@ steps = [
 ]
 why = "A pump that fails in a storm can flood the basement within hours."
 source = "common manufacturer guidance"
+needs = [
+  { type = "bucket" },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["pass", "fail"] },
 ]
@@ -47,6 +50,11 @@ steps = [
 ]
 why = "Debris jams the float or clogs the inlet, which stops the pump when you need it."
 source = "common manufacturer guidance"
+needs = [
+  { type = "gloves" },
+  { type = "bucket" },
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "backup_battery"
@@ -63,3 +71,6 @@ steps = [
 ]
 why = "Storms that flood basements often knock out power too, which is when the backup matters."
 source = "common manufacturer guidance"
+needs = [
+  { type = "bucket" },
+]

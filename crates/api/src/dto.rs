@@ -305,12 +305,19 @@ pub struct TaskDetail {
     pub completions: Vec<CompletionOut>,
     /// Offered after Done, never required (P1).
     pub completion_fields: Vec<FieldDef>,
+    /// "What you'll need" (D-172). Never blocks Done.
+    pub needs: Vec<housewright_core::supplies::NeedLine>,
+    /// Snoozed until the next hardware-store trip (D-174).
+    pub waiting_for_store: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CompleteOut {
     pub completion_id: String,
     pub card: Card,
+    /// "Used up: 1 x 16x25x1 filter?" and "Running low now?" (D-176),
+    /// offered, never applied without a tap.
+    pub supplies: Vec<housewright_core::supplies::UseOffer>,
 }
 
 #[derive(Clone, Debug, Serialize)]

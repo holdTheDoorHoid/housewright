@@ -46,6 +46,7 @@ impl Store {
             currency: None,
             units: None,
             limited_see_opinions: false,
+            shopping_days: None,
         };
         self.set_author(owner.id)?;
         self.set_meta("household_id", &household.id.to_string())?;
@@ -135,14 +136,7 @@ impl Store {
             .iter()
             .map(|c| c.at)
             .collect();
-        let snoozes: Vec<SnoozeInput> = self
-            .snoozes(task.id)?
-            .iter()
-            .map(|s| SnoozeInput {
-                at: s.at,
-                until: s.until,
-            })
-            .collect();
+        let snoozes = fold_store_trips(self.snoozes(task.id)?);
         let readings: Vec<ReadingInput> = match self.meter_for(task)? {
             Some(m) => self
                 .readings(m.id)?
@@ -367,4 +361,30 @@ impl Store {
         }
         Ok(picked)
     }
+}
+
+/// The engine's view of a task's snoozes. A "store trip done" record
+/// (D-174) ends the store-trip snooze before it early rather than
+/// counting as another snooze (P7's "after about three snoozes").
+pub fn fold_store_trips(mut snoozes: Vec<Snooze>) -> Vec<SnoozeInput> {
+    use crate::supplies::{STORE_TRIP, STORE_TRIP_DONE};
+    snoozes.sort_by_key(|s| s.at);
+    let mut out: Vec<(SnoozeInput, bool)> = Vec::new();
+    for s in snoozes {
+        if s.reason.as_deref() == Some(STORE_TRIP_DONE) {
+            if let Some(prev) = out.iter_mut().rev().find(|(_, trip)| *trip) {
+                prev.0.until = prev.0.until.min(s.until);
+                prev.1 = false;
+            }
+            continue;
+        }
+        out.push((
+            SnoozeInput {
+                at: s.at,
+                until: s.until,
+            },
+            s.reason.as_deref() == Some(STORE_TRIP),
+        ));
+    }
+    out.into_iter().map(|(s, _)| s).collect()
 }

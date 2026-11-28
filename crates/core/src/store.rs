@@ -75,6 +75,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (6, migration_6),
     (7, migration_7),
     (8, migration_8),
+    (9, migration_9),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -183,6 +184,11 @@ fn migration_8(conn: &Connection) -> rusqlite::Result<()> {
     let mut sql = entity_table(EntityKind::ContractorRating);
     sql.push_str(&entity_table(EntityKind::ContractorNote));
     conn.execute_batch(&sql)
+}
+
+/// Tools and supplies: what the household has on hand (D-171).
+fn migration_9(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&entity_table(EntityKind::Supply))
 }
 
 /// How far an operation's clock may be ahead of the reference time (the

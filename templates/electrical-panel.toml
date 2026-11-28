@@ -30,6 +30,9 @@ steps = [
 ]
 why = "A GFCI cuts power in a fraction of a second if current leaks to ground, which protects against shock near water."
 source = "CPSC guidance"
+needs = [
+  { type = "lamp-or-night-light" },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["all_pass", "some_fail"] },
 ]
@@ -49,6 +52,9 @@ steps = [
 ]
 why = "AFCI breakers cut power when they sense arcing in wiring, a common start of electrical fires."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "panel_clear"
@@ -64,6 +70,9 @@ steps = [
 ]
 why = "In an emergency you need to reach and identify the right breaker fast."
 source = "NFPA guidance"
+needs = [
+  { type = "tag-and-marker", optional = true },
+]
 
 [[tasks]]
 key = "inspection"
@@ -80,3 +89,4 @@ steps = [
 ]
 why = "Wiring and panels age; an inspection finds loose connections and overloaded circuits before they cause a fire."
 source = "US Fire Administration guidance"
+needs = []

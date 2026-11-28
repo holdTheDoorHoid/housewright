@@ -25,6 +25,11 @@ steps = [
 ]
 why = "A clogged cartridge cuts water pressure and stops filtering; many last about 3 to 6 months."
 source = "common manufacturer guidance"
+needs = [
+  { type = "water-filter-cartridge", size_from = "cartridge" },
+  { type = "filter-wrench" },
+  { type = "bucket" },
+]
 
 [[tasks]]
 key = "o_ring"
@@ -40,3 +45,8 @@ steps = [
 ]
 why = "A worn O-ring is the usual cause of a leaking filter housing."
 source = "common manufacturer guidance"
+needs = [
+  { type = "filter-o-ring", optional = true },
+  { type = "filter-wrench" },
+  { type = "bucket" },
+]

@@ -101,6 +101,9 @@ pub struct ReminderText {
     pub place: Option<String>,
     pub why: Option<String>,
     pub minutes: Option<u32>,
+    /// One short clause about missing tools or supplies ("You'll need
+    /// silicone lubricant (you're out).", D-175).
+    pub needs: Option<String>,
 }
 
 /// One planned local notification.
@@ -191,6 +194,9 @@ fn compose(
         }
         if let Some(m) = t.minutes {
             parts.push(format!("About {m} min."));
+        }
+        if let Some(n) = &t.needs {
+            parts.push(n.clone());
         }
         if let Some(w) = &t.why {
             parts.push(w.clone());

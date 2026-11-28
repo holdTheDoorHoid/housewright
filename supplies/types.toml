@@ -1,0 +1,646 @@
+# Tools and supplies: the generic kinds of thing a task can need (D-169).
+#
+# Written in our own words. No brands: a household records its own products
+# ("WD-40 Specialist Silicone") and says which of these kinds each one is;
+# the synonyms only help suggest a kind while typing. The format is
+# described in templates/README.md ("Tools and supplies").
+#
+# kind:   tool     something kept and used again (a caulk gun)
+#         supply   something used up a little at a time (silicone lubricant)
+#         counted  something used up one at a time, so the household
+#                  keeps a count (furnace filters, 9V batteries)
+# store:  hardware | grocery_pharmacy | appliance_parts | pool_supply | garden_centre
+# common: most households already have one; when it is not recorded it
+#         shows as "check you have it" and never goes on the shopping list.
+# attribute: a size or part number that must match ("16x25x1").
+# accepts: other kinds that also do the job.
+
+format = 1
+
+# -- lubricants, cleaners and sealants ------------------------------------
+
+[[types]]
+id = "silicone-lubricant"
+name = "Silicone lubricant"
+kind = "supply"
+store = "hardware"
+synonyms = ["silicone", "silicone spray", "silicone lubricant", "silicone lube", "dry lubricant", "spray lubricant", "lubricant spray"]
+
+[[types]]
+id = "white-lithium-grease"
+name = "White lithium grease"
+kind = "supply"
+store = "hardware"
+synonyms = ["lithium grease", "white lithium", "spray grease", "grease"]
+
+[[types]]
+id = "garage-door-lubricant"
+name = "Garage door lubricant"
+kind = "supply"
+store = "hardware"
+synonyms = ["garage door lube", "garage door spray", "roller lubricant", "hinge lubricant"]
+accepts = ["white-lithium-grease", "silicone-lubricant"]
+
+[[types]]
+id = "dish-soap"
+name = "Dish soap"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["washing-up liquid", "dish detergent", "dishwashing liquid", "liquid soap"]
+
+[[types]]
+id = "degreaser"
+name = "Kitchen degreaser"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["degreaser", "grease remover", "kitchen cleaner"]
+accepts = ["dish-soap"]
+
+[[types]]
+id = "vinegar"
+name = "White vinegar"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["vinegar", "distilled vinegar", "cleaning vinegar"]
+
+[[types]]
+id = "food-colouring"
+name = "Food colouring or dye tablets"
+phrase = "food colouring"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["food coloring", "food dye", "dye tablets", "leak detection tablets", "toilet dye"]
+
+[[types]]
+id = "washer-cleaner"
+name = "Washing machine cleaner"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["washer cleaner", "drum cleaner", "washer cleaning tablets"]
+
+[[types]]
+id = "mould-cleaner"
+name = "Bathroom mould cleaner"
+kind = "supply"
+store = "grocery_pharmacy"
+synonyms = ["mold cleaner", "mould remover", "mold remover", "mildew remover", "bathroom cleaner"]
+
+[[types]]
+id = "descaling-solution"
+name = "Descaling solution"
+kind = "supply"
+store = "hardware"
+synonyms = ["descaler", "scale remover", "limescale remover", "water heater descaler"]
+accepts = ["vinegar"]
+
+[[types]]
+id = "plumbers-tape"
+name = "Plumber's tape"
+kind = "supply"
+store = "hardware"
+synonyms = ["ptfe tape", "teflon tape", "thread seal tape", "thread tape"]
+
+[[types]]
+id = "caulk-silicone-bath"
+name = "Bathroom silicone caulk"
+kind = "supply"
+store = "hardware"
+synonyms = ["silicone caulk", "bath caulk", "bathroom caulk", "kitchen and bath sealant", "silicone sealant", "tub caulk"]
+
+[[types]]
+id = "caulk-exterior"
+name = "Exterior caulk"
+kind = "supply"
+store = "hardware"
+synonyms = ["outdoor caulk", "exterior sealant", "window caulk", "siding caulk", "caulk"]
+
+[[types]]
+id = "weatherstripping"
+name = "Weatherstripping"
+kind = "supply"
+store = "hardware"
+synonyms = ["weather strip", "weather stripping", "foam tape", "draught excluder", "draft stopper"]
+
+[[types]]
+id = "door-sweep"
+name = "Door sweep"
+phrase = "a door sweep"
+kind = "counted"
+store = "hardware"
+synonyms = ["door bottom seal", "draft sweep", "door seal strip"]
+
+[[types]]
+id = "deck-cleaner"
+name = "Deck cleaner"
+kind = "supply"
+store = "hardware"
+synonyms = ["deck wash", "wood cleaner", "composite deck cleaner"]
+
+[[types]]
+id = "deck-sealer"
+name = "Deck sealer or stain"
+phrase = "deck sealer"
+kind = "supply"
+store = "hardware"
+synonyms = ["deck stain", "wood sealer", "deck sealant", "water sealer"]
+
+[[types]]
+id = "exterior-paint"
+name = "Exterior paint and primer"
+phrase = "exterior paint"
+kind = "supply"
+store = "hardware"
+synonyms = ["house paint", "outdoor paint", "primer", "exterior primer"]
+
+[[types]]
+id = "fuel-stabiliser"
+name = "Fuel stabiliser"
+kind = "supply"
+store = "hardware"
+synonyms = ["fuel stabilizer", "gas stabilizer", "petrol stabiliser"]
+
+[[types]]
+id = "small-engine-oil"
+name = "Small engine oil"
+kind = "supply"
+store = "hardware"
+synonyms = ["mower oil", "lawn mower oil", "4-cycle oil", "four stroke oil", "sae 30", "engine oil"]
+
+[[types]]
+id = "pool-test-kit"
+name = "Pool test kit or strips"
+phrase = "pool test strips"
+kind = "supply"
+store = "pool_supply"
+synonyms = ["pool test strips", "test strips", "chlorine test kit", "ph test kit"]
+
+[[types]]
+id = "pool-chemicals"
+name = "Pool chemicals"
+kind = "supply"
+store = "pool_supply"
+synonyms = ["chlorine", "pool chlorine", "ph increaser", "ph decreaser", "pool shock", "sanitiser", "sanitizer"]
+
+[[types]]
+id = "water-softener-salt"
+name = "Water softener salt"
+phrase = "softener salt"
+kind = "counted"
+store = "hardware"
+synonyms = ["softener salt", "salt pellets", "salt crystals", "solar salt", "salt bag", "salt bags"]
+
+# -- filters, batteries and parts (counted) -------------------------------
+
+[[types]]
+id = "furnace-filter"
+name = "Furnace filter"
+phrase = "a furnace filter"
+kind = "counted"
+store = "hardware"
+synonyms = ["air filter", "hvac filter", "furnace filter", "ac filter", "return filter", "pleated filter"]
+attribute = { key = "size", label = "Size" }
+
+[[types]]
+id = "battery"
+name = "Battery"
+phrase = "a battery"
+with_attribute = "{value} battery"
+kind = "counted"
+store = "grocery_pharmacy"
+synonyms = ["batteries", "battery", "9v", "aa", "aaa", "lithium battery", "coin cell"]
+attribute = { key = "size", label = "Size", values = ["9V", "AA", "AAA", "C", "D", "CR123A", "CR2032", "12V"] }
+
+[[types]]
+id = "fridge-water-filter"
+name = "Refrigerator water filter"
+phrase = "a refrigerator water filter"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["fridge filter", "refrigerator filter", "water filter", "ice maker filter"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "water-filter-cartridge"
+name = "Whole-house filter cartridge"
+phrase = "a filter cartridge"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["filter cartridge", "sediment filter", "carbon filter", "water filter cartridge", "replacement cartridge"]
+attribute = { key = "part", label = "Cartridge" }
+
+[[types]]
+id = "filter-o-ring"
+name = "Filter housing O-ring"
+phrase = "a housing O-ring"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["o-ring", "o ring", "housing seal", "gasket"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "charcoal-filter"
+name = "Range hood charcoal filter"
+phrase = "a charcoal filter"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["charcoal filter", "carbon filter", "recirculating filter", "hood filter"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "anode-rod"
+name = "Water heater anode rod"
+phrase = "an anode rod"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["anode", "anode rod", "sacrificial anode", "magnesium rod"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "toilet-flapper"
+name = "Toilet flapper"
+phrase = "a toilet flapper"
+kind = "counted"
+store = "hardware"
+synonyms = ["flapper", "flush valve seal", "tank flapper"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "washer-hose"
+name = "Washing machine supply hose"
+phrase = "washer supply hoses"
+kind = "counted"
+store = "hardware"
+synonyms = ["washer hose", "braided hose", "fill hose", "washing machine hose", "inlet hose"]
+
+[[types]]
+id = "supply-line"
+name = "Braided sink supply line"
+phrase = "a braided supply line"
+kind = "counted"
+store = "hardware"
+synonyms = ["supply line", "faucet connector", "braided line", "flexible connector"]
+
+[[types]]
+id = "mower-blade"
+name = "Mower blade"
+phrase = "a mower blade"
+kind = "counted"
+store = "hardware"
+synonyms = ["lawn mower blade", "replacement blade", "cutting blade"]
+attribute = { key = "part", label = "Part number" }
+
+[[types]]
+id = "light-bulb"
+name = "Light bulb"
+phrase = "a light bulb"
+with_attribute = "{value} bulb"
+kind = "counted"
+store = "hardware"
+synonyms = ["bulb", "lamp", "led bulb", "appliance bulb", "halogen bulb"]
+attribute = { key = "size", label = "Bulb type" }
+
+[[types]]
+id = "smoke-alarm"
+name = "Replacement smoke alarm"
+phrase = "a new smoke alarm"
+kind = "counted"
+store = "hardware"
+synonyms = ["smoke detector", "smoke alarm", "fire alarm"]
+
+[[types]]
+id = "co-alarm"
+name = "Replacement carbon monoxide alarm"
+phrase = "a new CO alarm"
+kind = "counted"
+store = "hardware"
+synonyms = ["co detector", "co alarm", "carbon monoxide detector", "carbon monoxide alarm"]
+
+[[types]]
+id = "fire-extinguisher"
+name = "Replacement fire extinguisher"
+phrase = "a new fire extinguisher"
+kind = "counted"
+store = "hardware"
+synonyms = ["extinguisher", "fire extinguisher"]
+
+[[types]]
+id = "replacement-part"
+name = "Replacement part"
+phrase = "a replacement part"
+kind = "counted"
+store = "appliance_parts"
+synonyms = ["spare part", "part"]
+attribute = { key = "part", label = "Part number" }
+
+# -- tools -----------------------------------------------------------------
+
+[[types]]
+id = "flashlight"
+name = "Flashlight"
+phrase = "a flashlight"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["torch", "headlamp", "head torch", "work light"]
+
+[[types]]
+id = "step-ladder"
+name = "Step ladder"
+phrase = "a step ladder"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["stepladder", "step stool", "ladder"]
+
+[[types]]
+id = "extension-ladder"
+name = "Extension ladder"
+phrase = "an extension ladder"
+kind = "tool"
+store = "hardware"
+synonyms = ["tall ladder", "extending ladder", "ladder"]
+
+[[types]]
+id = "screwdriver-phillips"
+name = "Phillips screwdriver"
+phrase = "a Phillips screwdriver"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["cross head screwdriver", "screwdriver", "screwdriver set"]
+
+[[types]]
+id = "flat-screwdriver"
+name = "Flat screwdriver"
+phrase = "a flat screwdriver"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["flathead screwdriver", "slotted screwdriver", "screwdriver", "screwdriver set"]
+
+[[types]]
+id = "adjustable-wrench"
+name = "Adjustable wrench"
+phrase = "an adjustable wrench"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["spanner", "crescent wrench", "adjustable spanner", "wrench"]
+
+[[types]]
+id = "pliers"
+name = "Pliers"
+phrase = "pliers"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["channel locks", "slip joint pliers", "groove joint pliers", "tongs"]
+
+[[types]]
+id = "bucket"
+name = "Bucket"
+phrase = "a bucket"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["pail", "5 gallon bucket"]
+
+[[types]]
+id = "garden-hose"
+name = "Garden hose"
+phrase = "a garden hose"
+kind = "tool"
+store = "garden_centre"
+common = true
+synonyms = ["hose", "hosepipe", "drain hose"]
+
+[[types]]
+id = "vacuum-brush"
+name = "Vacuum with a soft brush attachment"
+phrase = "a vacuum with a brush attachment"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["vacuum", "vacuum cleaner", "hoover", "brush attachment"]
+
+[[types]]
+id = "shop-vac"
+name = "Wet and dry vacuum"
+phrase = "a wet and dry vacuum"
+kind = "tool"
+store = "hardware"
+synonyms = ["shop vac", "wet dry vac", "wet vac"]
+
+[[types]]
+id = "soft-brush"
+name = "Soft brush or old toothbrush"
+phrase = "a soft brush"
+kind = "tool"
+store = "grocery_pharmacy"
+common = true
+synonyms = ["scrub brush", "toothbrush", "nylon brush", "cleaning brush"]
+
+[[types]]
+id = "stiff-brush"
+name = "Stiff brush or broom"
+phrase = "a stiff brush"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["broom", "deck brush", "push broom", "yard broom"]
+
+[[types]]
+id = "rags"
+name = "Rags or old towels"
+phrase = "rags"
+kind = "tool"
+store = "grocery_pharmacy"
+common = true
+synonyms = ["cloth", "towel", "towels", "paper towels", "microfibre cloth", "microfiber cloth", "shop towels"]
+
+[[types]]
+id = "gloves"
+name = "Work gloves"
+phrase = "gloves"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["gloves", "rubber gloves", "work gloves", "thick gloves", "gardening gloves"]
+
+[[types]]
+id = "safety-glasses"
+name = "Safety glasses"
+phrase = "safety glasses"
+kind = "tool"
+store = "hardware"
+synonyms = ["eye protection", "goggles", "safety goggles"]
+
+[[types]]
+id = "dust-mask"
+name = "Dust mask"
+phrase = "a dust mask"
+kind = "counted"
+store = "hardware"
+synonyms = ["respirator", "n95", "particle mask", "face mask"]
+
+[[types]]
+id = "caulk-gun"
+name = "Caulk gun"
+phrase = "a caulk gun"
+kind = "tool"
+store = "hardware"
+synonyms = ["caulking gun", "sealant gun"]
+
+[[types]]
+id = "caulk-remover"
+name = "Caulk scraper"
+phrase = "a caulk scraper"
+kind = "tool"
+store = "hardware"
+synonyms = ["caulk removal tool", "plastic scraper", "utility knife", "caulk tool"]
+
+[[types]]
+id = "paint-scraper"
+name = "Paint scraper and brushes"
+phrase = "a scraper and brushes"
+kind = "tool"
+store = "hardware"
+synonyms = ["putty knife", "paint brush", "paintbrush", "roller", "scraper"]
+
+[[types]]
+id = "dryer-vent-brush"
+name = "Dryer vent brush kit"
+phrase = "a dryer vent brush"
+kind = "tool"
+store = "hardware"
+synonyms = ["dryer vent cleaning kit", "lint brush", "vent brush", "duct brush"]
+
+[[types]]
+id = "coil-brush"
+name = "Coil brush"
+phrase = "a coil brush"
+kind = "tool"
+store = "appliance_parts"
+synonyms = ["refrigerator coil brush", "condenser brush", "long brush"]
+
+[[types]]
+id = "fin-comb"
+name = "Fin comb"
+phrase = "a fin comb"
+kind = "tool"
+store = "hardware"
+synonyms = ["coil fin comb", "fin straightener"]
+
+[[types]]
+id = "radiator-key"
+name = "Radiator bleed key"
+phrase = "a radiator key"
+kind = "tool"
+store = "hardware"
+synonyms = ["bleed key", "radiator key", "bleeding key"]
+
+[[types]]
+id = "binoculars"
+name = "Binoculars"
+phrase = "binoculars"
+kind = "tool"
+store = "hardware"
+synonyms = ["field glasses", "monocular"]
+
+[[types]]
+id = "metal-ash-can"
+name = "Metal ash can with a lid"
+phrase = "a metal ash can"
+kind = "tool"
+store = "hardware"
+synonyms = ["ash bucket", "ash can", "metal bucket", "ash pail"]
+
+[[types]]
+id = "ash-shovel"
+name = "Fireplace shovel"
+phrase = "a fireplace shovel"
+kind = "tool"
+store = "hardware"
+synonyms = ["ash shovel", "hearth shovel", "fire tools"]
+
+[[types]]
+id = "gutter-scoop"
+name = "Gutter scoop"
+phrase = "a gutter scoop"
+kind = "tool"
+store = "hardware"
+synonyms = ["gutter cleaning tool", "trowel", "gutter tool"]
+
+[[types]]
+id = "filter-wrench"
+name = "Filter housing wrench"
+phrase = "the housing wrench"
+kind = "tool"
+store = "appliance_parts"
+synonyms = ["housing wrench", "filter wrench", "canister wrench"]
+
+[[types]]
+id = "descaling-pump-kit"
+name = "Descaling pump and hoses"
+phrase = "a descaling pump kit"
+kind = "tool"
+store = "hardware"
+synonyms = ["flush kit", "descaling kit", "tankless flush kit", "sump pump kit"]
+
+[[types]]
+id = "oil-drain-pan"
+name = "Oil drain pan"
+phrase = "an oil drain pan"
+kind = "tool"
+store = "hardware"
+synonyms = ["drain pan", "oil pan", "oil catch pan"]
+
+[[types]]
+id = "blade-file"
+name = "Metal file or blade sharpener"
+phrase = "a file"
+kind = "tool"
+store = "hardware"
+synonyms = ["file", "blade sharpener", "bastard file", "sharpening stone"]
+
+[[types]]
+id = "lamp-or-night-light"
+name = "Lamp or night light"
+phrase = "a small lamp"
+kind = "tool"
+store = "hardware"
+common = true
+synonyms = ["night light", "lamp", "outlet tester", "receptacle tester"]
+
+[[types]]
+id = "outdoor-extension-cord"
+name = "Heavy-duty outdoor extension cord"
+phrase = "a heavy-duty outdoor extension cord"
+kind = "tool"
+store = "hardware"
+synonyms = ["extension cord", "outdoor cord", "generator cord", "extension lead"]
+
+[[types]]
+id = "tap-cover"
+name = "Insulated outdoor tap cover"
+phrase = "insulated tap covers"
+kind = "counted"
+store = "hardware"
+synonyms = ["faucet cover", "hose bib cover", "spigot cover", "tap cover", "frost cover"]
+
+[[types]]
+id = "tag-and-marker"
+name = "Tag and marker pen"
+phrase = "a tag and marker"
+kind = "tool"
+store = "grocery_pharmacy"
+common = true
+synonyms = ["marker", "sharpie", "label", "tag", "permanent marker"]
+
+[[types]]
+id = "fuel-can"
+name = "Approved fuel can"
+phrase = "an approved fuel can"
+kind = "tool"
+store = "hardware"
+synonyms = ["gas can", "petrol can", "jerry can", "fuel container"]

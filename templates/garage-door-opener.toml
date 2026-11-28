@@ -20,6 +20,9 @@ steps = [
 ]
 why = "The reverse feature stops a closing door from trapping a person or pet."
 source = "CPSC guidance"
+needs = [
+  { type = "rags", note = "a roll of paper towels or a 2x4 board" },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["pass", "fail"] },
 ]
@@ -38,6 +41,11 @@ steps = [
 ]
 why = "Lubricated parts run quieter and put less strain on the opener."
 source = "common manufacturer guidance"
+needs = [
+  { type = "garage-door-lubricant" },
+  { type = "rags" },
+  { type = "step-ladder" },
+]
 
 [[tasks]]
 key = "springs"
@@ -53,3 +61,4 @@ steps = [
 ]
 why = "Garage door springs hold great tension and can cause serious injury if they are handled without training."
 source = "common manufacturer guidance"
+needs = []

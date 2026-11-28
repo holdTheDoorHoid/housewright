@@ -35,6 +35,9 @@ steps = [
 ]
 why = "A burst supply hose can release a large amount of water quickly, often while no one is home."
 source = "insurance industry guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "hoses_replace"
@@ -50,6 +53,11 @@ steps = [
 ]
 why = "Hoses age from the inside, so they can fail without looking worn."
 source = "insurance industry and common manufacturer guidance"
+needs = [
+  { type = "washer-hose", qty = 2 },
+  { type = "rags" },
+  { type = "pliers", optional = true },
+]
 
 [[tasks]]
 key = "clean_drum"
@@ -65,6 +73,9 @@ steps = [
 ]
 why = "Residue and damp cause odours and mould in the drum and seal."
 source = "common manufacturer guidance"
+needs = [
+  { type = "washer-cleaner", optional = true },
+]
 
 [[tasks]]
 key = "leak_alert"
@@ -80,3 +91,6 @@ steps = [
 ]
 why = "Catching a small leak early stops water damage to floors, walls and what is below."
 source = "insurance industry guidance"
+needs = [
+  { type = "rags" },
+]

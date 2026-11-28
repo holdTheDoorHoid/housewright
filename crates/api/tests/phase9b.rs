@@ -467,7 +467,7 @@ fn a_new_export_round_trips() {
         json!({"name": "Bike", "category": "bikes_sports"}),
     );
     let e = housewright_core::export::export(a.store()).unwrap();
-    assert_eq!(e.version, 9);
+    assert_eq!(e.version, housewright_core::export::EXPORT_VERSION);
     let text = housewright_core::export::to_json(&e).unwrap();
     assert!(text.contains("contractor_rating") && text.contains("contractor_note"));
     let back = housewright_core::export::from_json(&text).unwrap();

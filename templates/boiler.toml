@@ -32,6 +32,7 @@ steps = [
 ]
 why = "A yearly service keeps the burner and venting working safely and catches leaks early."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "service_oil"
@@ -48,6 +49,7 @@ steps = [
 ]
 why = "Oil burners build up soot quickly; a yearly service keeps them burning cleanly and venting safely."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "service_electric"
@@ -63,6 +65,7 @@ steps = [
 ]
 why = "A check-up catches a failing pump or element before it leaves you without heat."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "pressure"
@@ -78,6 +81,9 @@ steps = [
 ]
 why = "Pressure that keeps dropping usually means a leak, and low water can damage the boiler."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "bleed_radiators"
@@ -95,6 +101,10 @@ steps = [
 ]
 why = "Trapped air leaves cold patches at the top of radiators and makes the boiler work harder."
 source = "common manufacturer guidance"
+needs = [
+  { type = "radiator-key" },
+  { type = "rags" },
+]
 
 [[tasks]]
 key = "leaks"
@@ -110,3 +120,6 @@ steps = [
 ]
 why = "Small boiler leaks are cheap to fix early and can rot floors if ignored."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]

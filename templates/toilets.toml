@@ -24,6 +24,9 @@ steps = [
 ]
 why = "A leaking flapper can waste a lot of water without making a sound."
 source = "EPA guidance"
+needs = [
+  { type = "food-colouring" },
+]
 
 [[tasks]]
 key = "valves"
@@ -39,6 +42,9 @@ steps = [
 ]
 why = "A working shutoff stops an overflow fast, and a running fill valve wastes water all day."
 source = "common plumber guidance"
+needs = [
+  { type = "toilet-flapper", optional = true, note = "only if the dye test showed a leak" },
+]
 
 [[tasks]]
 key = "base"
@@ -53,3 +59,4 @@ steps = [
 ]
 why = "A slow leak under a toilet quietly rots the subfloor."
 source = "common plumber guidance"
+needs = []

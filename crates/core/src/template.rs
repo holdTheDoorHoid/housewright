@@ -99,6 +99,11 @@ pub struct TemplateTask {
     /// Only for items whose field has this value (e.g. fuel = gas).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
+    /// The tools and supplies it needs (D-170). Every shipped task says,
+    /// even if only `needs = []`; the kinds are checked against the
+    /// supplies vocabulary by the template test and when the app loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Vec<crate::supplies::Need>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +202,13 @@ impl Template {
                 && !meters.contains(meter.as_str())
             {
                 return Err(format!("task '{}': unknown meter '{meter}'", t.key));
+            }
+            for n in t.needs.iter().flatten() {
+                if let Some(k) = &n.size_from
+                    && !self.fields.iter().any(|f| &f.key == k)
+                {
+                    return Err(format!("task '{}': needs reads unknown field '{k}'", t.key));
+                }
             }
             if let Some(c) = &t.when {
                 let Some(f) = self.fields.iter().find(|f| f.key == c.field) else {

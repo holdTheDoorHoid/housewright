@@ -30,6 +30,10 @@ steps = [
 ]
 why = "A clogged screen blocks airflow, which makes lint build up where it can catch fire."
 source = "US Fire Administration guidance"
+needs = [
+  { type = "dish-soap" },
+  { type = "soft-brush" },
+]
 
 [[tasks]]
 key = "vent_clean"
@@ -46,6 +50,11 @@ steps = [
 ]
 why = "Lint in the vent is a leading cause of dryer fires and makes drying slower."
 source = "US Fire Administration guidance"
+needs = [
+  { type = "dryer-vent-brush" },
+  { type = "vacuum-brush" },
+  { type = "screwdriver-phillips", optional = true },
+]
 
 [[tasks]]
 key = "vent_hood"
@@ -60,3 +69,6 @@ steps = [
 ]
 why = "A blocked or stuck flap traps lint and moisture, and lets pests in over winter."
 source = "common manufacturer guidance"
+needs = [
+  { type = "gloves", optional = true },
+]

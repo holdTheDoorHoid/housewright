@@ -35,6 +35,10 @@ steps = [
 ]
 why = "Dusty coils make the compressor run longer, which uses more power and shortens its life."
 source = "US DOE and common manufacturer guidance"
+needs = [
+  { type = "coil-brush" },
+  { type = "vacuum-brush" },
+]
 
 [[tasks]]
 key = "water_filter"
@@ -51,6 +55,9 @@ steps = [
 ]
 why = "An old filter stops filtering well and can slow the water flow."
 source = "common manufacturer guidance"
+needs = [
+  { type = "fridge-water-filter", size_from = "filter_part" },
+]
 
 [[tasks]]
 key = "door_seals"
@@ -66,3 +73,6 @@ steps = [
 ]
 why = "Leaky seals let cold air out, wasting power and spoiling food sooner."
 source = "common manufacturer guidance"
+needs = [
+  { type = "dish-soap" },
+]

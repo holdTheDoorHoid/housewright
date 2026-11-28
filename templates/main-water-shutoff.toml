@@ -31,6 +31,9 @@ steps = [
 ]
 why = "Valves that never move seize up; you want this one to work the first time a pipe bursts."
 source = "common plumber guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "label"
@@ -46,3 +49,6 @@ steps = [
 ]
 why = "In a leak, the minutes spent finding the valve are the ones that cause the most damage."
 source = "common plumber guidance"
+needs = [
+  { type = "tag-and-marker" },
+]

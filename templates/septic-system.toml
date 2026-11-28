@@ -30,6 +30,7 @@ steps = [
 ]
 why = "Inspecting about every three years and pumping when needed keeps solids out of the drain field, which is costly to replace."
 source = "EPA guidance"
+needs = []
 
 [[tasks]]
 key = "drain_field"
@@ -46,6 +47,7 @@ steps = [
 ]
 why = "Heavy weight, roots and extra water are the usual ways a drain field gets damaged."
 source = "EPA guidance"
+needs = []
 
 [[tasks]]
 key = "habits"
@@ -61,3 +63,4 @@ steps = [
 ]
 why = "Too much water at once or the wrong things flushed can overload the tank and clog the field."
 source = "EPA guidance"
+needs = []

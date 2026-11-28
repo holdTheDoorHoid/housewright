@@ -35,6 +35,10 @@ steps = [
 ]
 why = "A clogged filter makes the system work harder, costs more to run and shortens its life."
 source = "US DOE and common manufacturer guidance"
+needs = [
+  { type = "furnace-filter", size_from = "filter_size" },
+  { type = "flashlight", optional = true },
+]
 completion_fields = [
   { key = "size_used", label = "Size used", type = "text" },
 ]

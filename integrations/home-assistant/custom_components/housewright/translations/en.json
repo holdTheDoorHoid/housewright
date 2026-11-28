@@ -65,10 +65,14 @@
         "title": "Settings",
         "data": {
           "scan_interval": "How often to check for changes",
-          "default_member": "Who \"Mark done\" is recorded for"
+          "default_member": "Who \"Mark done\" is recorded for",
+          "shopping_sync": "Add missing tools and supplies to a to-do list",
+          "shopping_entity": "To-do list for missing supplies"
         },
         "data_description": {
-          "default_member": "Leave empty to record it as done via Home Assistant, with no person named."
+          "default_member": "Leave empty to record it as done via Home Assistant, with no person named.",
+          "shopping_sync": "Things your tasks coming up need and the household does not have. Ticking one off there marks it bought in Housewright.",
+          "shopping_entity": "Usually the Shopping list (todo.shopping_list)."
         }
       },
       "import_devices": {

@@ -30,6 +30,7 @@ steps = [
 ]
 why = "An extinguisher only helps if it is charged, intact and within reach."
 source = "NFPA guidance"
+needs = []
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["ok", "needs_replacing"] },
 ]
@@ -48,6 +49,7 @@ steps = [
 ]
 why = "In a fire there is no time to read the label; knowing where it is and how it works saves seconds."
 source = "NFPA guidance"
+needs = []
 
 [[tasks]]
 key = "replace"
@@ -63,3 +65,6 @@ steps = [
 ]
 why = "Extinguishers lose pressure and seals age; many disposable ones need replacing after about 10 to 12 years."
 source = "NFPA guidance"
+needs = [
+  { type = "fire-extinguisher" },
+]

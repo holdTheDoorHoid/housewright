@@ -110,10 +110,13 @@ pub enum EntityKind {
     /// A household note about a contractor, with its author and date
     /// (D-155). Append-only; its author may remove it (a tombstone).
     ContractorNote,
+    /// Something the household has on hand for maintenance: a tool, a
+    /// supply or a counted consumable (D-171). Edited in place.
+    Supply,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 28] = [
+    pub const ALL: [EntityKind; 29] = [
         EntityKind::Household,
         EntityKind::Member,
         EntityKind::Property,
@@ -142,6 +145,7 @@ impl EntityKind {
         EntityKind::RecallDismissal,
         EntityKind::ContractorRating,
         EntityKind::ContractorNote,
+        EntityKind::Supply,
     ];
 
     /// The floor plan kinds (Phase 8, schema 6).
@@ -204,6 +208,7 @@ impl EntityKind {
             EntityKind::RecallDismissal => "recall_dismissal",
             EntityKind::ContractorRating => "contractor_rating",
             EntityKind::ContractorNote => "contractor_note",
+            EntityKind::Supply => "supply",
         }
     }
 
@@ -287,6 +292,10 @@ pub struct Household {
     /// on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited_see_opinions: bool,
+    /// How many days ahead the shopping list looks for tasks coming due
+    /// (D-173; `None` is [`crate::supplies::DEFAULT_SHOPPING_DAYS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shopping_days: Option<u32>,
 }
 entity!(Household, Household);
 

@@ -11,6 +11,9 @@ CONF_TOKEN: Final = "token"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
 CONF_DEFAULT_MEMBER: Final = "default_member"
 CONF_LINKS: Final = "links"
+CONF_SHOPPING_SYNC: Final = "shopping_sync"
+CONF_SHOPPING_ENTITY: Final = "shopping_entity"
+DEFAULT_SHOPPING_ENTITY: Final = "todo.shopping_list"
 
 DEFAULT_URL: Final = "http://127.0.0.1:8788"
 DEFAULT_SCAN_INTERVAL: Final = 60

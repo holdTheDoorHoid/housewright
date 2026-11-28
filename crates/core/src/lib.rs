@@ -32,6 +32,7 @@ pub mod repo;
 pub mod schedule;
 pub mod store;
 pub mod suggest;
+pub mod supplies;
 pub mod template;
 pub mod warranty;
 

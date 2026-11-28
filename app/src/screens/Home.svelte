@@ -113,6 +113,8 @@
     <a class="button" href="#/contractors">Contractors</a>
     <a class="button" href="#/warranties">Warranties</a>
     <a class="button" href="#/recalls">Recalls</a>
+    <a class="button" href="#/supplies">Tools and supplies</a>
+    <a class="button" href="#/shopping">Shopping list</a>
     <a class="button" href="#/inventory">Master inventory</a>
     <a class="button" href="#/insurance">Insurance inventory</a>
     <a class="button" href="#/labels">Print stickers</a>

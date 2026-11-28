@@ -32,6 +32,7 @@ steps = [
 ]
 why = "A yearly check catches cracked heat exchangers and vent problems that can leak carbon monoxide."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "service_oil"
@@ -49,6 +50,7 @@ steps = [
 ]
 why = "Oil burners build up soot quickly; a yearly service keeps them burning cleanly and venting safely."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "service_electric"
@@ -65,6 +67,7 @@ steps = [
 ]
 why = "Loose connections and a worn blower waste electricity and can leave you without heat on a cold night."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "autumn_startup"
@@ -81,6 +84,9 @@ steps = [
 ]
 why = "Finding a problem on a mild day is easier than on the first freezing night."
 source = "common manufacturer guidance"
+needs = [
+  { type = "furnace-filter", optional = true, note = "if the filter is dirty" },
+]
 
 [[tasks]]
 key = "vent_check_gas"
@@ -98,6 +104,9 @@ steps = [
 ]
 why = "A disconnected or blocked vent can send carbon monoxide into the house instead of outside."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "vent_check_oil"
@@ -115,6 +124,9 @@ steps = [
 ]
 why = "Soot or a loose flue is an early sign that exhaust, including carbon monoxide, is not leaving properly."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "oil_tank"
@@ -132,3 +144,6 @@ steps = [
 ]
 why = "A slow oil leak is costly to clean up and can contaminate soil and water."
 source = "EPA guidance"
+needs = [
+  { type = "flashlight" },
+]

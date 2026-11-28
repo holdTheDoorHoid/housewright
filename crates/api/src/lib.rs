@@ -19,6 +19,7 @@ pub mod library;
 mod plan;
 mod recalls;
 mod records;
+pub mod supplies;
 mod sync;
 mod templates;
 
@@ -176,6 +177,18 @@ pub const COMMANDS: &[&str] = &[
     "choose_guidance",
     "manual_source",
     "supplies",
+    "supply_types",
+    "supply_suggest",
+    "tools_supplies",
+    "save_supply",
+    "update_supply",
+    "delete_supply",
+    "shopping_list",
+    "shopping_bought",
+    "shopping_undo",
+    "set_shopping_days",
+    "snooze_store_trip",
+    "use_supplies",
 ];
 
 /// The bundled template library, parsed once.
@@ -408,7 +421,10 @@ impl Api {
                                 Some(r) => r,
                                 None => match self.inventory_call(other, a.clone()) {
                                     Some(r) => r,
-                                    None => self.records_call(other, a),
+                                    None => match self.supplies_call(other, a.clone()) {
+                                        Some(r) => r,
+                                        None => self.records_call(other, a),
+                                    },
                                 },
                             },
                         },
@@ -722,6 +738,8 @@ impl Api {
             not_applicable: t.not_applicable,
             completions,
             completion_fields: t.completion_fields.clone(),
+            needs: self.need_lines(&t, true),
+            waiting_for_store: self.store_trip_waiting(&t).is_some(),
         })
     }
 
@@ -789,6 +807,7 @@ impl Api {
         Ok(CompleteOut {
             completion_id: c.id.to_string(),
             card: self.card_by_id(t.id)?,
+            supplies: self.use_offers(&t),
         })
     }
 
@@ -1326,7 +1345,11 @@ impl Api {
             let statuses: Vec<TaskStatus> = tasks.iter().map(|(_, s)| s.clone()).collect();
             let texts: Vec<ReminderText> = tasks
                 .iter()
-                .map(|(t, _)| reminder_text(t, &names))
+                .map(|(t, _)| {
+                    let mut r = reminder_text(t, &names);
+                    r.needs = self.missing_clause(t);
+                    r
+                })
                 .collect();
             all.extend(reminders::plan(&PlanInput {
                 statuses: &statuses,
@@ -1366,6 +1389,10 @@ impl Api {
         let mut body = String::from("Test reminder.");
         if let Some(i) = text.item {
             body.push_str(&format!(" {i}."));
+        }
+        if let Some(n) = self.missing_clause(&task) {
+            body.push(' ');
+            body.push_str(&n);
         }
         if let Some(w) = text.why {
             body.push(' ');
@@ -1576,6 +1603,7 @@ fn reminder_text(t: &Task, names: &Names) -> ReminderText {
             .and_then(|r| names.rooms.get(&r).cloned()),
         why: t.why.as_ref().map(|w| w.text.clone()),
         minutes: t.minutes,
+        needs: None,
     }
 }
 

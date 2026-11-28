@@ -17,6 +17,7 @@ assumption early. Status as of 2026-11-28.
 | 9 | Contractors and alerts | Contractor records and job history, warranty expiry, CPSC recall checks, insurance export, binder editions (handover, succession) | built on branch `phase-9-contractors` (2026-11-28): contractors with private fields and job history, warranties and notices, on-device CPSC recall checks (web included: the API allows any origin), insurance inventory PDF and CSV; Rust, web (Playwright) and Android emulator checks; see below |
 | 9b | Recalls, ratings, inventory | The owner's answers to Q-18 to Q-22: tiered recall alerts with one notification, a recall feed from the sync server and automatic checks, household contractor ratings and look-up links, the master inventory with belongings and an insurance flag | built on branch `phase-9b-recalls-ratings-inventory` (2026-11-28): see "Phase 9b notes" below |
 | — | Library hookup | The appliance library (D-127 to D-129) in the app: shipped offline, optional updates, matching from make and model, the manufacturer's section on a thing, manual saving | built on branch `library-hookup` (2026-11-28): see "Library hookup notes" below |
+| — | Tools and supplies | The owner's request of 2026-11-28 (D-166 to D-168): what each task needs, what the household has and where, a shopping list by kind of store with a "next hardware-store trip" snooze, the reminder's missing-supply clause and Home Assistant's shopping list | built on branch `tools-and-supplies` (2026-11-28): see "Tools and supplies notes" below |
 | 10 | iOS | Apple account, Mac/cloud builds, App Store | |
 | 11 | Hosted + extras | Paid hosting, opt-in disclosure extras (email/SMS reminders, recalls), AI label reading, share links for contractors and tenants | |
 | 12 | Landlord depth | Multi-property dashboards, tenant problem reports, per-property costs | |
@@ -599,3 +600,50 @@ notification per person rather than per device (Q-30); live outside
 ratings (Q-28); attaching a photo from the master inventory's list (the
 quick form takes one when adding; afterwards on the thing's page).
 
+
+## Tools and supplies notes
+
+Built (D-166 to D-178, owner questions Q-34 to Q-37):
+
+- `supplies/types.toml`: 76 generic kinds (tools, supplies used up a
+  little at a time, counted things), each with its kind of store, an
+  optional size or part number, `accepts` and synonyms; no brands.
+- Every one of the 143 template tasks says what it needs (`needs`): 106
+  need something, the 37 others (mostly "Book ..." tasks) `needs = []`.
+  New task: "Clean and lubricate window and door tracks".
+- The household's tools and supplies (`supply` records, synced): Tools
+  and supplies screen from Home, with suggestions from a product's name,
+  have it / running low / out, counts, where it is kept.
+- "What you'll need" on every task page; "I have this" in one tap;
+  "Wait for my next store trip".
+- The shopping list (from Home and from a task): tasks due in the next 21
+  days (a setting, 1 to 120), summed by kind and size, grouped by kind of
+  store, ticked bought at the store (with Undo and one optional "where
+  will you keep it?"); store-trip tasks come back when their things are
+  bought.
+- Reminders add one clause naming at most two missing things.
+- "Used up" and "running low now" after Done.
+- Home Assistant: the bridge's `/api/v1/shopping` and
+  `/api/v1/shopping/bought`; the integration copies missing items to
+  `todo.shopping_list` (an option) both ways.
+- Storage schema 9, export version 10 (D-178).
+
+Verified: `cargo fmt --check`; clippy (workspace, all targets, and the two
+wasm crates); `cargo test --workspace` (matching, sizes, counts, the
+shopping list's sums, the reminder clause, every template's needs, the
+owner's example, bought, the store-trip snooze, used up, export and a
+version 9 file, the bridge's shopping routes and schema fixture);
+`cargo deny`; ruff, mypy and pytest for the integration against the real
+bridge (Home Assistant 2026.10.4: added once, ticked off in HA marks it
+bought, bought in the app ticks it off, deleted stays deleted, switched
+off, no entity); svelte-check, vitest; the web build and every
+Playwright spec, including `app/tests/supplies.spec.ts`
+(`docs/supplies-evidence/`); the Android emulator (x86_64 debug APK over
+existing data: the reminder notification said "You'll need a furnace
+filter (16x25x1) (you're out)" and the shopping list on a phone screen,
+`docs/supplies-evidence/android/`; the clause's wording was then changed
+to "a 16x25x1 furnace filter", checked by the Rust tests, not again on
+the emulator).
+
+Not built: the binder's "Supplies to keep on hand" page (Q-34); needs on
+the household's own tasks (Q-35); photos or barcodes of supplies.

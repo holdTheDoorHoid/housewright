@@ -147,3 +147,60 @@ fn template_quality() {
         }
     }
 }
+
+/// Every shipped task says what it needs (D-170), even if nothing; the
+/// kinds are in the supplies vocabulary; lists stay short; "Book" tasks
+/// need nothing bought; and every kind is used or is a usual household
+/// tool, so the vocabulary does not collect dead entries.
+#[test]
+fn every_task_says_what_it_needs() {
+    use housewright_core::supplies::Vocabulary;
+    let vocab = Vocabulary::from_toml(
+        &std::fs::read_to_string(dir().join("../supplies/types.toml")).unwrap(),
+    )
+    .unwrap_or_else(|e| panic!("supplies/types.toml: {e}"));
+    let lib = Library::load_dir(dir()).unwrap();
+    let mut used = std::collections::BTreeSet::new();
+    let (mut with, mut total) = (0, 0);
+    for id in lib.ids() {
+        let t = lib.resolve(id).unwrap();
+        for task in &t.tasks {
+            let at = format!("{id}/{}", task.key);
+            total += 1;
+            let needs = task
+                .needs
+                .as_ref()
+                .unwrap_or_else(|| panic!("{at}: say what it needs (needs = [] for nothing)"));
+            assert!(needs.len() <= 6, "{at}: keep the list short");
+            if !needs.is_empty() {
+                with += 1;
+            }
+            if task.title.starts_with("Book") {
+                assert!(needs.is_empty(), "{at}: a professional brings the tools");
+            }
+            let mut kinds = std::collections::BTreeSet::new();
+            for n in needs {
+                n.validate(&vocab).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert!(kinds.insert(&n.supply), "{at}: {} twice", n.supply);
+                used.insert(n.supply.clone());
+            }
+        }
+    }
+    assert!(
+        with * 10 >= total * 7,
+        "only {with} of {total} tasks need anything"
+    );
+    for t in vocab.types() {
+        let spare = matches!(
+            t.id.as_str(),
+            "replacement-part" | "white-lithium-grease" | "shop-vac" | "safety-glasses" | "vinegar"
+        );
+        assert!(
+            used.contains(&t.id)
+                || spare
+                || vocab.types().iter().any(|o| o.accepts.contains(&t.id)),
+            "supply type '{}' is used by no task",
+            t.id
+        );
+    }
+}

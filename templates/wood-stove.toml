@@ -24,6 +24,7 @@ steps = [
 ]
 why = "Creosote builds up quickly in wood stove flues and is a common cause of chimney fires."
 source = "NFPA guidance"
+needs = []
 
 [[tasks]]
 key = "preseason"
@@ -40,6 +41,9 @@ steps = [
 ]
 why = "A leaky door or loose pipe can let smoke and carbon monoxide into the room."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "ashes"
@@ -55,3 +59,7 @@ steps = [
 ]
 why = "Ashes stay hot long after a fire seems out, and can start a fire in a bin or garage."
 source = "NFPA guidance"
+needs = [
+  { type = "metal-ash-can" },
+  { type = "ash-shovel" },
+]

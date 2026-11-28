@@ -32,6 +32,8 @@
   import Recalls from './screens/Recalls.svelte';
   import Insurance from './screens/Insurance.svelte';
   import Inventory from './screens/Inventory.svelte';
+  import Supplies from './screens/Supplies.svelte';
+  import Shopping from './screens/Shopping.svelte';
 
   let fatal = $state<{ text: string; locked: boolean } | null>(null);
 
@@ -91,7 +93,7 @@
       ? 'today'
       : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan'
         ? 'things'
-        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory'].includes(app.route.name)
+        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping'].includes(app.route.name)
           ? 'home'
           : app.route.name === 'sync' || app.route.name === 'home-assistant'
             ? 'settings'
@@ -139,6 +141,8 @@
     {:else if app.route.name === 'warranties'}<Warranties />
     {:else if app.route.name === 'recalls'}<Recalls />
     {:else if app.route.name === 'insurance'}<Insurance />
+    {:else if app.route.name === 'supplies'}<Supplies />
+    {:else if app.route.name === 'shopping'}<Shopping />
     {:else if app.route.name === 'inventory'}{#key app.route.add}<Inventory add={app.route.add} />{/key}
     {:else if app.route.name === 'plans'}{#key `${app.route.floor}/${app.route.place}`}<Plans floorId={app.route.floor} pinId={app.route.pin} placeItem={app.route.place} />{/key}
     {/if}
