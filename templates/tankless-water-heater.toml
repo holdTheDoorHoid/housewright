@@ -32,6 +32,11 @@ steps = [
 ]
 why = "Mineral scale coats the heat exchanger, cutting hot water flow and efficiency, especially with hard water."
 source = "common manufacturer guidance"
+needs = [
+  { type = "descaling-solution" },
+  { type = "descaling-pump-kit" },
+  { type = "bucket" },
+]
 
 [[tasks]]
 key = "inlet_screen"
@@ -48,6 +53,10 @@ steps = [
 ]
 why = "A clogged inlet screen reduces flow and can trigger error codes or lukewarm water."
 source = "common manufacturer guidance"
+needs = [
+  { type = "soft-brush" },
+  { type = "bucket", optional = true },
+]
 
 [[tasks]]
 key = "vent_service"
@@ -64,3 +73,4 @@ steps = [
 ]
 why = "A blocked or loose vent on a gas heater can let carbon monoxide into the house."
 source = "common manufacturer guidance"
+needs = []

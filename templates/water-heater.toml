@@ -38,6 +38,10 @@ steps = [
 ]
 why = "Sediment buildup wastes energy, causes rumbling, and shortens the tank's life."
 source = "common manufacturer guidance"
+needs = [
+  { type = "garden-hose" },
+  { type = "bucket", optional = true },
+]
 
 [[tasks]]
 key = "relief_valve"
@@ -53,6 +57,9 @@ steps = [
 ]
 why = "This valve stops the tank from building dangerous pressure if the thermostat fails."
 source = "common manufacturer guidance"
+needs = [
+  { type = "bucket" },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["works", "drips", "no_flow"] },
 ]
@@ -71,6 +78,12 @@ steps = [
 ]
 why = "The anode rod corrodes so the tank does not; once it is gone, the tank starts to rust."
 source = "common manufacturer guidance"
+needs = [
+  { type = "anode-rod", optional = true, note = "if the old one is worn" },
+  { type = "plumbers-tape" },
+  { type = "adjustable-wrench" },
+  { type = "garden-hose" },
+]
 
 [[tasks]]
 key = "flue"
@@ -87,6 +100,9 @@ steps = [
 ]
 why = "A blocked or loose flue can let carbon monoxide into the house."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]
 
 [[tasks]]
 key = "leak_alert"
@@ -102,3 +118,7 @@ steps = [
 ]
 why = "Catching a small leak early stops water damage to floors, walls and what is below."
 source = "insurance industry guidance"
+needs = [
+  { type = "rags" },
+  { type = "bucket", optional = true },
+]

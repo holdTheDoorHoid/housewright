@@ -19,6 +19,9 @@ steps = [
 ]
 why = "Water that gets behind tiles or the tub edge rots the wall and floor without showing."
 source = "common contractor guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "recaulk"
@@ -35,3 +38,10 @@ steps = [
 ]
 why = "Fresh caulk on a dry, clean joint keeps water out of the wall."
 source = "common contractor guidance"
+needs = [
+  { type = "caulk-silicone-bath" },
+  { type = "caulk-gun" },
+  { type = "caulk-remover" },
+  { type = "mould-cleaner" },
+  { type = "rags" },
+]

@@ -24,6 +24,9 @@ steps = [
 ]
 why = "A dusty filter forces the unit to fall back on its slower, costlier electric elements."
 source = "common manufacturer guidance"
+needs = [
+  { type = "vacuum-brush", optional = true },
+]
 
 [[tasks]]
 key = "condensate"
@@ -39,6 +42,9 @@ steps = [
 ]
 why = "The heat pump makes water as it runs; a blocked drain can overflow onto the floor."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight", optional = true },
+]
 
 [[tasks]]
 key = "relief_valve"
@@ -54,6 +60,9 @@ steps = [
 ]
 why = "This valve stops the tank from building dangerous pressure if the controls fail."
 source = "common manufacturer guidance"
+needs = [
+  { type = "bucket" },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["works", "drips", "no_flow"] },
 ]
@@ -73,3 +82,7 @@ steps = [
 ]
 why = "Sediment buildup wastes energy and shortens the tank's life."
 source = "common manufacturer guidance"
+needs = [
+  { type = "garden-hose" },
+  { type = "bucket", optional = true },
+]

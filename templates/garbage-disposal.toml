@@ -19,6 +19,11 @@ steps = [
 ]
 why = "Food residue builds up in the chamber and splash guard and causes smells."
 source = "common manufacturer guidance"
+needs = [
+  { type = "dish-soap" },
+  { type = "soft-brush" },
+  { type = "pliers" },
+]
 
 [[tasks]]
 key = "habits"
@@ -34,3 +39,4 @@ steps = [
 ]
 why = "Grease and fibrous food are the usual causes of disposal jams and clogged drains."
 source = "common plumber guidance"
+needs = []

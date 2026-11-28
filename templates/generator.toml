@@ -31,6 +31,7 @@ steps = [
 ]
 why = "A generator that has not run in months may not start in an outage."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "service_standby"
@@ -47,6 +48,7 @@ steps = [
 ]
 why = "Oil, filters and the starting battery wear out even when the generator rarely runs."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "portable_setup"
@@ -64,3 +66,8 @@ steps = [
 ]
 why = "Portable generators make carbon monoxide quickly; where it runs matters more than anything else."
 source = "CPSC guidance"
+needs = [
+  { type = "fuel-stabiliser" },
+  { type = "outdoor-extension-cord" },
+  { type = "fuel-can", optional = true },
+]

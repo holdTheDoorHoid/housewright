@@ -29,6 +29,9 @@ steps = [
 ]
 why = "Carbon monoxide has no smell or colour; an alarm is the only warning you get."
 source = "CPSC and NFPA guidance"
+needs = [
+  { type = "step-ladder", optional = true },
+]
 
 [[tasks]]
 key = "battery"
@@ -45,6 +48,10 @@ steps = [
 ]
 why = "A dead battery silences the alarm without any obvious sign."
 source = "common manufacturer guidance"
+needs = [
+  { type = "battery", note = "the type printed on the alarm" },
+  { type = "step-ladder", optional = true },
+]
 
 [[tasks]]
 key = "replace"
@@ -60,6 +67,11 @@ steps = [
 ]
 why = "CO sensors lose sensitivity with age, and an expired alarm may not warn you."
 source = "common manufacturer guidance"
+needs = [
+  { type = "co-alarm" },
+  { type = "step-ladder", optional = true },
+  { type = "screwdriver-phillips", optional = true },
+]
 
 [[tasks]]
 key = "battery_alert"
@@ -75,3 +87,7 @@ steps = [
 ]
 why = "Carbon monoxide has no smell, so the alarm is the only warning you get."
 source = "CPSC guidance"
+needs = [
+  { type = "battery", note = "the type printed on the alarm" },
+  { type = "step-ladder", optional = true },
+]

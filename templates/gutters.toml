@@ -30,6 +30,13 @@ steps = [
 ]
 why = "Overflowing gutters dump water against the foundation and can cause leaks and rot."
 source = "common home-inspector guidance"
+needs = [
+  { type = "extension-ladder" },
+  { type = "gutter-scoop" },
+  { type = "gloves" },
+  { type = "garden-hose" },
+  { type = "bucket", optional = true },
+]
 
 [[tasks]]
 key = "check_spring"
@@ -44,3 +51,6 @@ steps = [
 ]
 why = "Winter ice and storms loosen gutters, and small problems are cheapest to fix early."
 source = "common home-inspector guidance"
+needs = [
+  { type = "binoculars", optional = true },
+]

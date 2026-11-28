@@ -25,6 +25,9 @@ steps = [
 ]
 why = "A dusty filter cuts airflow, so the unit removes less moisture for the same power."
 source = "common manufacturer guidance"
+needs = [
+  { type = "vacuum-brush" },
+]
 
 [[tasks]]
 key = "bucket"
@@ -40,6 +43,9 @@ steps = [
 ]
 why = "A blocked hose or dirty bucket can overflow, and standing water grows mould."
 source = "common manufacturer guidance"
+needs = [
+  { type = "dish-soap" },
+]
 
 [[tasks]]
 key = "coils"
@@ -55,3 +61,6 @@ steps = [
 ]
 why = "Clean coils work better, and the right setting keeps the space dry without wasting power."
 source = "EPA guidance"
+needs = [
+  { type = "vacuum-brush" },
+]

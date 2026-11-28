@@ -25,6 +25,10 @@ steps = [
 ]
 why = "The right sanitiser level and pH keep germs down and stop the water irritating eyes and skin."
 source = "CDC guidance"
+needs = [
+  { type = "pool-test-kit" },
+  { type = "pool-chemicals", optional = true },
+]
 
 [[tasks]]
 key = "filter"
@@ -40,6 +44,9 @@ steps = [
 ]
 why = "A dirty filter lets water cloud and makes the pump work harder."
 source = "common manufacturer guidance"
+needs = [
+  { type = "garden-hose" },
+]
 
 [[tasks]]
 key = "barriers"
@@ -56,6 +63,7 @@ steps = [
 ]
 why = "A fence with a self-closing, self-latching gate keeps young children from reaching the water unseen."
 source = "CPSC guidance"
+needs = []
 
 [[tasks]]
 key = "season"
@@ -72,3 +80,6 @@ steps = [
 ]
 why = "Water left in pipes and pumps can freeze and crack them over winter."
 source = "common manufacturer guidance"
+needs = [
+  { type = "pool-chemicals" },
+]

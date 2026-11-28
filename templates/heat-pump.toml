@@ -25,6 +25,9 @@ steps = [
 ]
 why = "The outdoor unit needs free airflow; a blocked coil heats and cools poorly and uses more power."
 source = "US DOE guidance"
+needs = [
+  { type = "gloves", optional = true },
+]
 
 [[tasks]]
 key = "service"
@@ -40,6 +43,7 @@ steps = [
 ]
 why = "Regular professional service keeps a heat pump efficient and catches problems before they fail."
 source = "US DOE guidance"
+needs = []
 
 [[tasks]]
 key = "condensate"
@@ -55,3 +59,6 @@ steps = [
 ]
 why = "A clogged drain can overflow and soak ceilings or floors."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+]

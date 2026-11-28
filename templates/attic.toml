@@ -20,6 +20,10 @@ steps = [
 ]
 why = "Attic leaks and pests go unseen for a long time, and gaps in insulation waste heat."
 source = "US DOE guidance"
+needs = [
+  { type = "flashlight" },
+  { type = "dust-mask" },
+]
 
 [[tasks]]
 key = "after_storm"
@@ -35,3 +39,6 @@ steps = [
 ]
 why = "Leaks are easiest to trace while the wood is still wet."
 source = "common roofer guidance"
+needs = [
+  { type = "flashlight" },
+]

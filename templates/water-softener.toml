@@ -24,6 +24,9 @@ steps = [
 ]
 why = "Without salt, or with a salt bridge, the softener stops softening and scale builds up in pipes and appliances."
 source = "common manufacturer guidance"
+needs = [
+  { type = "water-softener-salt", note = "the type the manual names" },
+]
 
 [[tasks]]
 key = "brine_tank"
@@ -40,3 +43,8 @@ steps = [
 ]
 why = "Sludge from impure salt builds up at the bottom and can clog the softener's valves."
 source = "common manufacturer guidance"
+needs = [
+  { type = "dish-soap" },
+  { type = "bucket" },
+  { type = "water-softener-salt" },
+]

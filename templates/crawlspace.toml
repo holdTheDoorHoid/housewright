@@ -26,6 +26,11 @@ steps = [
 ]
 why = "Damp in a crawlspace rots floor framing and feeds mould and pests."
 source = "common contractor guidance"
+needs = [
+  { type = "flashlight" },
+  { type = "gloves" },
+  { type = "dust-mask" },
+]
 
 [[tasks]]
 key = "vents"
@@ -42,3 +47,4 @@ steps = [
 ]
 why = "Broken screens let pests in, and water draining toward the house ends up in the crawlspace."
 source = "common contractor guidance"
+needs = []

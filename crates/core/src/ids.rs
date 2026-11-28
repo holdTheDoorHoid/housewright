@@ -97,6 +97,8 @@ define_id!(
     ContractorRatingId,
     /// A dated household note about a contractor.
     ContractorNoteId,
+    /// A tool or supply the household has on hand.
+    SupplyId,
     /// An operation in the operation log.
     OpId,
 );

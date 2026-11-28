@@ -30,6 +30,9 @@ steps = [
 ]
 why = "Spotting roof damage early from the ground is far cheaper than repairing a leak inside."
 source = "common roofer guidance"
+needs = [
+  { type = "binoculars" },
+]
 
 [[tasks]]
 key = "autumn_look"
@@ -46,6 +49,9 @@ steps = [
 ]
 why = "Winter storms and ice turn small roof gaps into leaks."
 source = "common roofer guidance"
+needs = [
+  { type = "binoculars" },
+]
 
 [[tasks]]
 key = "inspection"
@@ -62,3 +68,4 @@ steps = [
 ]
 why = "A roofer can see wear up close that is invisible from the ground."
 source = "common roofer guidance"
+needs = []

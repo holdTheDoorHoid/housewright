@@ -26,6 +26,10 @@ steps = [
 ]
 why = "Grease builds up in the filter and can feed a stove-top fire."
 source = "US Fire Administration guidance"
+needs = [
+  { type = "degreaser" },
+  { type = "soft-brush" },
+]
 
 [[tasks]]
 key = "charcoal"
@@ -42,6 +46,9 @@ steps = [
 ]
 why = "A spent charcoal filter stops removing cooking smells; it cannot be washed."
 source = "common manufacturer guidance"
+needs = [
+  { type = "charcoal-filter" },
+]
 
 [[tasks]]
 key = "fan_light"
@@ -57,3 +64,6 @@ steps = [
 ]
 why = "A weak fan leaves grease and moisture in the kitchen."
 source = "common manufacturer guidance"
+needs = [
+  { type = "light-bulb", optional = true },
+]

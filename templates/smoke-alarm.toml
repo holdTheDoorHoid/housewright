@@ -35,6 +35,9 @@ steps = [
 ]
 why = "A working alarm gives you the minutes you need to get out in a fire."
 source = "NFPA guidance"
+needs = [
+  { type = "step-ladder", optional = true },
+]
 completion_fields = [
   { key = "result", label = "Result", type = "choice", options = ["pass", "fail"] },
 ]
@@ -54,6 +57,10 @@ steps = [
 ]
 why = "A low battery is the most common reason an alarm fails when it is needed."
 source = "NFPA guidance"
+needs = [
+  { type = "battery", size_from = "battery_type" },
+  { type = "step-ladder" },
+]
 
 [[tasks]]
 key = "replace"
@@ -70,6 +77,11 @@ steps = [
 ]
 why = "Smoke sensors wear out; alarms are meant to be replaced about every ten years."
 source = "NFPA guidance"
+needs = [
+  { type = "smoke-alarm" },
+  { type = "step-ladder" },
+  { type = "screwdriver-phillips" },
+]
 
 [[tasks]]
 key = "clean"
@@ -85,6 +97,10 @@ steps = [
 ]
 why = "Dust in the sensing chamber causes false alarms, which tempt people to disable alarms."
 source = "common manufacturer guidance"
+needs = [
+  { type = "vacuum-brush" },
+  { type = "step-ladder" },
+]
 
 [[tasks]]
 key = "battery_alert"
@@ -100,3 +116,7 @@ steps = [
 ]
 why = "An alarm with a flat battery cannot warn anyone, and the chirping is easy to ignore."
 source = "NFPA guidance"
+needs = [
+  { type = "battery", size_from = "battery_type" },
+  { type = "step-ladder" },
+]

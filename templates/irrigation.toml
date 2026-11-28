@@ -25,6 +25,10 @@ steps = [
 ]
 why = "Broken heads and leaks waste a lot of water and can soak the foundation."
 source = "EPA guidance"
+needs = [
+  { type = "battery", optional = true, note = "for the controller, if it takes one" },
+  { type = "flat-screwdriver", optional = true },
+]
 
 [[tasks]]
 key = "winterise"
@@ -40,6 +44,7 @@ steps = [
 ]
 why = "Water left in the pipes freezes and splits them, which shows up as leaks in spring."
 source = "common irrigation contractor guidance"
+needs = []
 
 [[tasks]]
 key = "backflow"
@@ -55,3 +60,4 @@ steps = [
 ]
 why = "A backflow preventer stops lawn water and chemicals from being drawn back into your drinking water."
 source = "common water utility guidance"
+needs = []

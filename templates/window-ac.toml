@@ -24,6 +24,9 @@ steps = [
 ]
 why = "A clogged filter cuts airflow and cooling, and makes the unit work harder."
 source = "US DOE guidance"
+needs = [
+  { type = "dish-soap" },
+]
 
 [[tasks]]
 key = "coils"
@@ -40,6 +43,10 @@ steps = [
 ]
 why = "Dusty coils hold heat in and cut cooling."
 source = "US DOE guidance"
+needs = [
+  { type = "vacuum-brush" },
+  { type = "fin-comb", optional = true },
+]
 
 [[tasks]]
 key = "secure"
@@ -55,6 +62,7 @@ steps = [
 ]
 why = "A loose unit can fall out of the window, and a bad seal lets in rain and insects."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "winter"
@@ -70,3 +78,4 @@ steps = [
 ]
 why = "A unit left uncovered lets cold air and drafts in all winter."
 source = "US DOE guidance"
+needs = []

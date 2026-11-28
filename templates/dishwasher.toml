@@ -19,6 +19,9 @@ steps = [
 ]
 why = "A clogged filter leaves dishes gritty, causes smells, and can stop the dishwasher draining."
 source = "common manufacturer guidance"
+needs = [
+  { type = "soft-brush" },
+]
 
 [[tasks]]
 key = "spray_arms"
@@ -33,6 +36,7 @@ steps = [
 ]
 why = "Blocked spray holes leave parts of the load dirty."
 source = "common manufacturer guidance"
+needs = []
 
 [[tasks]]
 key = "leaks"
@@ -49,6 +53,10 @@ steps = [
 ]
 why = "Dishwasher leaks often hide under the machine until the floor is damaged."
 source = "common manufacturer guidance"
+needs = [
+  { type = "flashlight" },
+  { type = "screwdriver-phillips" },
+]
 
 [[tasks]]
 key = "leak_alert"
@@ -64,3 +72,7 @@ steps = [
 ]
 why = "Catching a small leak early stops water damage to floors, walls and what is below."
 source = "insurance industry guidance"
+needs = [
+  { type = "rags" },
+  { type = "flashlight", optional = true },
+]

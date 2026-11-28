@@ -31,6 +31,9 @@ steps = [
 ]
 why = "Small gaps and rot spread fast once water gets behind the siding."
 source = "common contractor guidance"
+needs = [
+  { type = "flat-screwdriver" },
+]
 
 [[tasks]]
 key = "autumn_walk"
@@ -46,6 +49,10 @@ steps = [
 ]
 why = "Sealing gaps before winter keeps water and pests out during the wettest months."
 source = "common contractor guidance"
+needs = [
+  { type = "caulk-exterior" },
+  { type = "caulk-gun" },
+]
 
 [[tasks]]
 key = "repaint"
@@ -61,3 +68,8 @@ steps = [
 ]
 why = "Paint is what keeps water out of wood siding and trim; once it fails, rot follows."
 source = "common contractor guidance"
+needs = [
+  { type = "exterior-paint" },
+  { type = "paint-scraper" },
+  { type = "extension-ladder", optional = true },
+]

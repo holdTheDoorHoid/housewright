@@ -26,6 +26,12 @@ steps = [
 ]
 why = "A dull blade tears grass instead of cutting it, which browns the lawn and invites disease."
 source = "common manufacturer guidance"
+needs = [
+  { type = "gloves" },
+  { type = "adjustable-wrench" },
+  { type = "blade-file" },
+  { type = "mower-blade", optional = true },
+]
 
 [[tasks]]
 key = "oil"
@@ -43,6 +49,11 @@ steps = [
 ]
 why = "Old, dirty oil wears the engine and makes it hard to start."
 source = "common manufacturer guidance"
+needs = [
+  { type = "small-engine-oil" },
+  { type = "oil-drain-pan" },
+  { type = "rags" },
+]
 
 [[tasks]]
 key = "clean_store"
@@ -59,3 +70,8 @@ steps = [
 ]
 why = "Old fuel gums up the engine over winter, and caked grass rusts the deck."
 source = "common manufacturer guidance"
+needs = [
+  { type = "fuel-stabiliser" },
+  { type = "stiff-brush" },
+  { type = "gloves" },
+]
