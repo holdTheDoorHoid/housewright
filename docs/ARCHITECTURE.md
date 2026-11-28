@@ -383,6 +383,43 @@ make + model (typed, label, thing page) ─► matching::find ─► suggestions
 - The Home Assistant bridge is unchanged: imported things get the same
   suggestion on their page.
 
+## Tools and supplies
+
+```
+supplies/types.toml ─► api (include_str) ─► core::supplies::Vocabulary (kinds, stores, sizes, synonyms)
+templates/*.toml  task.needs ─┐
+item fields (filter_size) ────┼─► resolve_needs ─► ResolvedNeed (exact size / part, or several options)
+family consumables (library) ─┘                         │
+supply records (op log, synced) ───────────────────────►├─► match_needs ─► "What you'll need" (task page)
+                                                         ├─► shopping_list (tasks due in N days + store trips;
+                                                         │      summed by kind and size, by store)
+                                                         ├─► missing_clause ─► reminder body (no library load)
+                                                         └─► use_offers ─► "Used up" after Done
+shopping_bought ─► supply restocked ─► release_store_trips ─► snooze `store_trip_done`
+bridge GET /shopping, POST /shopping/bought ◄─► HA integration ◄─► todo.shopping_list
+```
+
+- `core::supplies` is pure: the vocabulary, needs and their checks,
+  matching (attribute-aware, `accepts`, counts), the shopping list's
+  aggregation, the reminder clause and the used-up offers. The `supply`
+  record is an ordinary entity (schema 9).
+- `api::supplies` finds the inputs (the template task's needs, the
+  thing's field values, the family's consumables for that task key) and
+  holds the commands (`supply_types`, `supply_suggest`, `tools_supplies`,
+  `save_supply`, `update_supply`, `delete_supply`, `shopping_list`,
+  `shopping_bought`, `shopping_undo`, `set_shopping_days`,
+  `snooze_store_trip`, `use_supplies`). `task` carries `needs` and
+  `waiting_for_store`; `complete` carries `supplies` (the offers).
+- A "next hardware-store trip" snooze is a normal snooze with a reason;
+  `repo::fold_store_trips` reads a later `store_trip_done` as its early
+  end, so the schedule engine is unchanged and stays pure.
+- The reminder path calls `need_lines(task, false)`: no appliance library
+  load in Android's notification receivers (D-147).
+- The bridge's `shopping` is the API's list for the bridge (tasks on
+  private things left out), reduced to missing items with no places
+  (D-177); the integration keeps a small map of what it added in Home
+  Assistant's storage.
+
 ## Reminders
 
 Each device computes upcoming due windows and schedules local notifications

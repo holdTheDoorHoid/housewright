@@ -14,6 +14,11 @@ Your home maintenance plan in Home Assistant (D-26, D-117):
 - **usage triggers**: link a sensor to a meter (HVAC runtime hours, washer
   cycles) or an entity to an event (a leak sensor, a low-battery sensor),
   in the integration's options or with the blueprints in `blueprints/`;
+- **missing tools and supplies on a to-do list**: what your tasks coming
+  due need and the household does not have (a 16x25x1 furnace filter,
+  silicone lubricant) is added to Home Assistant's Shopping list, or a
+  to-do list you choose in the options; tick it off there and Housewright
+  records it as bought (see "Shopping list" below);
 - **device import**: add Home Assistant devices that look like a washer, a
   smoke alarm, a water heater... as things, with their tasks as suggestions;
 - an **add-on** (`addon/`) that runs the sync server and the bridge.
@@ -67,6 +72,31 @@ can be your sync server.
 
 The bridge can also pair from a terminal:
 `housewright-bridge join --server https://your.server --code ABCD-...`.
+
+## Shopping list
+
+Housewright works out what is missing (D-173, D-177): tools and supplies
+needed by tasks due in the next few weeks (three by default; the window is
+a setting in the app's Tools and supplies screen) that the household has
+not recorded as having. The integration copies that list to a to-do
+entity, `todo.shopping_list` unless you choose another under Options,
+Settings (or switch it off there):
+
+- each missing item is added once ("Furnace filter 16x25x1", "Washing
+  machine supply hose ×2"); an item already on the list with the same
+  text is used, not added again;
+- ticking it off in Home Assistant marks it bought in Housewright: it
+  becomes "have it" in the household's tools and supplies, and a task
+  waiting for "the next hardware-store trip" comes back;
+- buying it in the app ticks it off in Home Assistant;
+- deleting it from the Home Assistant list keeps it off that list (it is
+  still on the app's list) until it is bought and goes missing again.
+
+Only what is missing leaves the bridge: no places, nothing from things
+marked private, nothing "running low". The bridge's own routes are
+`GET /api/v1/shopping` and `POST /api/v1/shopping/bought {"key": ...}`.
+If the to-do entity does not exist (the Shopping list integration is not
+set up), nothing is added and nothing fails.
 
 ## Events and meters
 

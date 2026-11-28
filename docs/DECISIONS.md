@@ -1652,6 +1652,154 @@ Version 8 and older files import unchanged (a thing without `insure`
 follows the default, which can leave a roof out of an inventory that
 listed it before; the cover says how many are not listed).
 
+## Tools and supplies (2026-11-28)
+
+The owner asked on 2026-11-28 for each task to say what tools and
+supplies it needs, and for the app to track what the household has, so
+whoever does a task knows beforehand what to grab or buy. D-166 to D-168
+record the owner's answers (*Owner*); D-169 onwards are the build's own
+design choices (*Proposed*).
+
+**D-166 What is tracked about each tool or supply (Owner).** Each one is
+"have it", "running low" or "out", with where it is kept. Counts only for
+things used up one at a time (furnace filters, 9V batteries, water filter
+cartridges, bags of softener salt). The household's own products count as
+the generic kind a task needs: "WD-40 Specialist Silicone" is a silicone
+lubricant, so the window task says "you have it — garage shelf".
+
+**D-167 The heads-up, in four places (Owner).** (1) Each task has a
+"What you'll need" list marking each item "you have it (where)", "running
+low" or "need to buy". (2) A shopping list of everything missing for
+tasks due in the next few weeks (default three weeks, a setting), grouped
+by kind of store (hardware store, grocery or pharmacy, appliance parts or
+online, pool supply...), ticked off at the store. (3) The reminder
+notification mentions missing supplies ("You'll need silicone lubricant
+(you're out)"). (4) Missing items also go onto Home Assistant's shopping
+list.
+
+**D-168 Exact parts from the thing and its model family (Owner).** Built
+after the library hookup: a furnace filter's size from the thing's own
+field, or a part number from the appliance library's consumables for the
+thing's confirmed family, becomes the exact thing to buy.
+
+**D-169 The vocabulary of kinds (Proposed).** `supplies/types.toml`
+(about 80 kinds, in our own words, no brands) lists the generic kinds a
+task can need. Each has an id, a name, how it reads in a sentence, a kind
+(`tool`: kept and reused; `supply`: used up a little at a time;
+`counted`: used up one at a time, so it has a count), the kind of store
+it is bought at, optional "most households have one" (`common`), an
+optional attribute that must match (a size, such as 16x25x1 or 9V, or a
+part number), other kinds that also do the job (`accepts`: white lithium
+grease does for garage door lubricant) and synonyms that only help
+suggest a kind while typing. Typed product names are matched by whole
+synonym phrases first, then by shared words (plurals too), with a size
+or usual value read out of the text ("16 x 25 x 1 air filters" is a
+furnace filter, 16x25x1). It is only a suggestion; the person picks. The
+file is checked by tests (ids, attributes, `accepts`; every kind used by
+a task, accepted by another, or a deliberate spare).
+
+**D-170 Templates declare needs (Proposed).** A template task has
+`needs = [{ type = "...", qty, optional, note, size_from, size }]`.
+`size_from` names a field of the thing (a filter size, a fridge filter's
+part number, a smoke alarm's battery type) and `size` fixes one. Every
+shipped task says what it needs, even if `needs = []`; "Book" tasks need
+nothing (a professional brings the tools); lists stay at most six; a
+`qty` is only for counted kinds. A new task was added to windows and
+doors, "Clean and lubricate window and door tracks" (spring), for the
+owner's example. Needs are read from the template when shown, so a
+household's existing tasks get them at once; a task the household made
+itself has none (not editable yet).
+
+**D-171 The household's tools and supplies (Proposed).** A new
+synced record, `supply`: the household's name for it, the kinds it
+counts as (up to four), have it / running low / out, where it is kept
+(free text and, optionally, a room), a count for counted kinds and an
+optional size or part number. Where a shelf is not sensitive, so it has
+no sensitivity flag; nothing about supplies goes into the binder or the
+insurance inventory. The Tools and supplies screen (from Home) adds one
+in a single short form: the name, with suggested kinds as one-tap
+buttons (or any kind from a list), the size if the kind has one, a count
+if it is counted, and where it lives, all optional but the name. Each
+record can be set to have it / running low / out, and counted ones
+counted up and down.
+
+**D-172 Matching a need to what the household has (Proposed).**
+`core::supplies::match_need`, pure. A record meets a need when one of its
+kinds is the need's kind or one the kind `accepts`, and its size or part
+number matches: compared without case, spaces, dashes or a trailing
+"in" (16 x 25 x 1 in = 16x25x1); the library's alternate part numbers
+count as the same part; a different size never matches. Where one side
+has no size recorded, it still counts but says "check it fits". Records
+that are out never count. For a counted kind the counts of every match
+are added (a record with no count counts as enough); fewer than needed is
+"need to buy N more"; exactly enough is "this uses your last one"
+(running low). For other kinds, any "have it" record is have it, else
+any "running low" is running low, else need to buy ("you're out" when a
+record exists). A kind not recorded at all is "check you have one", not
+"need to buy", when it is optional or most households have one, so the
+shopping list does not fill with ladders and rags. Nothing ever blocks
+Done. Each line has "I have this" (adds a record in one tap).
+
+**D-173 The shopping list (Proposed).** Over the person's switched-on,
+live tasks due within the window (household setting
+`shopping_days`, default 21, 1 to 120), plus tasks waiting for a store
+trip. The needs of all of them are added up by kind and size before they
+are matched (two filter tasks and one filter on the shelf: buy one more;
+two tasks needing silicone lubricant: one line), optional needs and
+"check you have one" left out, running low shown as a second kind of
+line ("running low"), each line saying which tasks it is for. Grouped by
+kind of store in a fixed order, then by name. Ticking a line bought makes
+the matching record "have it" (a counted one goes up by the number
+bought) or makes a new one named after the line, and then asks once,
+optionally, where it will be kept; Undo puts the record back. When
+several library parts fit (three hood widths, three charcoal filters),
+none is guessed: the line lists them.
+
+**D-174 "Next hardware-store trip" (Proposed).** P7's snooze. Offered in
+Reschedule and under "What you'll need" when something needs buying. It
+is an ordinary snooze record with the reason `store_trip`, 30 days ahead
+so a task can never wait for ever. When the last thing it needs is
+bought (ticked on the shopping list, from Home Assistant, or recorded as
+have it), a second record, `store_trip_done`, dated today, ends it; the
+schedule engine sees the two as one snooze ending today, so it does not
+count towards "moved too often". The engine stays pure: the folding is in
+`repo::fold_store_trips`.
+
+**D-175 The reminder's clause (Proposed).** When a task's reminder is
+planned and something it needs is to buy, the body adds one sentence
+after the item, place and minutes: "You'll need silicone lubricant
+(you're out).", "You'll need a furnace filter (16x25x1) and a caulk
+gun.", or with more than two, "..., and 2 more." No extra notification.
+The reminder path does not load the appliance library (D-147), so the
+clause names sizes from the thing's own fields but not library part
+numbers; the task's page has those.
+
+**D-176 "Used up" after Done (Proposed).** After Done, the toast offers
+at most two one-tap actions beside Add details and Undo: "Used up: 1 ×
+<counted thing>" (takes it off the count; at zero it is out) and "<supply>:
+running low now" for a used-up-a-little supply that was "have it".
+Nothing is asked as a question, and nothing changes without a tap (P1).
+
+**D-177 Home Assistant's shopping list, both ways (Proposed).** The
+bridge's `GET /api/v1/shopping` (also in the snapshot) gives only what is
+missing (no running low lines, no places, nothing from tasks on things
+marked private): a key per kind and size, the name, the number and the
+text for a to-do item ("Furnace filter 16x25x1 ×2"), and the kind of
+store; `POST /api/v1/shopping/bought {key}` marks it bought. The
+integration copies the list to a to-do entity (default
+`todo.shopping_list`, an option, switchable off), without duplicates (an
+item already on the list with the same text is adopted), remembering
+what it added in Home Assistant's storage. Ticking an item off in Home
+Assistant marks it bought in Housewright; buying it in the app ticks it
+off in Home Assistant; an item deleted in Home Assistant is not added
+again until it is bought and goes missing again. A to-do entity that does
+not exist is skipped quietly.
+
+**D-178 Storage schema 9, export version 10 (Proposed).** Schema 9 adds
+the `supply` table. Export version 10 adds the `supply` kind and
+`household.shopping_days`. Version 9 and older files import unchanged
+(no supplies, the default window).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -1778,3 +1926,18 @@ listed it before; the cover says how many are not listed).
   a paid server-run extra, but the feed is now part of every
   self-hosted server. Proposed: include it in hosted sync at no extra
   charge.
+- **Q-34** Supplies and the binder: a "Supplies to keep on hand" page
+  (filter sizes, batteries, bulbs) was asked for "only if cheap". It is
+  not built; the shopping list and the Tools and supplies screen cover
+  it in the app. Add it to the main binder?
+- **Q-35** Should a household's own tasks (not from a template) be able
+  to list what they need? Proposed: yes, with the same type-ahead as
+  Tools and supplies; not built.
+- **Q-36** Common tools not recorded ("check you have one") never go on
+  the shopping list (D-172). Is that the right line, or should the first
+  run of the shopping list ask once "do you have a step ladder,
+  flashlight...?" to fill the inventory?
+- **Q-37** Brand words in the synonyms: none are used (D-169), so
+  "WD-40 Specialist Silicone" is matched only by "silicone", which also
+  suggests bathroom silicone caulk (second). Allow a few generic-in-use
+  trade names (WD-40, Shop-Vac) as synonyms, or keep the list brand-free?

@@ -23,7 +23,7 @@ database. The code is `crates/core/src/export.rs`.
 | Key | Meaning |
 |---|---|
 | `format` | Always `"housewright-export"`. |
-| `version` | `8` (since the library hookup; `7` in Phase 9, `6` in Phase 8, `5` in Phase 7, `4` in Phase 5, `3` in Phase 4, `2` in Phase 3, `1` before). A reader must refuse versions newer than it knows. |
+| `version` | `10` (since tools and supplies; `9` in Phase 9b, `8` with the library hookup, `7` in Phase 9, `6` in Phase 8, `5` in Phase 7, `4` in Phase 5, `3` in Phase 4, `2` in Phase 3, `1` before). A reader must refuse versions newer than it knows. |
 | `exported_at` | When the file was written (RFC 3339, UTC). |
 | `household_id` | The household this file holds. |
 | `entities` | The current state, grouped by kind. |
@@ -65,7 +65,7 @@ Required fields are in **bold**.
 
 | Kind | Fields |
 |---|---|
-| `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial), limited_see_opinions (version 9: `true` lets limited members see contractor ratings and notes, D-155) |
+| `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial), limited_see_opinions (version 9: `true` lets limited members see contractor ratings and notes, D-155), shopping_days (version 10: how many days ahead the shopping list looks, 1 to 120; absent means 21, D-173) |
 | `member` | **id**, **name**, **role** (`owner`, `member`, `limited`), kind (version 5: `home_assistant` for the Home Assistant bridge, D-122; absent for people), contact (wrapped), reminders `{quiet_hours: {start, end}, maintenance_window: {days, start, end}}` (times as `"HH:MM:SS"`, days as weekday names; D-59) |
 | `property` | **id**, **name**, **time_zone**, **climate** `{hemisphere: north/south, first_frost_doy, last_frost_doy, hard_freeze}`, address (wrapped) |
 | `floor` | **id**, **property**, **name**, level, background (version 6: `{attachment, at: {x, y}, width, opacity}`, a picture of an existing plan to trace over; `at` is its top-left corner and `width` its real-life width, in plan millimetres; `opacity` 0 to 100) |
@@ -74,7 +74,7 @@ Required fields are in **bold**.
 | `template` | the template, exactly as in `templates/README.md` |
 | `task` | **id**, **property**, **title**, **owner** (member id), **priority**, **schedule**, **start** (date), item, room, window, steps, why `{text, source, link}` (version 8: `link`, an https page the advice comes from, set for manufacturer guidance), minutes, completion_fields, template `{template, task}`, active, paused, not_applicable, guidance (version 8: `{family, follows: "maker" or "generic"}`, the person's choice between the manufacturer's and the usual advice for this task, D-150) |
 | `completion` | **id**, **task**, **by**, **at**, notes (wrapped), cost, values, contractor, attachments, voids, done_by (version 5: the member it was done for, when `by` is the Home Assistant bridge) |
-| `snooze` | **id**, **task**, **by**, **at**, **until** (date), reason |
+| `snooze` | **id**, **task**, **by**, **at**, **until** (date), reason (version 10: `store_trip` waits for the next hardware-store trip; a later `store_trip_done` record ends it early and is read as part of it, not as another snooze, D-174) |
 | `meter` | **id**, **key**, **name**, **unit**, item |
 | `meter_reading` | **id**, **meter**, **at**, **value**, **by** |
 | `contractor` | **id**, **name**, trades, phone, email, licence and insurance `{number (wrapped), expires}`, private_rating (1-5), notes (wrapped), emergency (version 4: `true` puts them on the binder's emergency page), company, website, service_area, would_hire_again (`true`/`false`), private_notes (version 7). `private_rating`, `would_hire_again` and `private_notes` are the household's private opinion (D-136): never printed, never sent to Home Assistant or a server extra. They are in a full export, which is the household's own data. From version 9 ratings are per person (`contractor_rating`) and notes are dated household notes (`contractor_note`); these three fields are kept and still count (D-162). |
@@ -92,6 +92,7 @@ Required fields are in **bold**.
 | `plan_pin` | (version 6) **id**, **floor**, **at** (`{x, y}`), item (a thing), label, wall (when it sits on one), sensitivity. A pin holds a thing, a label, or both. |
 | `plan_label` | (version 6) **id**, **floor**, **at**, **text**, sensitivity |
 | `recall_dismissal` | (version 7) **id**, **item**, **recall** (the CPSC recall number), **by**, **at**. "Not mine": this recall does not apply to this thing. A record; deleting it (a tombstone) shows the match again. |
+| `supply` | (version 10) **id**, **name** (the household's own, often a product name), types (the vocabulary kinds it counts as, ids from `supplies/types.toml`, such as `silicone-lubricant`), status (`have`, `low` or `out`; absent means `have`), location (free text: where it is kept), room, count (for counted kinds), attr (its size or part number, such as `16x25x1`). Edited in place. Not sensitive; never printed (D-171). |
 | `template_fields` | (version 3) **id** (a template id), **fields** (field definitions the household added to every thing made from that template) |
 
 `schedule` uses the same shapes as templates, plus two that only a real house
@@ -299,3 +300,12 @@ removes one, or adds a new kind bumps `version`.
   no longer in the insurance inventory until switched on. A version 8
   program refuses a version 9 file and cannot apply the new kinds over
   sync; every device in a household should run this version.
+- **Version 10** (tools and supplies) added the `supply` kind (storage
+  schema 9), the optional `household.shopping_days` and two snooze
+  reasons, `store_trip` and `store_trip_done` (D-178). Template tasks gain
+  `needs` (see `templates/README.md`); a template inside an export may
+  carry it. Version 1 to 9 files import unchanged (the Phase 2 and Phase 3
+  fixtures still import in the core's tests, and a version 9 export
+  without supplies imports in `crates/api/tests/supplies.rs`). A version 9
+  program refuses a version 10 file and cannot apply `supply` records over
+  sync; it would read a store-trip snooze as an ordinary 30-day snooze.
