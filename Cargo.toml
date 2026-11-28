@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/plan",
     "crates/core",
+    "crates/recalls",
     "crates/cli",
     "crates/api",
     "crates/media",
@@ -28,6 +29,7 @@ rust-version = "1.92"
 [workspace.dependencies]
 housewright-plan = { path = "crates/plan" }
 housewright-core = { path = "crates/core" }
+housewright-recalls = { path = "crates/recalls" }
 housewright-api = { path = "crates/api", default-features = false }
 housewright-media = { path = "crates/media" }
 housewright-binder = { path = "crates/binder", default-features = false }

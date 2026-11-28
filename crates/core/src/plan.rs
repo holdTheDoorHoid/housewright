@@ -339,6 +339,7 @@ mod tests {
             price: Default::default(),
             value: Default::default(),
             family: None,
+            insure: None,
         };
         s.put(&item).unwrap();
         let pin = PlanPin {

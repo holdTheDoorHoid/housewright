@@ -45,6 +45,7 @@ impl Store {
             time_zone: time_zone.to_string(),
             currency: None,
             units: None,
+            limited_see_opinions: false,
         };
         self.set_author(owner.id)?;
         self.set_meta("household_id", &household.id.to_string())?;

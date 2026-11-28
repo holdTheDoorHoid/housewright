@@ -1182,6 +1182,7 @@ impl Api {
             price: Default::default(),
             value: Default::default(),
             family,
+            insure: None,
         };
         let me = self.store.author()?;
         let start = self.today_in(&p.time_zone)?;

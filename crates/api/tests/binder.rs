@@ -195,6 +195,7 @@ fn demo() -> Demo {
             price: Default::default(),
             value: Default::default(),
             family: None,
+            insure: None,
         })
         .unwrap();
     }

@@ -24,7 +24,7 @@ use jiff::civil::Date;
 use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MemberId, PropertyId, SuggestionAnswerId, TaskId};
+use crate::ids::{ItemId, MemberId, PropertyId, SuggestionAnswerId, TaskId};
 use crate::model::Task;
 use crate::priority::{PriorityClass, TaskStatus};
 use crate::profile::{AlarmCount, Feature, HomeType, Profile};
@@ -71,6 +71,10 @@ pub enum SuggestionAction {
     },
     /// Switch on a suggested task.
     SwitchOn { task: TaskId },
+    /// Record the model number of a thing that has a brand but no model,
+    /// so product recalls match it exactly (D-153). "Added" only records
+    /// the answer; the app then opens the thing to add it.
+    AddModel { item: ItemId },
 }
 
 /// One proposal, ready for a card on Today.
@@ -107,6 +111,8 @@ pub struct SuggestInput<'a> {
     /// Suggested (switched-off) tasks.
     pub dormant: &'a [Dormant<'a>],
     pub answers: &'a [SuggestionAnswer],
+    /// Things with a brand but no model: (id, name, brand).
+    pub brand_only: &'a [(ItemId, &'a str, &'a str)],
     pub today: Date,
     pub now: Timestamp,
 }
@@ -530,6 +536,34 @@ pub fn candidates(input: &SuggestInput<'_>) -> Vec<Suggestion> {
         });
     }
 
+    // 4. One thing with a brand but no model, so recalls can be matched
+    // exactly (D-153). One at a time; an answer is permanent for that thing
+    // ("Later" asks again in a few weeks).
+    if let Some((id, name, make)) = input
+        .brand_only
+        .iter()
+        .find(|(id, _, _)| !blocked(&format!("model:{id}")))
+    {
+        out.push(Ranked {
+            urgent: 0,
+            reask: false,
+            seasonal: false,
+            s: Suggestion {
+                key: format!("model:{id}"),
+                action: SuggestionAction::AddModel { item: *id },
+                title: format!("Add the model number of your {}", name.to_lowercase()),
+                body: format!(
+                    "Your {name} is recorded as {make}, without a model number. With the model, product recall checks can match it exactly, and recalls for other {make} models stop showing. A photo of its label is the quickest way."
+                ),
+                why: "Recalls name exact models; a brand alone matches many products.".into(),
+                source: "US Consumer Product Safety Commission recall notices".into(),
+                add_label: "Add the model".into(),
+                priority: PriorityClass::PropertyLoss,
+                seasonal: false,
+            },
+        });
+    }
+
     out.retain(|r| !blocked(&r.s.key));
     out.sort_by(|a, b| {
         b.urgent
@@ -615,9 +649,44 @@ mod tests {
             templates_present: present,
             dormant,
             answers,
+            brand_only: &[],
             today,
             now: ts(today),
         }
+    }
+
+    #[test]
+    fn a_thing_with_a_brand_but_no_model_is_asked_about_once() {
+        let p = profile();
+        let c = philly();
+        let present = alarms();
+        let a = ItemId::new();
+        let b = ItemId::new();
+        let brand_only = [(a, "Space heater", "Dreo"), (b, "Fridge", "LG")];
+        let today = date(2026, 7, 1);
+        let mut i = input(&p, &c, &present, &[], &[], today);
+        i.brand_only = &brand_only;
+        let all = candidates(&i);
+        // One at a time.
+        let models: Vec<_> = all.iter().filter(|s| s.key.starts_with("model:")).collect();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].key, format!("model:{a}"));
+        assert!(models[0].body.contains("recall"));
+        // Answered (any lasting answer): the next thing is asked about instead.
+        let ans = [SuggestionAnswer {
+            id: SuggestionAnswerId::new(),
+            property: PropertyId::new(),
+            key: format!("model:{a}"),
+            answer: Answer::NotForUs,
+            by: MemberId::new(),
+            at: ts(date(2026, 6, 1)),
+        }];
+        let mut i = input(&p, &c, &present, &[], &ans, today);
+        i.brand_only = &brand_only;
+        let all = candidates(&i);
+        let models: Vec<_> = all.iter().filter(|s| s.key.starts_with("model:")).collect();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].key, format!("model:{b}"));
     }
 
     fn alarms() -> Vec<String> {

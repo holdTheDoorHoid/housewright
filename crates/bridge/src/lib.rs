@@ -838,6 +838,7 @@ impl Bridge {
             price: Default::default(),
             value: Default::default(),
             family: None,
+            insure: None,
         };
         store.put(&safe)?;
         store.put(&Task {

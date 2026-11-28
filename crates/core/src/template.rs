@@ -593,6 +593,7 @@ source = "template author"
             price: Default::default(),
             value: Default::default(),
             family: None,
+            insure: None,
         };
         let owner = MemberId::new();
         let (_, tasks) = r.plan_for_item(&item, owner, date(2026, 1, 1));

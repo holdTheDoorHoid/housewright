@@ -234,7 +234,19 @@ impl Store {
             })
             .collect();
         let answers = self.suggestion_answers(property)?;
+        let brand_only: Vec<(ItemId, &str, &str)> = items
+            .iter()
+            .filter(|i| crate::recalls::wants_model(i) && i.sensitivity == Sensitivity::Normal)
+            .map(|i| {
+                (
+                    i.id,
+                    i.name.as_str(),
+                    i.make.as_deref().unwrap_or("").trim(),
+                )
+            })
+            .collect();
         let input = SuggestInput {
+            brand_only: &brand_only,
             profile: profile.as_ref(),
             climate: &p.climate,
             templates_present: &present,
@@ -283,6 +295,9 @@ impl Store {
         let mut switched = Vec::new();
         if answer == Answer::Added {
             match &s.action {
+                // Nothing to do here: the app opens the thing so the model
+                // can be added (typed, or read from a photo of the label).
+                SuggestionAction::AddModel { .. } => {}
                 SuggestionAction::SwitchOn { task } => {
                     let mut t: Task = self.fetch(&task.to_string())?;
                     t.active = true;
@@ -405,5 +420,6 @@ fn item_from_plan(
         price: Default::default(),
         value: Default::default(),
         family: None,
+        insure: None,
     })
 }

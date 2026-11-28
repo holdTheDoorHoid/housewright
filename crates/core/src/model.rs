@@ -104,10 +104,16 @@ pub enum EntityKind {
     /// does not apply to one of its things (Phase 9). Append-only; removing
     /// it (a tombstone) brings the match back.
     RecallDismissal,
+    /// One person's rating of a contractor: 1 to 5 and "would hire again"
+    /// (D-156). One record per person and contractor, edited in place.
+    ContractorRating,
+    /// A household note about a contractor, with its author and date
+    /// (D-156). Append-only; its author may remove it (a tombstone).
+    ContractorNote,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 26] = [
+    pub const ALL: [EntityKind; 28] = [
         EntityKind::Household,
         EntityKind::Member,
         EntityKind::Property,
@@ -134,6 +140,8 @@ impl EntityKind {
         EntityKind::PlanPin,
         EntityKind::PlanLabel,
         EntityKind::RecallDismissal,
+        EntityKind::ContractorRating,
+        EntityKind::ContractorNote,
     ];
 
     /// The floor plan kinds (Phase 8, schema 6).
@@ -194,6 +202,8 @@ impl EntityKind {
             EntityKind::PlanPin => "plan_pin",
             EntityKind::PlanLabel => "plan_label",
             EntityKind::RecallDismissal => "recall_dismissal",
+            EntityKind::ContractorRating => "contractor_rating",
+            EntityKind::ContractorNote => "contractor_note",
         }
     }
 
@@ -214,6 +224,7 @@ impl EntityKind {
                 | EntityKind::CompletionDetail
                 | EntityKind::BinderPrint
                 | EntityKind::RecallDismissal
+                | EntityKind::ContractorNote
         )
     }
 
@@ -271,6 +282,11 @@ pub struct Household {
     /// and inches (D-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<Units>,
+    /// Limited members (outside helpers) may see the household's ratings
+    /// and notes about contractors (D-156; off unless an owner switches it
+    /// on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_see_opinions: bool,
 }
 entity!(Household, Household);
 
@@ -582,6 +598,11 @@ pub struct Item {
     /// said none of the suggestions fit (D-149).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// Whether it belongs in the insurance inventory (D-157): `None`
+    /// follows the default (on for anything with a price or value, or a
+    /// belongings category; see [`crate::inventory::insured`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insure: Option<bool>,
 }
 entity!(Item, Item);
 
@@ -993,3 +1014,51 @@ pub struct RecallDismissal {
     pub at: Timestamp,
 }
 entity!(RecallDismissal, RecallDismissal);
+
+/// One person's opinion of a contractor (D-156). Its id is worked out from
+/// the contractor and the person ([`ContractorRating::id_for`]), so the
+/// same person rating from two devices edits one record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContractorRating {
+    pub id: ContractorRatingId,
+    pub contractor: ContractorId,
+    pub member: MemberId,
+    /// 1 to 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub would_hire_again: Option<bool>,
+    pub at: Timestamp,
+}
+entity!(ContractorRating, ContractorRating);
+
+impl ContractorRating {
+    /// The one id for this person's rating of this contractor.
+    pub fn id_for(contractor: ContractorId, member: MemberId) -> ContractorRatingId {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"housewright contractor rating\0");
+        h.update(contractor.0.as_bytes());
+        h.update(member.0.as_bytes());
+        let d = h.finalize();
+        let mut b = [0u8; 16];
+        b.copy_from_slice(&d[..16]);
+        // A version 8 (custom) UUID.
+        b[6] = (b[6] & 0x0f) | 0x80;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        ContractorRatingId(uuid::Uuid::from_bytes(b))
+    }
+}
+
+/// A household note about a contractor (D-156): shared with the owner and
+/// members, never printed, never sent anywhere but the household's own
+/// end-to-end encrypted sync.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContractorNote {
+    pub id: ContractorNoteId,
+    pub contractor: ContractorId,
+    pub by: MemberId,
+    pub at: Timestamp,
+    pub text: String,
+}
+entity!(ContractorNote, ContractorNote);

@@ -17,6 +17,7 @@ pub mod facts;
 pub mod fields;
 pub mod hlc;
 pub mod ids;
+pub mod inventory;
 pub mod labels;
 pub mod model;
 pub mod onboard;
