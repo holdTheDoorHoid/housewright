@@ -146,6 +146,29 @@ each downloading the list (D-154). It needs outgoing HTTPS to
 - Errors are logged as one line, without household details:
   `recall list download failed: …`.
 
+## Tenant and contractor links (Phase 12)
+
+The server also serves the small page that report links and job links open
+(`/l/`, under the base path if there is one) and keeps what tenants and
+contractors send, encrypted in their browser (D-180, SECURITY.md). Nothing
+to switch on: a household device creates links through the same signed
+requests as sync. For the links to work outside your home network:
+
+- the server must be reachable from the internet at the address the
+  household's devices use (the link is `https://<that address>/l/#…`), with
+  a real HTTPS certificate (Caddy, above): Web Crypto runs only on secure
+  pages, so a link over plain `http://` works only on `localhost`;
+- keep `--behind-proxy` set when behind Caddy, so per-address limits see
+  the real addresses (10 reports, then one a minute, per address; 10 a day
+  and 300 in all per link);
+- the page sets its own strict Content Security Policy; a proxy that adds
+  headers must not loosen it.
+
+Links live in the tables `links`, `link_reports` and `link_replies`; their
+bytes count toward each household's quota. A stopped or expired link and
+everything sent to it is deleted 90 days later. Logs never show link ids
+or tokens.
+
 ## Backups of the server
 
 Back up the data folder (stop the server, or copy `housewright-server.db`

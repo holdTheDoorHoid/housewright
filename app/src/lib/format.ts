@@ -40,8 +40,8 @@ export function dueText(c: Card, today: DateStr = todayStr()): string {
 }
 
 /** "Hallway · Smoke alarm" */
-export function placeText(c: { item_name: string | null; room_name: string | null }): string {
-  return [c.room_name, c.item_name].filter(Boolean).join(' · ');
+export function placeText(c: { item_name: string | null; room_name: string | null; property_name?: string | null }): string {
+  return [c.room_name, c.item_name, c.property_name].filter(Boolean).join(' · ');
 }
 
 export function when(iso: string): string {

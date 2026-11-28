@@ -16,6 +16,15 @@
   // A newly made record: where will it live?
   let ask = $state<{ id: string; name: string; types: string[]; count: number | null; attr: string | null } | null>(null);
   let place = $state('');
+  // With several properties the list can be grouped by property (Phase 12).
+  let byProperty = $state(false);
+  const several = $derived(Object.keys(list?.task_property ?? {}).length > 0);
+  const propsOf = (l: ShoppingLine) => [...new Set(l.tasks.map((t) => list?.task_property[t.task_id]).filter(Boolean) as string[])];
+  const propertyGroups = $derived.by(() => {
+    const m = new Map<string, ShoppingLine[]>();
+    for (const g of list?.groups ?? []) for (const l of g.lines) for (const p of propsOf(l)) m.set(p, [...(m.get(p) ?? []), l]);
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  });
 
   $effect(() => {
     void app.tick;
@@ -106,11 +115,7 @@
   {#if list.groups.length === 0}
     <p class="card">Nothing to buy for the tasks coming up.</p>
   {/if}
-  {#each list.groups as g (g.store)}
-    <section aria-labelledby={`store-${g.store}`} data-testid="store">
-      <h2 id={`store-${g.store}`}>{g.label}</h2>
-      <ul class="lines">
-        {#each g.lines as l (l.key)}
+  {#snippet lineView(l: ShoppingLine)}
           <li class="card line" data-testid="shopping-line">
             <button class="tick" aria-label={`Bought ${text(l)}`} onclick={() => bought(l)}>
               <span aria-hidden="true" class="box"></span>
@@ -122,15 +127,35 @@
               </div>
               {#if l.part_name}<div class="muted small">{l.part_name}</div>{/if}
               {#if l.options.length}<div class="muted small">One of: {l.options.join('; ')}</div>{/if}
+              {#if several && !byProperty}<div class="muted small">At {propsOf(l).join(', ')}</div>{/if}
               <div class="muted small">
                 For {l.tasks.map((t) => t.title + (t.due ? ` (${shortDate(t.due)})` : '')).join('; ')}
               </div>
             </div>
           </li>
-        {/each}
+  {/snippet}
+  {#if several}
+    <label class="check small"><input type="checkbox" bind:checked={byProperty} data-testid="group-by-property" /> Group by property</label>
+  {/if}
+  {#if byProperty}
+    {#each propertyGroups as [name, lines] (name)}
+      <section aria-labelledby={`prop-${name}`} data-testid="shopping-property">
+        <h2 id={`prop-${name}`}>{name}</h2>
+        <ul class="lines">
+          {#each lines as l (l.key)}{@render lineView(l)}{/each}
+        </ul>
+      </section>
+    {/each}
+  {:else}
+  {#each list.groups as g (g.store)}
+    <section aria-labelledby={`store-${g.store}`} data-testid="store">
+      <h2 id={`store-${g.store}`}>{g.label}</h2>
+      <ul class="lines">
+        {#each g.lines as l (l.key)}{@render lineView(l)}{/each}
       </ul>
     </section>
   {/each}
+  {/if}
 
   {#if list.waiting.length}
     <h2>Waiting for this trip</h2>

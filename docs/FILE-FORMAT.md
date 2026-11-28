@@ -1,4 +1,4 @@
-# Housewright export format (version 8)
+# Housewright export format (version 11)
 
 Housewright can write everything about a household to one JSON file and read it
 back without losing anything. The format is documented here so that your data is
@@ -67,13 +67,13 @@ Required fields are in **bold**.
 |---|---|
 | `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial), limited_see_opinions (version 9: `true` lets limited members see contractor ratings and notes, D-155), shopping_days (version 10: how many days ahead the shopping list looks, 1 to 120; absent means 21, D-173) |
 | `member` | **id**, **name**, **role** (`owner`, `member`, `limited`), kind (version 5: `home_assistant` for the Home Assistant bridge, D-122; absent for people), contact (wrapped), reminders `{quiet_hours: {start, end}, maintenance_window: {days, start, end}}` (times as `"HH:MM:SS"`, days as weekday names; D-59) |
-| `property` | **id**, **name**, **time_zone**, **climate** `{hemisphere: north/south, first_frost_doy, last_frost_doy, hard_freeze}`, address (wrapped) |
+| `property` | **id**, **name**, **time_zone**, **climate** `{hemisphere: north/south, first_frost_doy, last_frost_doy, hard_freeze}`, address (wrapped), units (version 11: apartments in one building, `[{id, name, rooms: [room ids]}]`; rooms in no unit are shared, D-185) |
 | `floor` | **id**, **property**, **name**, level, background (version 6: `{attachment, at: {x, y}, width, opacity}`, a picture of an existing plan to trace over; `at` is its top-left corner and `width` its real-life width, in plan millimetres; `opacity` 0 to 100) |
 | `room` | **id**, **property**, **name**, floor, outline (version 6: the room's shape on its floor's plan, a list of `{x, y}` corners in plan millimetres; a simple polygon) |
 | `item` | **id**, **property**, **name**, room, parent (item id), category, make, model, serial (wrapped), purchased, installed, warranty `{expires, months, register_url, provider, transferable, reference (wrapped)}` (version 7: `months` is the warranty's length when given as one, counted from the earlier of `installed` and `purchased`, and `expires` is then worked out from it; `register_url` is an https link), location_note (wrapped), template, extra_fields, custom, sensitivity, price, value (version 7: Money, what it cost and the household's own estimate of what it is worth now), family (version 8: the appliance library model family the person confirmed, `"<brand>/<family>"` such as `"rheem/endeavor-central-ac"`, or `"none"` when they said none of the suggestions fit; D-149), insure (version 9: `true` or `false`, whether it is in the insurance inventory; absent follows the default: on for a belongings `category` or a thing with a price or value, D-163). Version 9 belongings use one of these `category` values and no template: `furniture`, `electronics`, `small_appliances`, `jewellery`, `art`, `tools`, `bikes_sports`, `instruments`, `collections`, `clothing`, `books_media`, `kitchenware`, `belongings_other` |
 | `template` | the template, exactly as in `templates/README.md` |
-| `task` | **id**, **property**, **title**, **owner** (member id), **priority**, **schedule**, **start** (date), item, room, window, steps, why `{text, source, link}` (version 8: `link`, an https page the advice comes from, set for manufacturer guidance), minutes, completion_fields, template `{template, task}`, active, paused, not_applicable, guidance (version 8: `{family, follows: "maker" or "generic"}`, the person's choice between the manufacturer's and the usual advice for this task, D-150) |
-| `completion` | **id**, **task**, **by**, **at**, notes (wrapped), cost, values, contractor, attachments, voids, done_by (version 5: the member it was done for, when `by` is the Home Assistant bridge) |
+| `task` | **id**, **property**, **title**, **owner** (member id), **priority**, **schedule**, **start** (date), item, room, window, steps, why `{text, source, link}` (version 8: `link`, an https page the advice comes from, set for manufacturer guidance), minutes, completion_fields, template `{template, task}`, active, paused, not_applicable, guidance (version 8: `{family, follows: "maker" or "generic"}`, the person's choice between the manufacturer's and the usual advice for this task, D-150), contractor (version 11: the contractor the job is handed to; the task keeps its one named `owner`), cost_category (version 11: `maintenance`, `repair` or `improvement`, the default for its completions' costs, D-183) |
+| `completion` | **id**, **task**, **by**, **at**, notes (wrapped), cost, values, contractor, attachments, voids, done_by (version 5: the member it was done for, when `by` is the Home Assistant bridge), via_link (version 11: the `share_link` a contractor reported it through; `by` is the member who confirmed it, D-184) |
 | `snooze` | **id**, **task**, **by**, **at**, **until** (date), reason (version 10: `store_trip` waits for the next hardware-store trip; a later `store_trip_done` record ends it early and is read as part of it, not as another snooze, D-174) |
 | `meter` | **id**, **key**, **name**, **unit**, item |
 | `meter_reading` | **id**, **meter**, **at**, **value**, **by** |
@@ -85,7 +85,7 @@ Required fields are in **bold**.
 | `fact` | **id**, **property**, **category** (`shutoffs`, `sizes`, `finishes`, `access`, `utilities`, `other`), **label**, **value**, **sensitivity**, key (the suggested question it answers, e.g. `water_main`; `sealed_volume_location` is where the binder's sealed volume is kept, always normal so the main binder can print it), room, pin (version 6: the `plan_pin` showing where it is) |
 | `profile` | (version 2) the answers to the home questions, one per property: **id** (the property's id), home_type, built, zip (wrapped), heating `[...]`, cooling `[...]`, water_heater, water_supply, sewer, features `{basement: true, ...}`, smoke_alarms, smoke_power, co_alarms, **people** `{adults, children, older_adults, pets}`. A missing answer means "not sure". Values are the snake_case names in `crates/core/src/profile.rs`. |
 | `suggestion_answer` | (version 2) **id**, **property**, **key** (`ask:<template id>` or `task:<task id>`), **answer** (`added`, `not_for_us`, `later`), **by**, **at** |
-| `completion_detail` | (version 3) **id**, **completion**, **by**, **at**, costs `[{kind: parts/labour/contractor/other, amount: Money}]`, values (as completion `values`), contractor and contractor_cleared (version 7: who did the job; the latest detail that has either decides, `contractor_cleared: true` meaning "not a contractor"; otherwise the completion's own `contractor`). Added after Done. For one completion, the latest detail that has `costs` gives its costs (an empty list clears them); values are overlaid in order. |
+| `completion_detail` | (version 3) **id**, **completion**, **by**, **at**, costs `[{kind: parts/labour/contractor/other, amount: Money}]`, values (as completion `values`), contractor and contractor_cleared (version 7: who did the job; the latest detail that has either decides, `contractor_cleared: true` meaning "not a contractor"; otherwise the completion's own `contractor`), category (version 11: `maintenance`, `repair` or `improvement`; the latest detail that has one decides, otherwise the task's `cost_category`, otherwise maintenance, D-183). Added after Done. For one completion, the latest detail that has `costs` gives its costs (an empty list clears them); values are overlaid in order. |
 | `binder_print` | (version 4) **id**, **property**, **edition** (`emergency`, `full`, `handover`, `succession`), **volume** (`main`, `sealed`), **by**, **at**, **printed_on** (date), **sections** `{section key: fingerprint}`. A record that a binder PDF was made, holding a hash of what each section printed, so the app can say which sections changed since. The latest record that includes a section counts for it. |
 | `wall` | (version 6) **id**, **floor**, **a**, **b** (its two ends, `{x, y}` in plan millimetres), thickness (millimetres; absent means 115) |
 | `opening` | (version 6) **id**, **floor**, **wall**, **kind** (`door`, `window`, `gap`), **offset** (millimetres from the wall's `a` end to its near edge), **width**, swing (doors: `{hinge: a/b, side: left/right}`, the side seen looking from `a` to `b`) |
@@ -93,6 +93,10 @@ Required fields are in **bold**.
 | `plan_label` | (version 6) **id**, **floor**, **at**, **text**, sensitivity |
 | `recall_dismissal` | (version 7) **id**, **item**, **recall** (the CPSC recall number), **by**, **at**. "Not mine": this recall does not apply to this thing. A record; deleting it (a tombstone) shows the match again. |
 | `supply` | (version 10) **id**, **name** (the household's own, often a product name), types (the vocabulary kinds it counts as, ids from `supplies/types.toml`, such as `silicone-lubricant`), status (`have`, `low` or `out`; absent means `have`), location (free text: where it is kept), room, count (for counted kinds), attr (its size or part number, such as `16x25x1`). Edited in place. Not sensitive; never printed (D-171). |
+| `share_link` | (version 11) **id**, **kind** (`report` or `job`), **property**, unit (a unit id), task and contractor (job links), **label**, **server** (the sync server's base URL), **server_id** (32 hex), **secret** (wrapped, always sensitive: the link secret, base64url), **private_key** (wrapped, always sensitive: the link's P-256 private key, base64url), **shares** `{title, areas, emergency: [[label, phone]], note, job: {title, place, steps, notes, needs, photos: [attachment ids]}}`, **created_by**, **created_at**, **expires**, revoked_at. Edited in place (stopped, extended). See SECURITY.md for what the secrets do. |
+| `link_report` | (version 11) **id** (derived from the link and `server_report`), **link**, **kind**, **property**, unit, **server_report** (32 hex), **received_at**, **by** (the member whose device imported it), area, urgency (`emergency`, `soon`, `whenever`), **text** (what the sender wrote, cleaned, untrusted), name and contact (wrapped, sensitive), contact_pref (`text`, `call`, `email`, `link_only`), photos (attachment ids, `about` this report), done (a job update saying the work is done), **reply_secret** (wrapped, sensitive), status (`new`, `seen`, `scheduled`, `done`, `closed`), task, completion. Edited in place by the household; may be deleted (spam). |
+| `link_reply` | (version 11) **id**, **report**, **link**, **by**, **at**, status, text. A record: what was sent back to the sender stays sent. |
+| `inspection` | (version 11) **id**, **property**, unit, **kind** (`move_in`, `move_out`, `routine`), **date**, tenant, **rooms** `[{name, room, entries: [{label, condition (good, fair, poor, damaged, none), note, photos: [attachment ids]}]}]`, signatures `[{name, role, date}]`, notes, compare_to (an earlier inspection), **by**. Edited in place. |
 | `template_fields` | (version 3) **id** (a template id), **fields** (field definitions the household added to every thing made from that template) |
 
 `schedule` uses the same shapes as templates, plus two that only a real house
@@ -111,7 +115,7 @@ where `type` is `text`, `number`, `date`, `yes_no`, `choice` or `photo` (an
 attachment id).
 
 Completions, snoozes, meter readings, attachments, notes, suggestion
-answers, completion details, binder prints and recall dismissals are records: they are never edited. A completion logged by mistake is cancelled by a later
+answers, completion details, binder prints, recall dismissals and link replies are records: they are never edited. A completion logged by mistake is cancelled by a later
 completion whose `voids` is the mistaken one's id.
 
 Attachments hold only a content hash (and, for photos, the hash of a small
@@ -240,6 +244,14 @@ newer version is kept on one device only (in its `meta` table), never
 exported, backed up or synced. Only the household's own choices about it
 are records: `item.family`, `task.guidance` and saved manuals.
 
+### Link secrets in an export (version 11)
+
+A `share_link` carries its link secret and private key, so an export (and
+a full backup) can open and answer the household's tenant and contractor
+links, like every other secret in it (D-188). Both are marked sensitive:
+never printed, never in a notification, never sent to Home Assistant. Stop
+links before giving an export to anyone else.
+
 ## Compatibility
 
 New optional fields may appear in any version; readers should ignore fields
@@ -309,3 +321,15 @@ removes one, or adds a new kind bumps `version`.
   without supplies imports in `crates/api/tests/supplies.rs`). A version 9
   program refuses a version 10 file and cannot apply `supply` records over
   sync; it would read a store-trip snooze as an ordinary 30-day snooze.
+- **Version 11** (Phase 12, landlord depth) added the `share_link`,
+  `link_report`, `link_reply` and `inspection` kinds (storage schema 10)
+  and optional fields `property.units`, `task.contractor`,
+  `task.cost_category`, `completion.via_link` and
+  `completion_detail.category` (D-188). Version 1 to 10 files import
+  unchanged (the Phase 2 and Phase 3 fixtures still import in the core's
+  tests; the version 10 supplies test in `crates/api/tests/supplies.rs`
+  still imports; `crates/api/tests/landlord.rs` exports and imports a
+  version 11 household). A version 10 program refuses a version 11 file,
+  cannot apply the new kinds over sync, and clears the new fields when it
+  saves a property or task: every device in a household should run this
+  version before anyone makes a link.

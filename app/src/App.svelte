@@ -34,6 +34,16 @@
   import Inventory from './screens/Inventory.svelte';
   import Supplies from './screens/Supplies.svelte';
   import Shopping from './screens/Shopping.svelte';
+  import PropertySwitcher from './screens/PropertySwitcher.svelte';
+  import ChooseProperty from './screens/ChooseProperty.svelte';
+  import Portfolio from './screens/Portfolio.svelte';
+  import Properties from './screens/Properties.svelte';
+  import Links from './screens/Links.svelte';
+  import JobLink from './screens/JobLink.svelte';
+  import Reports from './screens/Reports.svelte';
+  import Report from './screens/Report.svelte';
+  import Inspections from './screens/Inspections.svelte';
+  import Inspection from './screens/Inspection.svelte';
 
   let fatal = $state<{ text: string; locked: boolean } | null>(null);
 
@@ -88,12 +98,26 @@
     { hash: '#/history', name: 'history', label: 'History' },
     { hash: '#/settings', name: 'settings', label: 'Settings' },
   ];
+  // Screens about one property (Phase 12): with "All properties" in view
+  // they ask which property first.
+  const oneProperty: Record<string, string> = {
+    home: 'The home facts sheet',
+    binder: 'The house binder',
+    plans: 'A floor plan',
+    insurance: 'The insurance inventory',
+    questions: 'The home questions',
+    plan: 'The starting plan',
+    add: 'Adding a thing',
+    labels: 'A sticker sheet',
+  };
+  const choose = $derived(app.status?.all_properties ? (oneProperty[app.route.name] ?? null) : null);
+
   const current = $derived(
     app.route.name === 'task' || app.route.name === 'plan' || app.route.name === 'suggested'
       ? 'today'
       : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan'
         ? 'things'
-        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping'].includes(app.route.name)
+        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping', 'portfolio', 'properties', 'links', 'joblink', 'reports', 'report', 'inspections', 'inspection'].includes(app.route.name)
           ? 'home'
           : app.route.name === 'sync' || app.route.name === 'home-assistant'
             ? 'settings'
@@ -119,7 +143,9 @@
   <main class="page"><FirstRun ondone={started} /></main>
 {:else}
   <main class="page">
-    {#if app.route.name === 'today'}<Today />
+    {#if app.route.name !== 'questions'}<PropertySwitcher />{/if}
+    {#if choose}<ChooseProperty what={choose} links={app.route.name === 'home'} />
+    {:else if app.route.name === 'today'}<Today />
     {:else if app.route.name === 'task'}{#key app.route.id}<TaskDetail id={app.route.id} sheet={app.route.sheet} />{/key}
     {:else if app.route.name === 'things'}<Things />
     {:else if app.route.name === 'thing'}{#key `${app.route.id}/${app.route.edit ?? ''}`}<Thing id={app.route.id} edit={app.route.edit ?? null} />{/key}
@@ -145,6 +171,14 @@
     {:else if app.route.name === 'shopping'}<Shopping />
     {:else if app.route.name === 'inventory'}{#key app.route.add}<Inventory add={app.route.add} />{/key}
     {:else if app.route.name === 'plans'}{#key `${app.route.floor}/${app.route.place}`}<Plans floorId={app.route.floor} pinId={app.route.pin} placeItem={app.route.place} />{/key}
+    {:else if app.route.name === 'portfolio'}<Portfolio />
+    {:else if app.route.name === 'properties'}<Properties />
+    {:else if app.route.name === 'links'}<Links />
+    {:else if app.route.name === 'joblink'}{#key app.route.task}<JobLink taskId={app.route.task} />{/key}
+    {:else if app.route.name === 'reports'}<Reports />
+    {:else if app.route.name === 'report'}{#key app.route.id}<Report id={app.route.id} />{/key}
+    {:else if app.route.name === 'inspections'}<Inspections />
+    {:else if app.route.name === 'inspection'}{#key app.route.id}<Inspection id={app.route.id} />{/key}
     {/if}
   </main>
   {#if app.route.name !== 'questions'}

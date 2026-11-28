@@ -26,7 +26,15 @@ export type Route =
   | { name: 'inventory'; add: boolean }
   | { name: 'supplies' }
   | { name: 'shopping' }
-  | { name: 'plans'; floor: string | null; pin: string | null; place: string | null };
+  | { name: 'plans'; floor: string | null; pin: string | null; place: string | null }
+  | { name: 'portfolio' }
+  | { name: 'properties' }
+  | { name: 'links' }
+  | { name: 'joblink'; task: string }
+  | { name: 'reports' }
+  | { name: 'report'; id: string }
+  | { name: 'inspections' }
+  | { name: 'inspection'; id: string };
 
 export function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -87,6 +95,22 @@ export function parse(hash: string): Route {
       return { name: 'shopping' };
     case 'inventory':
       return { name: 'inventory', add: parts[1] === 'add' };
+    case 'portfolio':
+      return { name: 'portfolio' };
+    case 'properties':
+      return { name: 'properties' };
+    case 'links':
+      return { name: 'links' };
+    case 'joblink':
+      return parts[1] ? { name: 'joblink', task: parts[1] } : { name: 'links' };
+    case 'reports':
+      return { name: 'reports' };
+    case 'report':
+      return parts[1] ? { name: 'report', id: parts[1] } : { name: 'reports' };
+    case 'inspections':
+      return { name: 'inspections' };
+    case 'inspection':
+      return parts[1] ? { name: 'inspection', id: parts[1] } : { name: 'inspections' };
     case 'plans':
       // #/plans, #/plans/<floor>, #/plans/<floor>/pin/<pin>, #/plans/place/<thing>
       if (parts[1] === 'place') return { name: 'plans', floor: null, pin: null, place: parts[2] ?? null };

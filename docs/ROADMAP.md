@@ -20,7 +20,7 @@ assumption early. Status as of 2026-11-28.
 | — | Tools and supplies | The owner's request of 2026-11-28 (D-166 to D-168): what each task needs, what the household has and where, a shopping list by kind of store with a "next hardware-store trip" snooze, the reminder's missing-supply clause and Home Assistant's shopping list | built on branch `tools-and-supplies` (2026-11-28): see "Tools and supplies notes" below |
 | 10 | iOS | Apple account, Mac/cloud builds, App Store | |
 | 11 | Hosted + extras | Paid hosting, opt-in disclosure extras (email/SMS reminders, recalls), AI label reading, share links for contractors and tenants | |
-| 12 | Landlord depth | Multi-property dashboards, tenant problem reports, per-property costs | |
+| 12 | Landlord depth | Multi-property dashboards, tenant problem reports, per-property costs | built on branch `phase-12-landlord` (2026-11-28): several properties everywhere, portfolio, costs per property and category with a tax-year CSV, tenant report links and contractor job links (end-to-end encrypted, D-179 to D-188), inspections; Rust and web (Playwright) checks; the link design awaits an independent review; see below |
 
 Label scanning on the device (D-29) landed with Phase 4 on Android and the web.
 Opt-in research data (D-32) was planned with Phase 6; it was not built (Q-11).
@@ -647,3 +647,66 @@ the emulator).
 
 Not built: the binder's "Supplies to keep on hand" page (Q-34); needs on
 the household's own tasks (Q-35); photos or barcodes of supplies.
+
+
+## Phase 12 notes
+
+Built (D-179 to D-188, owner questions Q-38 to Q-43; link design in
+[SECURITY.md](SECURITY.md), "Phase 12: report links and job links"):
+
+- **Several properties, everywhere** (D-179): a property switcher at the
+  top of every screen when there are two or more, with "All properties";
+  Today, Things, rooms, warranties, recalls, the master inventory,
+  supplies' shopping list (with "Group by property"), inspections, links
+  and reports follow it, rows named by property in "All". The home facts,
+  the binder (Phase 5's "prints the first" gap is closed), floor plans,
+  the insurance inventory, the home questions, the starting plan, adding a
+  thing and stickers ask "Which property?" instead of using the first.
+  Reminders name the property after the room. "Add another property"
+  (Settings or Properties) reuses the ten home questions for it. Roles stay
+  household-wide; per-property access is D-187 / Q-39.
+- **Units** (D-185): a property may list apartments with their own rooms;
+  report links and inspections can be for one unit.
+- **Portfolio** (only with two or more properties; also at the top of
+  Today in "All"): per property a calm summary line, tasks to do and
+  coming up, open reports, spend this year, warranties ending in 90 days,
+  recalls; sort and "only those that need something". No red badges.
+- **Costs per property** (D-183): every completion's costs count as
+  maintenance, a repair or an improvement ("Counts as" after Done); Costs
+  shows a year per property by category and contractor, and downloads it
+  as a CSV (formula-safe cells; "not tax advice"; Schedule E is Q-38).
+- **Tenant report links** (D-180 to D-182): a link and QR code per
+  property or unit; the page on the household's own server shows
+  emergency guidance first (gas, alarms, flooding, no heat, with 911 and
+  the numbers the household chose), then where, what, how soon, up to four
+  photos, name, contact and how to reach them. Encrypted in the browser;
+  the household's devices fetch it after each sync, check it, keep it as
+  text, re-encode the photos, and show it under Problem reports. "Make it
+  a task" (owner, contractor, a message back); opening it says "Seen";
+  status updates and messages go back encrypted; the tenant sees them by
+  opening the link again. Stop, extend, expiry, quotas.
+- **Contractor job links** (D-184): from a task, "Send this job to a
+  contractor" shows only that task (place and steps if ticked, a note, up
+  to four chosen photos, what it needs). Their notes, photos and "done"
+  arrive as a job update; "Confirm it is done" records a completion
+  "via Rivera Plumbing's link, confirmed by Ana".
+- **Inspections** (D-186): move-in, move-out and routine checklists by
+  room with condition, note and photos, sign-off by name and date, a PDF
+  (typeset like the binder, with lines to sign by hand), and a move-out
+  compared with its move-in side by side, worse lines marked.
+- Storage schema 10, export version 11 (D-188); older files import.
+
+Verified: see the commit for this section and the report; Rust tests
+include `crates/sync/tests/links.rs` (server security),
+`crates/api/tests/landlord.rs` (end to end through the commands with a
+real server), `crates/crypto/tests/link_vectors.rs` with
+`app/src/lib/link-crypto.test.ts` (the page's cryptography against
+Rust's), and `app/tests/landlord.spec.ts` (Playwright; evidence in
+[phase-12-evidence/](phase-12-evidence/)).
+
+Not built in Phase 12: per-property members and roles (D-187), costs and
+tasks per unit (Q-43), proof-of-work on links, a tenant account or
+anything a tenant can do besides report and read replies, push
+notifications when a report arrives (it is fetched at each sync while the
+app is open), SMS or e-mail to tenants, a printed QR poster layout, and
+the Android emulator check (see below).

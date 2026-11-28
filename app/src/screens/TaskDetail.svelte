@@ -128,6 +128,10 @@
       </ol>
     {/if}
 
+    {#if app.status?.me?.role !== 'limited'}
+      <p class="small"><a href={`#/joblink/${t.card.id}`} data-testid="job-link">Send this job to a contractor</a></p>
+    {/if}
+
     <h2>Done before</h2>
     {#if t.completions.length === 0}
       <p class="muted">Not recorded yet.</p>
@@ -137,6 +141,7 @@
           <li class="card" class:voided={h.voided}>
             <div>{when(h.at)} · {h.by_name}{h.voided ? ' · undone' : ''}</div>
             {#if h.contractor_id}<div class="small">Done by <a href={`#/contractor/${h.contractor_id}`}>{h.contractor_name ?? 'a contractor'}</a></div>{/if}
+            {#if h.via_link}<div class="small muted" data-testid="via-link">Reported {h.via_link}, confirmed by {h.by_name}</div>{/if}
             {#each h.notes as n, i (i)}<div class="muted">{n}</div>{/each}
             {#if h.cost_total !== null || h.values.length || h.attachments.length}
               <div class="extras small">

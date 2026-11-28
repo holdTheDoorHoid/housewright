@@ -34,6 +34,8 @@ describe('Sync screen', () => {
     units: 'imperial',
     me: { id: 'm1', name: 'Ana', role: 'owner', reminders: {} },
     property: null,
+    properties: [],
+    all_properties: false,
     currency: 'USD',
   };
 

@@ -77,8 +77,8 @@ function run(m: ToWorker) {
       return;
     }
     post({ type: 'result', id: m.id, text: call_upload(m.cmd, m.args, m.bytes) });
-  } else if (m.kind === 'download' && (m.cmd === 'binder_pdf' || m.cmd === 'insurance_pdf')) {
-    void (m.cmd === 'binder_pdf' ? binderPdf(m.args) : insurancePdf(m.args)).then(
+  } else if (m.kind === 'download' && (m.cmd === 'binder_pdf' || m.cmd === 'insurance_pdf' || m.cmd === 'inspection_pdf')) {
+    void (m.cmd === 'binder_pdf' ? binderPdf(m.args) : otherPdf(m.cmd === 'insurance_pdf' ? 'insurance_bundle' : 'inspection_bundle', m.args)).then(
       (bytes) => self.postMessage({ type: 'bytes', id: m.id, bytes } satisfies FromWorker, [bytes.buffer]),
       (e) => {
         const text = String(e?.message ?? e);
@@ -131,10 +131,10 @@ async function binderPdf(argsJson: string): Promise<Uint8Array<ArrayBuffer>> {
   return pdf as Uint8Array<ArrayBuffer>;
 }
 
-// The insurance inventory is typeset by the same module; it is not a
-// binder print, so nothing is recorded.
-async function insurancePdf(argsJson: string): Promise<Uint8Array<ArrayBuffer>> {
-  const bundle = call_download('insurance_bundle', argsJson);
+// The insurance inventory and inspections (Phase 12) are typeset by the
+// same module; they are not binder prints, so nothing is recorded.
+async function otherPdf(bundleCmd: string, argsJson: string): Promise<Uint8Array<ArrayBuffer>> {
+  const bundle = call_download(bundleCmd, argsJson);
   const mod = await binderModule();
   return mod.render(bundle) as Uint8Array<ArrayBuffer>;
 }

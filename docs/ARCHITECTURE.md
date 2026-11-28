@@ -420,6 +420,41 @@ bridge GET /shopping, POST /shopping/bought ◄─► HA integration ◄─► t
   (D-177); the integration keeps a small map of what it added in Home
   Assistant's storage.
 
+## Landlord depth (Phase 12)
+
+```
+device meta current_property ─► Api::scope ─► lists narrowed (or all, rows named)
+                                       └─► focus_property ─► one-property screens (or `choose_property`)
+core::costs::ledger ─► year_report (property × category × contractor) ─► costs_csv
+
+household device                         housewright-server                 tenant / contractor browser
+create_*_link: S, d ──signed POST──►  links(id, token hash, expiry, manifest ct)
+                                        GET /l/  (static page, strict CSP) ◄──── opens https://server/l/#S
+                                        GET /v1/l/{id} (token) ───manifest ct──► open with k(S)
+                                        POST /v1/l/{id}/reports ◄──HWS1 ct───── seal to pk, tag with k(S)
+links_check ◄──signed inbox──────────  link_reports(ct)
+  open with d, check, clean text, re-encode photos ─► link_report (synced, E2E)
+  "Make it a task" / "Confirm it is done" (a member's tap) ─► task / completion(via_link)
+  link_reply (synced) ──signed POST──►  link_replies(ct) ──report token──► open with R
+```
+
+- `core::landlord` holds the records (`ShareLink`, `LinkReport`,
+  `LinkReply`, `Inspection`), the plaintext formats inside the encryption
+  and their checks (`Submission::check`, `clean_text`), inspection
+  checklists and comparison, and the task made from a report. Pure.
+- `crypto::link` is the link cryptography (Web Crypto primitives, D-180);
+  `crates/server/page/` is the page and its JavaScript copy of it; the two
+  share test vectors.
+- `server::links` stores and relays only ciphertext, with per-link quotas
+  and per-address rate limits; `sync::links` is the household side's
+  signed requests.
+- `api::landlord` holds the commands (properties, portfolio, cost report,
+  links, reports, inspections) and runs `links_check` after every sync.
+  `binder::inspection` builds the inspection PDF from the binder's document
+  model.
+- The property in view is a device setting, not synced (D-179). The
+  reminder plan always covers every property.
+
 ## Reminders
 
 Each device computes upcoming due windows and schedules local notifications
