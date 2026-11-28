@@ -279,6 +279,8 @@ impl Api {
             && SyncClient::is_set_up(&self.store).unwrap_or(false)
         {
             let _ = c.sync(&mut self.store, self.blobs.as_mut());
+            // Report and job links (Phase 12): what arrived, replies to send.
+            let _ = self.links_check();
         }
     }
 
@@ -333,6 +335,9 @@ impl Api {
             "sync_now" => {
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
                 let report = c.sync(&mut self.store, self.blobs.as_mut());
+                if report.is_ok() {
+                    let _ = self.links_check();
+                }
                 let status = self.sync_status()?;
                 match report {
                     Ok(report) => ok(SyncNowOut { report, status }),

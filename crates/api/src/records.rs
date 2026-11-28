@@ -36,6 +36,9 @@ pub const DOWNLOAD_COMMANDS: &[&str] = &[
     "insurance_pdf",
     "insurance_bundle",
     "insurance_csv",
+    "costs_csv",
+    "inspection_pdf",
+    "inspection_bundle",
 ];
 
 pub(crate) fn attachment_out(a: &Attachment) -> AttachmentOut {
@@ -62,8 +65,10 @@ fn about_kind(s: &str) -> Result<EntityKind, ApiError> {
         "contractor" => Ok(EntityKind::Contractor),
         // A floor's traced-over background (D-25).
         "floor" => Ok(EntityKind::Floor),
+        // A photo on a move-in or move-out inspection (Phase 12).
+        "inspection" => Ok(EntityKind::Inspection),
         other => Err(ApiError::invalid(format!(
-            "files can be added to a thing, a completion, a fact, a contractor or a floor, not '{other}'"
+            "files can be added to a thing, a completion, a fact, a contractor, a floor or an inspection, not '{other}'"
         ))),
     }
 }
@@ -224,6 +229,9 @@ impl Api {
             return r;
         }
         if let Some(r) = self.insurance_download(cmd, a.clone()) {
+            return r;
+        }
+        if let Some(r) = self.landlord_download(cmd, a.clone()) {
             return r;
         }
         match cmd {
@@ -719,9 +727,20 @@ impl Api {
         };
         let me = self.store.author()?;
         let now = self.store.now();
+        let category = match a.category {
+            Some(cat) => {
+                let details = self.store.completion_details(cid)?;
+                let was = housewright_core::costs::effective_category(&c, &task, &details);
+                (was != cat).then_some(cat)
+            }
+            None => None,
+        };
         self.store.batch(|s| {
             if costs.is_some() || !values.is_empty() {
                 s.add_completion_detail(cid, costs, values)?;
+            }
+            if let Some(cat) = category {
+                s.set_cost_category(cid, cat)?;
             }
             if let Some(k) = who {
                 s.link_contractor(cid, k)?;
@@ -749,7 +768,7 @@ impl Api {
         c: &Completion,
         task: &Task,
     ) -> Result<CompletionExtras, ApiError> {
-        let atts = self
+        let mut atts: Vec<AttachmentOut> = self
             .store
             .attachments_about(&EntityRef {
                 kind: EntityKind::Completion,
@@ -758,6 +777,15 @@ impl Api {
             .iter()
             .map(attachment_out)
             .collect();
+        // Photos named on the record itself (a contractor's, through a job
+        // link, Phase 12).
+        for id in &c.attachments {
+            if let Some(a) = self.store.get::<Attachment>(&id.to_string())?
+                && !atts.iter().any(|x| x.id == a.id.to_string())
+            {
+                atts.push(attachment_out(&a));
+            }
+        }
         let details = self.store.completion_details(c.id)?;
         let costs = costs::effective_costs(c, &details)
             .into_iter()
@@ -821,7 +849,7 @@ impl Api {
     }
 
     fn facts(&self) -> Result<FactsOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let all: Vec<Fact> = self
             .store
             .list::<Fact>()?
@@ -857,7 +885,7 @@ impl Api {
     }
 
     fn save_fact(&mut self, a: SaveFactArgs) -> Result<FactOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let label = a.label.trim().to_string();
         if label.is_empty() {
             return Err(ApiError::invalid("give it a name".to_string()));

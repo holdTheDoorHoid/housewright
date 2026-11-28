@@ -113,8 +113,11 @@ impl Api {
             ended: vec![],
             without: 0,
         };
+        let scope = self.scope()?;
         for i in self.store.list::<Item>()? {
-            if i.sensitivity == Sensitivity::Sensitive && !see {
+            if (i.sensitivity == Sensitivity::Sensitive && !see)
+                || !Self::in_scope(scope, i.property)
+            {
                 continue;
             }
             let Some(w) = warranty_out(&i, self.item_today(&i)?) else {

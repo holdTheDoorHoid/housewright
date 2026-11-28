@@ -15,6 +15,7 @@ mod contractors;
 mod dto;
 mod insurance;
 mod inventory;
+mod landlord;
 pub mod library;
 mod plan;
 mod recalls;
@@ -189,6 +190,31 @@ pub const COMMANDS: &[&str] = &[
     "set_shopping_days",
     "snooze_store_trip",
     "use_supplies",
+    "properties",
+    "add_property",
+    "save_property",
+    "set_current_property",
+    "portfolio",
+    "cost_report",
+    "share_links",
+    "link_options",
+    "create_report_link",
+    "create_job_link",
+    "revoke_link",
+    "extend_link",
+    "links_check",
+    "reports",
+    "report",
+    "report_status",
+    "report_to_task",
+    "confirm_job",
+    "delete_report",
+    "inspections",
+    "new_inspection",
+    "inspection",
+    "save_inspection",
+    "sign_inspection",
+    "delete_inspection",
 ];
 
 /// The bundled template library, parsed once.
@@ -423,7 +449,10 @@ impl Api {
                                     Some(r) => r,
                                     None => match self.supplies_call(other, a.clone()) {
                                         Some(r) => r,
-                                        None => self.records_call(other, a),
+                                        None => match self.landlord_call(other, a.clone()) {
+                                            Some(r) => r,
+                                            None => self.records_call(other, a),
+                                        },
                                     },
                                 },
                             },
@@ -475,12 +504,52 @@ impl Api {
         Ok(self.store.fetch(&id.to_string())?)
     }
 
+    /// The property in view, or the first one when "All properties" is
+    /// chosen. For dates and time zones; screens about one property use
+    /// [`Api::focus_property`].
     fn first_property(&self) -> Result<Property, ApiError> {
+        if let Some(id) = self.scope()? {
+            return Ok(self.store.fetch(&id.to_string())?);
+        }
         self.store
             .list::<Property>()?
             .into_iter()
             .next()
             .ok_or_else(|| ApiError::invalid("no property yet".to_string()))
+    }
+
+    /// The property a one-property screen is about (binder, plans, facts,
+    /// home questions, adding a thing). With "All properties" chosen and
+    /// more than one property, the screen must ask which
+    /// (`choose_property`) rather than quietly use the first (Phase 12).
+    fn focus_property(&self) -> Result<Property, ApiError> {
+        match self.scope()? {
+            Some(id) => Ok(self.store.fetch(&id.to_string())?),
+            None => Err(ApiError {
+                code: "choose_property".into(),
+                message: "Choose which property first.".into(),
+            }),
+        }
+    }
+
+    /// The property in view: `None` means all of them (only possible
+    /// with two or more).
+    fn scope(&self) -> Result<Option<PropertyId>, ApiError> {
+        let props: Vec<Property> = self.store.list()?;
+        if props.len() <= 1 {
+            return Ok(props.first().map(|p| p.id));
+        }
+        Ok(
+            match self.store.meta(landlord::CURRENT_PROPERTY)?.as_deref() {
+                Some(id) => props.iter().find(|p| p.id.to_string() == id).map(|p| p.id),
+                None => None,
+            },
+        )
+    }
+
+    /// Whether something on property `p` is in view.
+    fn in_scope(scope: Option<PropertyId>, p: PropertyId) -> bool {
+        scope.is_none_or(|s| s == p)
     }
 
     fn names(&self) -> Result<Names, ApiError> {
@@ -502,10 +571,18 @@ impl Api {
             .into_iter()
             .map(|m| (m.id, m.name))
             .collect();
+        let props: Vec<Property> = self.store.list()?;
+        // Named on cards and reminders only when there are several.
+        let properties = if props.len() > 1 {
+            props.into_iter().map(|p| (p.id, p.name)).collect()
+        } else {
+            BTreeMap::new()
+        };
         Ok(Names {
             items,
             rooms,
             members,
+            properties,
         })
     }
 
@@ -513,6 +590,7 @@ impl Api {
         let item = t.item.and_then(|i| names.items.get(&i));
         let room = t.room.or(item.and_then(|i| i.room));
         Card {
+            property_name: names.properties.get(&t.property).cloned(),
             id: t.id.to_string(),
             title: t.title.clone(),
             item_id: t.item.map(|i| i.to_string()),
@@ -589,11 +667,24 @@ impl Api {
                 property: None,
                 currency: None,
                 units: None,
+                properties: vec![],
+                all_properties: false,
             });
         }
         let h = self.household()?;
-        let p = self.store.list::<Property>()?.into_iter().next();
+        let all: Vec<Property> = self.store.list()?;
+        let scope = self.scope()?;
+        let p = scope.and_then(|id| all.iter().find(|p| p.id == id).cloned());
         Ok(StatusOut {
+            all_properties: scope.is_none() && all.len() > 1,
+            properties: all
+                .iter()
+                .map(|p| PropertyDto {
+                    id: p.id.to_string(),
+                    name: p.name.clone(),
+                    time_zone: p.time_zone.clone(),
+                })
+                .collect(),
             initialized: true,
             currency: Some(h.currency().to_string()),
             units: Some(h.units()),
@@ -630,6 +721,7 @@ impl Api {
             address: None,
             time_zone: a.time_zone.clone(),
             climate: Climate::default(),
+            units: vec![],
         };
         self.store.put(&p)?;
         self.store
@@ -646,7 +738,13 @@ impl Api {
     fn today(&mut self) -> Result<TodayOut, ApiError> {
         let me = self.store.author()?;
         let now = self.store.now();
-        let ranked = self.store.ranked_tasks(me, now, true)?;
+        let scope = self.scope()?;
+        let ranked: Vec<(Task, TaskStatus)> = self
+            .store
+            .ranked_tasks(me, now, true)?
+            .into_iter()
+            .filter(|(t, _)| Self::in_scope(scope, t.property))
+            .collect();
         let names = self.names()?;
         let statuses: Vec<TaskStatus> = ranked
             .iter()
@@ -700,9 +798,15 @@ impl Api {
         }
         coming_up.sort_by_key(|a| a.due);
         coming_up.truncate(5);
-        let p = self.first_property()?;
-        let suggestion = self.store.weekly_suggestion(p.id, now)?;
-        let has_profile = self.store.profile(p.id)?.is_some();
+        // The weekly suggestion is about one property; with all of them
+        // in view there is none (the portfolio says what matters).
+        let (suggestion, has_profile) = match scope {
+            Some(pid) => (
+                self.store.weekly_suggestion(pid, now)?,
+                self.store.profile(pid)?.is_some(),
+            ),
+            None => (None, true),
+        };
         let (recall_matches, recall_quiet) = self.recall_alert_count()?;
         Ok(TodayOut {
             recall_matches,
@@ -788,6 +892,19 @@ impl Api {
                 voided: voided.contains(&c.id),
                 contractor_id: who.map(|k| k.to_string()),
                 contractor_name: who.and_then(|k| contractors.get(&k).cloned()),
+                via_link: match c.via_link {
+                    Some(l) => Some(
+                        match self
+                            .store
+                            .get::<housewright_core::landlord::ShareLink>(&l.to_string())?
+                        {
+                            Some(l) => format!("via {}'s link", l.label),
+                            None => "via a job link".to_string(),
+                        },
+                    ),
+                    None => None,
+                },
+                category: housewright_core::costs::effective_category(c, t, &details),
             });
         }
         out.sort_by_key(|a| std::cmp::Reverse(a.at));
@@ -916,10 +1033,15 @@ impl Api {
 
     fn items(&self) -> Result<Vec<ItemRow>, ApiError> {
         let names = self.names()?;
+        let scope = self.scope()?;
         let now = self.store.now();
         let tasks: Vec<Task> = self.store.list()?;
         let mut rows = Vec::new();
-        for i in names.items.values() {
+        for i in names
+            .items
+            .values()
+            .filter(|i| Self::in_scope(scope, i.property))
+        {
             let mut next: Option<(TaskState, Option<Date>)> = None;
             for t in tasks.iter().filter(|t| t.item == Some(i.id) && t.active) {
                 let s = self.store.task_status(t, now)?;
@@ -937,6 +1059,7 @@ impl Api {
                 };
             }
             rows.push(ItemRow {
+                property_name: names.properties.get(&i.property).cloned(),
                 id: i.id.to_string(),
                 name: i.name.clone(),
                 category: i.category.clone(),
@@ -1094,10 +1217,12 @@ impl Api {
     }
 
     fn rooms(&self) -> Result<Vec<RoomDto>, ApiError> {
+        let scope = self.scope()?;
         let mut r: Vec<RoomDto> = self
             .store
             .list::<Room>()?
             .into_iter()
+            .filter(|r| Self::in_scope(scope, r.property))
             .map(|r| RoomDto {
                 id: r.id.to_string(),
                 name: r.name,
@@ -1112,18 +1237,18 @@ impl Api {
         if name.is_empty() {
             return Err(ApiError::invalid("give the room a name".to_string()));
         }
+        let p = self.focus_property()?;
         if let Some(r) = self
             .store
             .list::<Room>()?
             .into_iter()
-            .find(|r| r.name.eq_ignore_ascii_case(name))
+            .find(|r| r.property == p.id && r.name.eq_ignore_ascii_case(name))
         {
             return Ok(RoomDto {
                 id: r.id.to_string(),
                 name: r.name,
             });
         }
-        let p = self.first_property()?;
         let r = Room {
             outline: None,
             id: RoomId::new(),
@@ -1175,7 +1300,7 @@ impl Api {
 
     fn add_from_template(&mut self, a: AddFromTemplateArgs) -> Result<AddedItem, ApiError> {
         let t = self.library.resolve(&a.template)?;
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let room = match (a.room_id.as_deref(), a.new_room.as_deref()) {
             (Some(r), _) if !r.is_empty() => {
                 let id: RoomId = parse_id(r, "room")?;
@@ -1412,7 +1537,7 @@ impl Api {
 
 impl Api {
     fn profile(&self) -> Result<ProfileOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let profile = self.store.profile(p.id)?;
         let climate = profile
             .as_ref()
@@ -1425,7 +1550,7 @@ impl Api {
     /// switched on yet) a small starting plan is switched on; answering
     /// again only adds things and suggestions (D-65).
     fn onboard(&mut self, a: OnboardArgs) -> Result<StartingPlanOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let mut answers = a.profile.answers;
         answers.insert("id".into(), json!(p.id.to_string()));
         if let Some(z) = answers.get("zip").cloned() {
@@ -1479,7 +1604,7 @@ impl Api {
         new_things: usize,
         order: Option<Vec<TaskId>>,
     ) -> Result<StartingPlanOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let me = self.store.author()?;
         let now = self.store.now();
         let names = self.names()?;
@@ -1529,8 +1654,9 @@ impl Api {
         let now = self.store.now();
         let names = self.names()?;
         let mut groups: Vec<SuggestedGroup> = Vec::new();
+        let scope = self.scope()?;
         for (t, s) in self.store.ranked_tasks(me, now, true)? {
-            if t.active || !s.eval.state.is_live() {
+            if t.active || !s.eval.state.is_live() || !Self::in_scope(scope, t.property) {
                 continue;
             }
             let item = t.item.and_then(|i| names.items.get(&i));
@@ -1552,7 +1678,7 @@ impl Api {
     }
 
     fn answer_suggestion(&mut self, a: AnswerArgs) -> Result<AnswerOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let me = self.store.author()?;
         let now = self.store.now();
         let library = &self.library;
@@ -1590,6 +1716,8 @@ struct Names {
     items: BTreeMap<ItemId, Item>,
     rooms: BTreeMap<RoomId, String>,
     members: BTreeMap<MemberId, String>,
+    /// Property names, only when the household has more than one.
+    properties: BTreeMap<PropertyId, String>,
 }
 
 fn reminder_text(t: &Task, names: &Names) -> ReminderText {
@@ -1597,10 +1725,18 @@ fn reminder_text(t: &Task, names: &Names) -> ReminderText {
     ReminderText {
         task: t.id,
         item: item.map(|i| i.name.clone()),
-        place: t
-            .room
-            .or(item.and_then(|i| i.room))
-            .and_then(|r| names.rooms.get(&r).cloned()),
+        place: {
+            let room = t
+                .room
+                .or(item.and_then(|i| i.room))
+                .and_then(|r| names.rooms.get(&r).cloned());
+            // With several properties, say which one (Phase 12).
+            match (room, names.properties.get(&t.property)) {
+                (Some(r), Some(p)) => Some(format!("{r}, {p}")),
+                (None, Some(p)) => Some(p.clone()),
+                (r, None) => r,
+            }
+        },
         why: t.why.as_ref().map(|w| w.text.clone()),
         minutes: t.minutes,
         needs: None,

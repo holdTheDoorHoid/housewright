@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use housewright_core::Error;
 use housewright_core::climate::ClimateLookup;
 use housewright_core::fields::FieldDef;
-use housewright_core::model::{AttachmentKind, CostKind, Role};
+use housewright_core::model::{AttachmentKind, CostCategory, CostKind, Role};
 use housewright_core::priority::PriorityClass;
 use housewright_core::profile::Profile;
 use housewright_core::reminders::{PlannedReminder, ReminderKind, ReminderPrefs};
@@ -207,11 +207,18 @@ pub struct StatusOut {
     pub currency: Option<String>,
     /// How floor plan lengths and areas are shown (D-06).
     pub units: Option<housewright_core::model::Units>,
+    /// Every property, in the order they were added (Phase 12).
+    pub properties: Vec<PropertyDto>,
+    /// "All properties" is in view (only with two or more); `property` is
+    /// then null.
+    pub all_properties: bool,
 }
 
 /// A task as a list row.
 #[derive(Clone, Debug, Serialize)]
 pub struct Card {
+    /// Which property, when the household has several (Phase 12).
+    pub property_name: Option<String>,
     pub id: String,
     pub title: String,
     pub item_id: Option<String>,
@@ -281,6 +288,11 @@ pub struct CompletionOut {
     /// Who did it, when a contractor did (D-28).
     pub contractor_id: Option<String>,
     pub contractor_name: Option<String>,
+    /// "via Rivera Plumbing's link": reported through a job link and
+    /// confirmed by `by_name` (Phase 12, D-184).
+    pub via_link: Option<String>,
+    /// Maintenance, repair or improvement (D-183).
+    pub category: CostCategory,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -329,6 +341,8 @@ pub struct SnoozeOption {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ItemRow {
+    /// Which property, when the household has several (Phase 12).
+    pub property_name: Option<String>,
     pub id: String,
     pub name: String,
     pub category: Option<String>,
@@ -690,6 +704,9 @@ pub struct AddDetailsArgs {
     /// Absent leaves it as it was.
     #[serde(default)]
     pub contractor_id: Option<String>,
+    /// Maintenance, repair or improvement (D-183). Absent leaves it.
+    #[serde(default)]
+    pub category: Option<CostCategory>,
 }
 
 #[derive(Clone, Debug, Serialize)]

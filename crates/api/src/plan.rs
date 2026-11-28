@@ -402,7 +402,7 @@ impl Api {
     }
 
     fn floors_out(&self) -> Result<Vec<FloorOut>, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let units = self.units()?;
         self.store
             .floors(p.id)?
@@ -417,7 +417,7 @@ impl Api {
         if name.is_empty() {
             return Err(ApiError::invalid("give the floor a name".to_string()));
         }
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let mut f = match &a.id {
             Some(id) => self
                 .store

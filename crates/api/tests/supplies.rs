@@ -434,7 +434,7 @@ fn supplies_survive_export_and_a_version_9_file_imports() {
     );
     call(&mut a, "set_shopping_days", json!({"days": 28}));
     let e = housewright_core::export::export(a.store()).unwrap();
-    assert_eq!(e.version, 10);
+    assert_eq!(e.version, housewright_core::export::EXPORT_VERSION);
     let text = housewright_core::export::to_json(&e).unwrap();
     let back = housewright_core::export::from_json(&text).unwrap();
     let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();

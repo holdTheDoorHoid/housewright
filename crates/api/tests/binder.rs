@@ -417,6 +417,7 @@ fn demo() -> Demo {
             attachments: vec![],
             voids: None,
             done_by: None,
+            via_link: None,
         })
         .unwrap();
     }

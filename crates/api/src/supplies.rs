@@ -102,6 +102,9 @@ pub struct WaitingTask {
 
 #[derive(Serialize)]
 pub struct ShoppingOut {
+    /// Which property each listed task is at (task id to name), when the
+    /// household has several, so the list can be grouped by property.
+    pub task_property: BTreeMap<String, String>,
     pub days: u32,
     pub groups: Vec<ShoppingGroup>,
     /// Lines to buy (not counting "running low").
@@ -581,8 +584,16 @@ impl Api {
         let mut demands = Vec::new();
         let mut waiting = Vec::new();
         let mut today_cache: BTreeMap<PropertyId, Date> = BTreeMap::new();
+        let scope = if for_bridge { None } else { self.scope()? };
+        let props: BTreeMap<PropertyId, String> = self
+            .store
+            .list::<Property>()?
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+        let mut task_property = BTreeMap::new();
         for (t, s) in self.store.ranked_tasks(me, now, false)? {
-            if !s.eval.state.is_live() {
+            if !s.eval.state.is_live() || !Self::in_scope(scope, t.property) {
                 continue;
             }
             if for_bridge
@@ -613,6 +624,11 @@ impl Api {
                     title: t.title.clone(),
                 });
             }
+            if props.len() > 1
+                && let Some(n) = props.get(&t.property)
+            {
+                task_property.insert(t.id.to_string(), n.clone());
+            }
             for need in self.resolved_needs(&t, true) {
                 demands.push(Demand {
                     task: t.id,
@@ -637,6 +653,7 @@ impl Api {
             }
         }
         Ok(ShoppingOut {
+            task_property,
             days,
             groups,
             to_buy,

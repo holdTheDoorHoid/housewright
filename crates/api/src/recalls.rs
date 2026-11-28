@@ -370,6 +370,34 @@ impl Api {
         Ok((n(RECALLS_ALERTS)?, n(RECALLS_QUIET)?))
     }
 
+    /// Recall alerts (not quiet cards, not dismissed) per property, for
+    /// the portfolio (Phase 12).
+    pub(crate) fn recall_alerts_by_property(
+        &self,
+    ) -> Result<BTreeMap<PropertyId, usize>, ApiError> {
+        let mut out = BTreeMap::new();
+        if !self.recalls_on()? {
+            return Ok(out);
+        }
+        let cached = self.cached_recalls()?;
+        let items: Vec<Item> = self.store.list()?;
+        let dismissals: Vec<RecallDismissal> = self.store.list()?;
+        for m in recalls::matches(&items, &cached, &BTreeSet::new()) {
+            let Some(i) = items.iter().find(|i| i.id == m.item) else {
+                continue;
+            };
+            if recalls::tier(i, &m) != Some(Tier::Alert)
+                || dismissals
+                    .iter()
+                    .any(|d| d.item == m.item && d.recall == m.number)
+            {
+                continue;
+            }
+            *out.entry(i.property).or_insert(0) += 1;
+        }
+        Ok(out)
+    }
+
     pub(crate) fn recalls(&self) -> Result<RecallsOut, ApiError> {
         let enabled = self.recalls_on()?;
         let direct_to = self.meta_date(RECALLS_SYNCED_TO)?;
@@ -408,11 +436,13 @@ impl Api {
             vec![]
         };
         let see = self.me()?.role.can_see_sensitive();
+        let scope = self.scope()?;
         let items: Vec<Item> = self
             .store
             .list::<Item>()?
             .into_iter()
             .filter(|i| see || i.sensitivity != Sensitivity::Sensitive)
+            .filter(|i| Self::in_scope(scope, i.property))
             .collect();
         let dismissals: Vec<RecallDismissal> = self.store.list()?;
         let all = recalls::matches(&items, &cached, &BTreeSet::new());

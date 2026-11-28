@@ -1,0 +1,694 @@
+//! Phase 12 through the command surface: two properties and the switcher,
+//! the portfolio, costs per property and category with the tax-year CSV,
+//! a tenant report link end to end over a real local server (a "browser"
+//! made of the same cryptography), a contractor job link confirmed into a
+//! completion "via the link", and inspections with their PDF.
+
+use std::net::SocketAddr;
+
+use housewright_api::Api;
+use housewright_core::store::{Store, SystemClock};
+use housewright_crypto::encoding::{b64, unb64};
+use housewright_crypto::link::{LinkPublic, LinkSecret, ReplySecret, id16, new_id16};
+use housewright_server::{AppState, Config, Listen, serve};
+use housewright_sync::native::UreqTransport;
+use housewright_sync::{HttpRequest, Transport};
+use serde_json::{Value, json};
+
+fn server() -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("hw-api-links-{}", uuid::Uuid::now_v7()));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut cfg = Config::new(&dir);
+    cfg.recalls.enabled = false;
+    let state = AppState::open(cfg).unwrap();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(serve(state, "", Listen::Plain(addr)))
+            .unwrap();
+    });
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    (format!("http://127.0.0.1:{port}"), dir)
+}
+
+fn api() -> Api {
+    let mut a = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+    a.set_transport(Box::new(UreqTransport::default()));
+    a
+}
+
+fn call(api: &mut Api, cmd: &str, args: Value) -> Value {
+    api.call(cmd, args)
+        .unwrap_or_else(|e| panic!("{cmd} failed: {e}"))
+}
+
+fn init(a: &mut Api) {
+    call(
+        a,
+        "init",
+        json!({"property_name": "12 Oak Street", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+}
+
+fn add_thing(a: &mut Api, template: &str, room: &str) -> Value {
+    call(
+        a,
+        "add_from_template",
+        json!({"template": template, "new_room": room}),
+    )
+}
+
+/// A small JPEG with a camera block carrying a location marker.
+fn photo_with_exif() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 3, y as u8 * 4, 90]));
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 85)
+        .encode_image(&img)
+        .unwrap();
+    let mut app1 = b"Exif\0\0GPS-MARKER-39.95N-75.16W".to_vec();
+    app1.resize(64, 0);
+    let len = (app1.len() + 2) as u16;
+    let mut out = jpg[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(len.to_be_bytes());
+    out.extend(app1);
+    out.extend(&jpg[2..]);
+    out
+}
+
+#[test]
+fn two_properties_the_switcher_and_the_portfolio() {
+    let mut a = api();
+    init(&mut a);
+    add_thing(&mut a, "smoke-alarm", "Hallway");
+    let s = call(&mut a, "status", Value::Null);
+    assert_eq!(s["properties"].as_array().unwrap().len(), 1);
+    assert_eq!(s["all_properties"], false);
+    assert_eq!(s["property"]["name"], "12 Oak Street");
+
+    let p2 = call(
+        &mut a,
+        "add_property",
+        json!({"name": "40 Elm Avenue", "address": "40 Elm Ave"}),
+    );
+    let p2id = p2["id"].as_str().unwrap().to_string();
+    // The new one is in view, empty, ready for its home questions.
+    let s = call(&mut a, "status", Value::Null);
+    assert_eq!(s["property"]["name"], "40 Elm Avenue");
+    assert!(
+        call(&mut a, "items", Value::Null)
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(call(&mut a, "profile", Value::Null)["profile"].is_null());
+    add_thing(&mut a, "water-heater", "Basement");
+    let items = call(&mut a, "items", Value::Null);
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    // Rooms belong to their property.
+    let rooms = call(&mut a, "rooms", Value::Null);
+    assert!(
+        rooms
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["name"] != "Hallway")
+    );
+
+    // All properties: both lists, each row named.
+    let s = call(&mut a, "set_current_property", json!({"id": null}));
+    assert_eq!(s["all_properties"], true);
+    assert!(s["property"].is_null());
+    let items = call(&mut a, "items", Value::Null);
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["property_name"].is_string())
+    );
+    // One-property screens ask which, instead of using the first.
+    for (cmd, args) in [
+        ("binder", Value::Null),
+        ("facts", Value::Null),
+        ("floors", Value::Null),
+        ("profile", Value::Null),
+    ] {
+        let e = a.call(cmd, args).unwrap_err();
+        assert_eq!(e.code, "choose_property", "{cmd}");
+    }
+    let e = a
+        .call("add_from_template", json!({"template": "smoke-alarm"}))
+        .unwrap_err();
+    assert_eq!(e.code, "choose_property");
+    // The binder for a chosen property, from "All".
+    let b = call(&mut a, "binder", json!({"property_id": p2id}));
+    assert!(b.to_string().contains("40 Elm Avenue"), "{b}");
+
+    let pf = call(&mut a, "portfolio", Value::Null);
+    let rows = pf["properties"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "12 Oak Street");
+    assert!(rows.iter().all(|r| r["summary"].is_string()));
+    // Calm wording: never "overdue" in the summary line.
+    assert!(
+        rows.iter()
+            .all(|r| !r["summary"].as_str().unwrap().contains("verdue"))
+    );
+
+    // Units in a building.
+    let rooms: Vec<String> = call(&mut a, "properties", Value::Null)[1]["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    let p = call(
+        &mut a,
+        "save_property",
+        json!({"id": p2id, "name": "40 Elm Avenue", "units": [{"name": "Apartment 1", "room_ids": rooms}, {"name": "Apartment 2"}]}),
+    );
+    assert_eq!(p["units"].as_array().unwrap().len(), 2);
+    // Reminders name the property when there are several.
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 400}));
+    assert!(
+        plan.to_string().contains("12 Oak Street")
+            || plan.to_string().contains("40 Elm Avenue")
+            || plan.as_array().unwrap().is_empty()
+    );
+}
+
+#[test]
+fn costs_per_property_and_category_and_the_tax_year_csv() {
+    let mut a = api();
+    init(&mut a);
+    let t1 = add_thing(&mut a, "smoke-alarm", "Hallway");
+    let task1 = t1["tasks"][0]["id"].as_str().unwrap().to_string();
+    let p2 = call(&mut a, "add_property", json!({"name": "40 Elm Avenue"}));
+    let t2 = add_thing(&mut a, "water-heater", "Basement");
+    let task2 = t2["tasks"][0]["id"].as_str().unwrap().to_string();
+    let c = call(
+        &mut a,
+        "save_contractor",
+        json!({"name": "=Rivera Plumbing", "trades": ["plumber"], "phone": "215-555-0100"}),
+    );
+    let cid = c.as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    for (task, parts, labour, cat, contractor) in [
+        (&task1, "12.50", "", "maintenance", None),
+        (&task2, "40", "260", "repair", Some(cid.clone())),
+        (&task2, "1,200", "", "improvement", None),
+    ] {
+        let done = call(&mut a, "complete", json!({"id": task}));
+        let comp = done["completion_id"].as_str().unwrap().to_string();
+        let mut args = json!({"completion_id": comp, "costs": {"parts": parts, "labour": labour}, "category": cat});
+        if let Some(k) = contractor {
+            args["contractor_id"] = json!(k);
+        }
+        call(&mut a, "add_details", args);
+    }
+    let r = call(&mut a, "cost_report", json!({}));
+    let props = r["properties"].as_array().unwrap();
+    assert_eq!(props.len(), 2);
+    let elm = props
+        .iter()
+        .find(|p| p["property_name"] == "40 Elm Avenue")
+        .unwrap();
+    assert_eq!(elm["total"], 4000 + 26000 + 120000);
+    let cats = elm["by_category"].as_array().unwrap();
+    assert_eq!(cats[0], json!(["maintenance", 0]));
+    assert_eq!(cats[1], json!(["repair", 30000]));
+    assert_eq!(cats[2], json!(["improvement", 120000]));
+    assert_eq!(elm["by_contractor"][0][1], 30000);
+    let year = r["year"].as_i64().unwrap();
+    let csv = String::from_utf8(
+        a.call_download("costs_csv", json!({"year": year, "property_id": p2["id"]}))
+            .unwrap(),
+    )
+    .unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 3, "{csv}");
+    assert!(lines[0].starts_with("Date,Property,Category"));
+    assert!(csv.contains(",Repairs,") && csv.contains(",Improvements,"));
+    // A name that starts like a formula is kept as text.
+    assert!(csv.contains("'=Rivera Plumbing"), "{csv}");
+    assert!(!csv.contains("12 Oak Street"));
+    assert!(csv.contains("300.00") && csv.contains("1200.00"));
+}
+
+struct Tenant {
+    secret: LinkSecret,
+    t: UreqTransport,
+    base: String,
+}
+
+impl Tenant {
+    fn open(url: &str) -> (Tenant, Value) {
+        let (base, token) = url.split_once("/l/#").unwrap();
+        let secret = LinkSecret::from_token(token).unwrap();
+        let mut t = Tenant {
+            secret,
+            t: UreqTransport::default(),
+            base: base.to_string(),
+        };
+        let r = t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]);
+        assert_eq!(r.0, 200);
+        let v: Value = serde_json::from_slice(&r.1).unwrap();
+        let m = t
+            .secret
+            .open_manifest(&unb64(v["manifest"].as_str().unwrap()).unwrap())
+            .unwrap();
+        (t, serde_json::from_slice(&m).unwrap())
+    }
+    fn get(&mut self, path: &str, extra: &[(&str, String)]) -> (u16, Vec<u8>) {
+        let mut headers = vec![("hw-link-token".to_string(), self.secret.server_token())];
+        headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        let r = self
+            .t
+            .send(HttpRequest {
+                method: "GET".into(),
+                url: format!("{}{path}", self.base),
+                headers,
+                body: vec![],
+            })
+            .unwrap();
+        (r.status, r.body)
+    }
+    fn send(&mut self, manifest: &Value, sub: Value) -> (u16, String, ReplySecret) {
+        let reply = ReplySecret::generate().unwrap();
+        let mut sub = sub;
+        sub["reply"] = json!(reply.to_b64());
+        let rid = new_id16().unwrap();
+        let pk = LinkPublic::from_b64(manifest["pk"].as_str().unwrap()).unwrap();
+        let wire = self
+            .secret
+            .seal_submission(&pk, &id16(&rid).unwrap(), sub.to_string().as_bytes())
+            .unwrap();
+        let body = json!({
+            "report_id": rid,
+            "report_token_hash": reply.report_token_hash(&self.secret.id, &id16(&rid).unwrap()),
+            "body": b64(&wire),
+        });
+        let r = self
+            .t
+            .send(HttpRequest {
+                method: "POST".into(),
+                url: format!("{}/v1/l/{}/reports", self.base, self.secret.id_hex()),
+                headers: vec![
+                    ("hw-link-token".into(), self.secret.server_token()),
+                    ("content-type".into(), "application/json".into()),
+                ],
+                body: body.to_string().into_bytes(),
+            })
+            .unwrap();
+        (r.status, rid, reply)
+    }
+    fn statuses(&mut self, rid: &str, reply: &ReplySecret) -> Vec<Value> {
+        let token = reply.report_token(&self.secret.id, &id16(rid).unwrap());
+        let r = self.get(
+            &format!("/v1/l/{}/reports/{rid}", self.secret.id_hex()),
+            &[("hw-report-token", token)],
+        );
+        assert_eq!(r.0, 200, "{}", String::from_utf8_lossy(&r.1));
+        let v: Value = serde_json::from_slice(&r.1).unwrap();
+        v["replies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                let pt = reply
+                    .open_reply(
+                        &self.secret.id,
+                        &id16(rid).unwrap(),
+                        &id16(x["reply_id"].as_str().unwrap()).unwrap(),
+                        &unb64(x["body"].as_str().unwrap()).unwrap(),
+                    )
+                    .unwrap();
+                serde_json::from_slice(&pt).unwrap()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_tenant_report_from_link_to_task_and_back() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    add_thing(&mut a, "smoke-alarm", "Kitchen");
+    // Without sync, links say what they need.
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let e = a
+        .call("create_report_link", json!({"property_id": pid}))
+        .unwrap_err();
+    assert_eq!(e.code, "needs_sync");
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+
+    let opts = call(&mut a, "link_options", json!({"property_id": pid}));
+    assert!(
+        opts["areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "Kitchen")
+    );
+    assert_eq!(opts["sync_ready"], true);
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Kitchen", "Bathroom"], "emergency": [["Landlord, any time", "215-555-0123"]], "note": "We answer within a day."}),
+    );
+    let link_url = link["url"].as_str().unwrap().to_string();
+    assert!(link_url.starts_with(&format!("{url}/l/#")));
+    assert!(
+        link["qr_svg"].as_str().unwrap().starts_with("<svg")
+            || link["qr_svg"].as_str().unwrap().contains("<svg")
+    );
+
+    // The tenant's browser: opens the page's data, sends a report with a photo.
+    let (mut tenant, manifest) = Tenant::open(&link_url);
+    assert_eq!(manifest["title"], "12 Oak Street");
+    assert_eq!(manifest["emergency"][0][1], "215-555-0123");
+    use base64::Engine as _;
+    let photo = base64::engine::general_purpose::STANDARD.encode(photo_with_exif());
+    let hostile = "<img src=x onerror=alert(1)> \u{202E}kcab #set page(fill: red) $x$ \u{0007}";
+    let (status, rid, reply) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "area": "Kitchen", "urgency": "soon",
+               "text": format!("The kitchen tap drips. {hostile}"), "name": "Sam Tenant",
+               "contact": "sam@example.org", "contact_pref": "text", "photos": [photo]}),
+    );
+    assert_eq!(status, 201);
+
+    // A household device fetches it (sync does this too).
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 1, "{out}");
+    // Again: nothing new, nothing twice.
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 0);
+    let reports = call(&mut a, "reports", json!({}));
+    assert_eq!(reports.as_array().unwrap().len(), 1);
+    let rep_id = reports[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(reports[0]["status"], "new");
+    let d = call(&mut a, "report", json!({"id": rep_id}));
+    // Text is kept as text: markup literally, direction tricks and bells gone.
+    let text = d["text"].as_str().unwrap();
+    assert!(text.contains("<img src=x onerror=alert(1)>"));
+    assert!(text.contains("#set page(fill: red)"));
+    assert!(!text.contains('\u{202E}') && !text.contains('\u{0007}'));
+    assert_eq!(d["contact"], "sam@example.org");
+    assert_eq!(d["status"], "seen");
+    // The photo was decoded and saved again: the camera block is gone.
+    let pid0 = d["photo_ids"][0].as_str().unwrap();
+    let bytes = a
+        .call_download("attachment_file", json!({"id": pid0}))
+        .unwrap();
+    assert!(bytes.starts_with(&[0xFF, 0xD8]));
+    assert!(!bytes.windows(10).any(|w| w == b"GPS-MARKER"));
+    // The contact is sensitive in the record (never printed or exported
+    // to others), and the record never reaches the server in the clear.
+    let snapshot = serde_json::to_string(&a.store().snapshot().unwrap().entities).unwrap();
+    assert!(snapshot.contains("\"sensitivity\":\"sensitive\""));
+    let mut disk = Vec::new();
+    for f in housewright_server::data_files(&dir) {
+        disk.extend(std::fs::read(f).unwrap_or_default());
+    }
+    for needle in [
+        "kitchen tap drips",
+        "Sam Tenant",
+        "sam@example.org",
+        "We answer within a day",
+    ] {
+        assert!(
+            !disk.windows(needle.len()).any(|w| w == needle.as_bytes()),
+            "{needle}"
+        );
+    }
+
+    // Turn it into a task, with a message back.
+    let owner = call(&mut a, "members", Value::Null)[0]["id"].clone();
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": rep_id, "owner_id": owner, "message": "A plumber is booked for Thursday."}),
+    );
+    let task_id = d["task_id"].as_str().unwrap().to_string();
+    assert_eq!(d["status"], "scheduled");
+    let t = call(&mut a, "task", json!({"id": task_id}));
+    assert_eq!(
+        t["card"]["title"].as_str().unwrap().starts_with("Kitchen"),
+        true,
+        "{t}"
+    );
+    // The tenant sees the status and the message.
+    let msgs = tenant.statuses(&rid, &reply);
+    let labels: Vec<&str> = msgs
+        .iter()
+        .filter_map(|m| m["status_label"].as_str())
+        .collect();
+    assert_eq!(labels, ["Seen", "Scheduled"]);
+    assert!(
+        msgs.iter()
+            .any(|m| m["text"] == "A plumber is booked for Thursday.")
+    );
+
+    // A job update on a report link does not fit and is refused.
+    let (s2, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "job", "text": "done", "done": true}),
+    );
+    assert_eq!(s2, 201);
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 0);
+    assert_eq!(out["refused"], 1);
+
+    // Stopped: the page and sending are refused.
+    call(&mut a, "revoke_link", json!({"id": link["id"]}));
+    let (st, _) = tenant.get(&format!("/v1/l/{}", tenant.secret.id_hex()), &[]);
+    assert_eq!(st, 410);
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "again"}),
+    );
+    assert_eq!(st, 410);
+    let links = call(&mut a, "share_links", Value::Null);
+    assert_eq!(links[0]["active"], false);
+    assert!(links[0]["qr_svg"].is_null());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn forged_moved_and_damaged_submissions_never_reach_the_household() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let link = call(&mut a, "create_report_link", json!({"property_id": pid}));
+    let (mut tenant, manifest) = Tenant::open(link["url"].as_str().unwrap());
+    let (s, rid, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "real one"}),
+    );
+    assert_eq!(s, 201);
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let (link_id, space, body): (String, String, Vec<u8>) = db
+        .query_row(
+            "SELECT link, space, body FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let insert = |report: &str, body: &[u8]| {
+        db.execute(
+            "INSERT INTO link_reports (link, space, report_id, token_hash, received_ms, body) VALUES (?1, ?2, ?3, 'x', ?4, ?5)",
+            rusqlite::params![link_id, space, report, jiff::Timestamp::now().as_millisecond(), body],
+        )
+        .unwrap();
+    };
+    // 1. The same ciphertext moved to another report id (a replay).
+    insert(&new_id16().unwrap(), &body);
+    // 2. Damaged on the server: one byte flipped.
+    let mut bad = body.clone();
+    let n = bad.len() - 3;
+    bad[n] ^= 1;
+    insert(&new_id16().unwrap(), &bad);
+    // 3. Forged by someone who has the link's public key but not the
+    //    link secret (a server that learned the key): the tag fails.
+    let other = LinkSecret::generate().unwrap();
+    let pk = LinkPublic::from_b64(manifest["pk"].as_str().unwrap()).unwrap();
+    let fid = new_id16().unwrap();
+    let forged = other
+        .seal_submission(&pk, &id16(&fid).unwrap(), br#"{"v":1,"kind":"report","text":"forged","reply":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#)
+        .unwrap();
+    insert(&fid, &forged);
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 1, "{out}");
+    assert_eq!(out["refused"], 3, "{out}");
+    let reports = call(&mut a, "reports", json!({}));
+    assert_eq!(reports.as_array().unwrap().len(), 1);
+    assert_eq!(reports[0]["text"], "real one");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_contractor_job_link_becomes_a_completion_only_when_confirmed() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let thing = add_thing(&mut a, "water-heater", "Basement");
+    let task = thing["tasks"][0]["id"].as_str().unwrap().to_string();
+    let c = call(
+        &mut a,
+        "save_contractor",
+        json!({"name": "Rivera Plumbing", "trades": ["plumber"]}),
+    );
+    let link = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": task, "contractor_id": c[0]["id"], "notes": "Side door code is with the neighbour."}),
+    );
+    assert_eq!(link["kind"], "job");
+    assert_eq!(link["contractor_name"], "Rivera Plumbing");
+    let (mut k, manifest) = Tenant::open(link["url"].as_str().unwrap());
+    assert_eq!(manifest["kind"], "job");
+    assert!(manifest["job"]["title"].as_str().unwrap().len() > 3);
+    assert_eq!(
+        manifest["job"]["place"]
+            .as_str()
+            .unwrap()
+            .contains("Basement"),
+        true
+    );
+    // The manifest carries only this task.
+    assert!(!manifest.to_string().contains("smoke"));
+    let before = call(&mut a, "task", json!({"id": task}))["completions"]
+        .as_array()
+        .map(|h| h.len())
+        .unwrap_or(0);
+    let (s, rid, reply) = k.send(
+        &manifest,
+        json!({"v": 1, "kind": "job", "text": "Flushed the tank, anode looks fine.", "done": true, "name": "Luis"}),
+    );
+    assert_eq!(s, 201);
+    call(&mut a, "links_check", Value::Null);
+    let reports = call(&mut a, "reports", json!({}));
+    let rep = reports[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(reports[0]["done"], true);
+    // Nothing applied yet.
+    let t = call(&mut a, "task", json!({"id": task}));
+    assert_eq!(
+        t["completions"].as_array().map(|h| h.len()).unwrap_or(0),
+        before
+    );
+    let d = call(&mut a, "confirm_job", json!({"id": rep}));
+    assert_eq!(d["status"], "done");
+    assert!(d["completion_id"].is_string());
+    let t = call(&mut a, "task", json!({"id": task}));
+    let s = t.to_string();
+    assert!(s.contains("via Rivera Plumbing's link"), "{s}");
+    assert!(s.contains("Flushed the tank"));
+    // Twice is refused.
+    assert!(a.call("confirm_job", json!({"id": rep})).is_err());
+    let msgs = k.statuses(&rid, &reply);
+    assert!(msgs.iter().any(|m| m["status_label"] == "Fixed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn inspections_compare_and_print() {
+    let mut a = api();
+    init(&mut a);
+    add_thing(&mut a, "smoke-alarm", "Kitchen");
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let i = call(
+        &mut a,
+        "new_inspection",
+        json!({"property_id": pid, "kind": "move_in", "tenant": "Sam Tenant", "date": "2026-01-05"}),
+    );
+    let id = i["id"].as_str().unwrap().to_string();
+    let mut rooms = i["inspection"]["rooms"].clone();
+    assert_eq!(rooms[0]["name"], "Kitchen");
+    for e in rooms[0]["entries"].as_array_mut().unwrap() {
+        e["condition"] = json!("good");
+    }
+    rooms[0]["entries"][1]["note"] = json!("<b>new</b> vinyl");
+    call(&mut a, "save_inspection", json!({"id": id, "rooms": rooms}));
+    call(
+        &mut a,
+        "sign_inspection",
+        json!({"id": id, "name": "Ana", "role": "Owner"}),
+    );
+    call(
+        &mut a,
+        "sign_inspection",
+        json!({"id": id, "name": "Sam Tenant", "role": "Tenant"}),
+    );
+
+    let out = call(
+        &mut a,
+        "new_inspection",
+        json!({"property_id": pid, "kind": "move_out", "compare_to": id, "date": "2026-12-20"}),
+    );
+    let out_id = out["id"].as_str().unwrap().to_string();
+    let mut r2 = out["inspection"]["rooms"].clone();
+    for e in r2[0]["entries"].as_array_mut().unwrap() {
+        e["condition"] = json!("good");
+    }
+    r2[0]["entries"][1]["condition"] = json!("damaged");
+    r2[0]["entries"][1]["note"] = json!("Burn mark by the stove");
+    let o = call(
+        &mut a,
+        "save_inspection",
+        json!({"id": out_id, "rooms": r2}),
+    );
+    let changed: Vec<&Value> = o["compare"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["changed"] == true)
+        .collect();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["worse"], true);
+    assert_eq!(changed[0]["label"], "Floor");
+    assert_eq!(
+        call(&mut a, "inspections", Value::Null)
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let pdf = a
+        .call_download("inspection_pdf", json!({"id": out_id}))
+        .unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let first = a
+        .call_download("inspection_pdf", json!({"id": id}))
+        .unwrap();
+    assert!(first.starts_with(b"%PDF"));
+}

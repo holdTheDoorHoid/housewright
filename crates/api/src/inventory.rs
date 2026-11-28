@@ -154,7 +154,11 @@ impl Api {
         let mut hidden = 0;
         let mut used: Vec<String> = Vec::new();
         let (mut total_value, mut total_price, mut insured) = (0, 0, 0);
+        let scope = self.scope()?;
         for i in self.store.list::<Item>()? {
+            if !Self::in_scope(scope, i.property) {
+                continue;
+            }
             let private = i.sensitivity == Sensitivity::Sensitive;
             if private && !see {
                 hidden += 1;
@@ -259,7 +263,7 @@ impl Api {
                 a.category
             )));
         }
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let room = match blank(a.room_id) {
             Some(r) => {
                 let id: RoomId = parse_id(&r, "room")?;

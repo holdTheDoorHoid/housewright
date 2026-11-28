@@ -45,6 +45,9 @@ pub enum Edition {
     /// not in [`Edition::ALL`], is never tracked for reprints, and is made
     /// by `crate::insurance`.
     Insurance,
+    /// A move-in or move-out inspection (Phase 12). Like the inventory, not
+    /// a binder edition; made by `crate::inspection`.
+    Inspection,
 }
 
 impl Edition {
@@ -62,6 +65,7 @@ impl Edition {
             Edition::Handover => "handover",
             Edition::Succession => "succession",
             Edition::Insurance => "insurance",
+            Edition::Inspection => "inspection",
         }
     }
 
@@ -76,6 +80,7 @@ impl Edition {
             Edition::Handover => "Handover binder",
             Edition::Succession => "Succession binder",
             Edition::Insurance => "Home inventory for insurance",
+            Edition::Inspection => "Inspection",
         }
     }
 
