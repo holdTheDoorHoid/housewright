@@ -1683,7 +1683,7 @@ field, or a part number from the appliance library's consumables for the
 thing's confirmed family, becomes the exact thing to buy.
 
 **D-169 The vocabulary of kinds (Proposed).** `supplies/types.toml`
-(about 80 kinds, in our own words, no brands) lists the generic kinds a
+(76 kinds, in our own words, no brands) lists the generic kinds a
 task can need. Each has an id, a name, how it reads in a sentence, a kind
 (`tool`: kept and reused; `supply`: used up a little at a time;
 `counted`: used up one at a time, so it has a count), the kind of store
@@ -1768,7 +1768,7 @@ count towards "moved too often". The engine stays pure: the folding is in
 **D-175 The reminder's clause (Proposed).** When a task's reminder is
 planned and something it needs is to buy, the body adds one sentence
 after the item, place and minutes: "You'll need silicone lubricant
-(you're out).", "You'll need a furnace filter (16x25x1) and a caulk
+(you're out).", "You'll need a 16x25x1 furnace filter and a caulk
 gun.", or with more than two, "..., and 2 more." No extra notification.
 The reminder path does not load the appliance library (D-147), so the
 clause names sizes from the thing's own fields but not library part

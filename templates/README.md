@@ -105,7 +105,7 @@ you have one", not "need to buy". When a thing has a confirmed model
 family, the appliance library's parts for that task (`for_task`) fill in
 the exact part number of the first need whose kind takes one (D-168).
 
-`supplies/types.toml` is the vocabulary: about 80 generic kinds in our own
+`supplies/types.toml` is the vocabulary: 76 generic kinds in our own
 words, no brands. Each has `id`, `name`, `kind` (`tool`, `supply`: used
 up a little at a time, `counted`: used up one at a time), `store`
 (`hardware`, `grocery_pharmacy`, `appliance_parts`, `pool_supply`,

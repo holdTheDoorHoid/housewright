@@ -25,12 +25,19 @@ async function goHash(page: Page, hash: string) {
 /** Add a thing of a kind; returns on the "added" card. */
 async function addKind(page: Page, search: string, button: RegExp, fields: Record<string, string> = {}) {
   await goHash(page, '#/add');
-  await page.getByLabel('What is it?').fill(search);
+  await page.getByRole('textbox', { name: 'What is it?' }).fill(search);
   await page.getByRole('button', { name: button }).click();
   await page.getByText('More details (optional)').click();
   for (const [label, value] of Object.entries(fields)) await page.getByLabel(label).fill(value);
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(page.getByTestId('added')).toBeVisible();
+}
+
+/** "Switch on the top N", then wait until the thing's page is open. */
+async function switchOnTop(page: Page) {
+  await page.getByRole('button', { name: /^Switch on the top/ }).click();
+  await expect(page.getByText(/^Switched on \d+ tasks?\./)).toBeVisible();
+  await expect(page).toHaveURL(/#\/thing\//);
 }
 
 function line(page: Page, text: string) {
@@ -59,6 +66,7 @@ test('tools and supplies: what you will need, the shopping list, the store trip 
   // 2. The window task: "you have it — garage shelf".
   await addKind(page, 'windows', /^Windows and doors/);
   await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(page).toHaveURL(/#\/thing\//);
   await page.getByRole('link', { name: 'Clean and lubricate window and door tracks' }).click();
   const needs = page.getByTestId('needs');
   await expect(needs.getByRole('heading', { name: 'What you’ll need' })).toBeVisible();
@@ -74,9 +82,9 @@ test('tools and supplies: what you will need, the shopping list, the store trip 
   await goHash(page, '#/supplies');
   await wd40.getByRole('button', { name: 'Out', exact: true }).click();
   await expect(wd40.getByRole('button', { name: 'Out', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByLabel('The shopping list covers tasks due in the next').fill('150');
+  await page.getByLabel('The shopping list covers tasks due in the next').fill('120');
   await page.getByRole('button', { name: 'Save', exact: true }).last().click();
-  await expect(page.getByText('The shopping list looks 150 days ahead.')).toBeVisible();
+  await expect(page.getByText('The shopping list looks 120 days ahead.')).toBeVisible();
   await page.goto(taskUrl);
   await expect(page.getByTestId('needs').getByTestId('need').filter({ hasText: 'Silicone lubricant' })).toContainText(
     'Need to buy — you’re out',
@@ -88,7 +96,7 @@ test('tools and supplies: what you will need, the shopping list, the store trip 
 
   // 4. A furnace filter of a known size: the exact line.
   await addKind(page, 'filter', /^Furnace \/ HVAC air filter/, { 'Filter size (e.g. 16x25x1)': '16x25x1' });
-  await page.getByRole('button', { name: /^Switch on the top/ }).click();
+  await switchOnTop(page);
   await goHash(page, '#/shopping');
   await expect(hardware.getByTestId('shopping-line').filter({ hasText: 'Furnace filter 16x25x1' })).toBeVisible();
   await expect(line(page, 'Furnace filter 16x25x1')).toContainText('For Check and replace the furnace filter');
@@ -141,9 +149,9 @@ test('the shopping list fits a phone screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await firstRun(page);
   await addKind(page, 'filter', /^Furnace \/ HVAC air filter/, { 'Filter size (e.g. 16x25x1)': '20x25x1' });
-  await page.getByRole('button', { name: /^Switch on the top/ }).click();
+  await switchOnTop(page);
   await addKind(page, 'smoke', /^Smoke alarm/, {});
-  await page.getByRole('button', { name: /^Switch on the top/ }).click();
+  await switchOnTop(page);
   await goHash(page, '#/shopping');
   await expect(line(page, 'Furnace filter 20x25x1')).toBeVisible();
   const width = await page.evaluate(() => document.documentElement.scrollWidth);

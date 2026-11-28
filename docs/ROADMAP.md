@@ -600,3 +600,50 @@ notification per person rather than per device (Q-30); live outside
 ratings (Q-28); attaching a photo from the master inventory's list (the
 quick form takes one when adding; afterwards on the thing's page).
 
+
+## Tools and supplies notes
+
+Built (D-166 to D-178, owner questions Q-34 to Q-37):
+
+- `supplies/types.toml`: 76 generic kinds (tools, supplies used up a
+  little at a time, counted things), each with its kind of store, an
+  optional size or part number, `accepts` and synonyms; no brands.
+- Every one of the 143 template tasks says what it needs (`needs`): 106
+  need something, the 37 others (mostly "Book ..." tasks) `needs = []`.
+  New task: "Clean and lubricate window and door tracks".
+- The household's tools and supplies (`supply` records, synced): Tools
+  and supplies screen from Home, with suggestions from a product's name,
+  have it / running low / out, counts, where it is kept.
+- "What you'll need" on every task page; "I have this" in one tap;
+  "Wait for my next store trip".
+- The shopping list (from Home and from a task): tasks due in the next 21
+  days (a setting, 1 to 120), summed by kind and size, grouped by kind of
+  store, ticked bought at the store (with Undo and one optional "where
+  will you keep it?"); store-trip tasks come back when their things are
+  bought.
+- Reminders add one clause naming at most two missing things.
+- "Used up" and "running low now" after Done.
+- Home Assistant: the bridge's `/api/v1/shopping` and
+  `/api/v1/shopping/bought`; the integration copies missing items to
+  `todo.shopping_list` (an option) both ways.
+- Storage schema 9, export version 10 (D-178).
+
+Verified: `cargo fmt --check`; clippy (workspace, all targets, and the two
+wasm crates); `cargo test --workspace` (matching, sizes, counts, the
+shopping list's sums, the reminder clause, every template's needs, the
+owner's example, bought, the store-trip snooze, used up, export and a
+version 9 file, the bridge's shopping routes and schema fixture);
+`cargo deny`; ruff, mypy and pytest for the integration against the real
+bridge (Home Assistant 2026.10.4: added once, ticked off in HA marks it
+bought, bought in the app ticks it off, deleted stays deleted, switched
+off, no entity); svelte-check, vitest; the web build and every
+Playwright spec, including `app/tests/supplies.spec.ts`
+(`docs/supplies-evidence/`); the Android emulator (x86_64 debug APK over
+existing data: the reminder notification said "You'll need a furnace
+filter (16x25x1) (you're out)" and the shopping list on a phone screen,
+`docs/supplies-evidence/android/`; the clause's wording was then changed
+to "a 16x25x1 furnace filter", checked by the Rust tests, not again on
+the emulator).
+
+Not built: the binder's "Supplies to keep on hand" page (Q-34); needs on
+the household's own tasks (Q-35); photos or barcodes of supplies.
