@@ -168,6 +168,152 @@ export interface TaskDetail {
   not_applicable: boolean;
   completions: CompletionInfo[];
   completion_fields: FieldDef[];
+  /** "What you'll need" (D-172). Never blocks Done. */
+  needs: NeedLine[];
+  /** Waiting for the next hardware-store trip (D-174). */
+  waiting_for_store: boolean;
+}
+
+// -- tools and supplies (D-166 to D-178) ---------------------------------------
+
+export type SupplyKind = 'tool' | 'supply' | 'counted';
+export type StoreType = 'hardware' | 'grocery_pharmacy' | 'appliance_parts' | 'pool_supply' | 'garden_centre';
+export type SupplyStatus = 'have' | 'low' | 'out';
+export type NeedStatus = 'have' | 'low' | 'buy' | 'check';
+
+export interface SupplyTypeInfo {
+  id: string;
+  name: string;
+  kind: SupplyKind;
+  store: StoreType;
+  store_label: string;
+  common: boolean;
+  attr_label: string | null;
+  attr_key: 'size' | 'part' | null;
+}
+
+export interface SupplySuggestion {
+  supply: string;
+  name: string;
+  attr: string | null;
+}
+
+export interface HaveRef {
+  id: string;
+  name: string;
+  status: SupplyStatus;
+  location: string | null;
+  room: string | null;
+  count: number | null;
+  attr: string | null;
+}
+
+export interface NeedLine {
+  key: string;
+  supply: string;
+  name: string;
+  kind: SupplyKind;
+  store: StoreType;
+  qty: number;
+  optional: boolean;
+  common: boolean;
+  note: string | null;
+  attr: string | null;
+  attr_label: string | null;
+  alternates: string[];
+  part_name: string | null;
+  options: string[];
+  status: NeedStatus;
+  out: boolean;
+  buy: number;
+  last_one: boolean;
+  check_attr: boolean;
+  have: HaveRef[];
+}
+
+export interface UseOffer {
+  supply_id: string;
+  name: string;
+  offer: 'use' | 'low';
+  qty: number;
+  attr: string | null;
+}
+
+/** A tool or supply the household has (D-171). */
+export interface OwnedSupply {
+  id: string;
+  name: string;
+  types: string[];
+  type_names: string[];
+  status: SupplyStatus;
+  location: string | null;
+  room_id: string | null;
+  room_name: string | null;
+  place: string | null;
+  count: number | null;
+  attr: string | null;
+  attr_label: string | null;
+  counted: boolean;
+  kind: SupplyKind | null;
+  store_label: string | null;
+}
+
+export interface SuppliesOut {
+  supplies: OwnedSupply[];
+  rooms: { id: string; name: string }[];
+  shopping_days: number;
+}
+
+export interface ShoppingLine {
+  key: string;
+  supply: string;
+  name: string;
+  kind: SupplyKind;
+  store: StoreType;
+  qty: number;
+  status: 'buy' | 'low';
+  out: boolean;
+  attr: string | null;
+  part_name: string | null;
+  alternates: string[];
+  options: string[];
+  tasks: { task_id: string; title: string; due: DateStr | null }[];
+}
+
+export interface ShoppingOut {
+  days: number;
+  groups: { store: StoreType; label: string; lines: ShoppingLine[] }[];
+  to_buy: number;
+  waiting: { task_id: string; title: string }[];
+}
+
+export interface StoredSupply {
+  id: string;
+  name: string;
+  types: string[];
+  status: SupplyStatus;
+  location?: string;
+  room?: string;
+  count?: number;
+  attr?: string;
+}
+
+export interface BoughtOut {
+  supply: OwnedSupply;
+  created: boolean;
+  before: StoredSupply | null;
+  released: string[];
+}
+
+export interface SupplyInput {
+  id?: string;
+  name: string;
+  types: string[];
+  status?: SupplyStatus;
+  location?: string | null;
+  room_id?: string | null;
+  count?: number | null;
+  attr?: string | null;
 }
 
 export interface SnoozeOption {
@@ -761,7 +907,10 @@ export interface Commands {
   today: [None, Today];
   mark_seen: [None, null];
   task: [{ id: string }, TaskDetail];
-  complete: [{ id: string; notes?: string; at_ms?: number }, { completion_id: string; card: Card }];
+  complete: [
+    { id: string; notes?: string; at_ms?: number },
+    { completion_id: string; card: Card; supplies: UseOffer[] },
+  ];
   annotate: [{ completion_id: string; text: string }, null];
   void_completion: [{ id: string }, Card];
   snooze_options: [None, SnoozeOption[]];
@@ -971,6 +1120,18 @@ export interface Commands {
   choose_guidance: [{ task_id: string; follow: Follows }, ItemDetail];
   manual_source: [{ item_id: string; url: string }, ManualSource];
   supplies: [None, Supply[]];
+  supply_types: [None, { types: SupplyTypeInfo[]; stores: { key: StoreType; label: string }[] }];
+  supply_suggest: [{ query: string }, SupplySuggestion[]];
+  tools_supplies: [None, SuppliesOut];
+  save_supply: [SupplyInput, OwnedSupply];
+  update_supply: [{ id: string; status?: SupplyStatus; delta?: number }, OwnedSupply];
+  delete_supply: [{ id: string }, null];
+  shopping_list: [{ days?: number; for_bridge?: boolean }, ShoppingOut];
+  shopping_bought: [{ key: string; qty?: number; location?: string; room_id?: string }, BoughtOut];
+  shopping_undo: [{ supply_id: string; before: StoredSupply | null }, null];
+  set_shopping_days: [{ days: number }, number];
+  snooze_store_trip: [{ id: string }, Card];
+  use_supplies: [{ uses?: { id: string; qty: number }[]; low?: string[] }, null];
 }
 
 // -- floor plans (Phase 8, D-25) ---------------------------------------------
@@ -1489,4 +1650,16 @@ export const COMMANDS: Command[] = [
   'choose_guidance',
   'manual_source',
   'supplies',
+  'supply_types',
+  'supply_suggest',
+  'tools_supplies',
+  'save_supply',
+  'update_supply',
+  'delete_supply',
+  'shopping_list',
+  'shopping_bought',
+  'shopping_undo',
+  'set_shopping_days',
+  'snooze_store_trip',
+  'use_supplies',
 ];
