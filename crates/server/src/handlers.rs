@@ -838,7 +838,13 @@ fn usage(conn: &Connection, space: SpaceId) -> R<u64> {
         [space.to_string()],
         |r| r.get(0),
     )?;
-    Ok((b + f) as u64)
+    let l = crate::links::usage(conn, &space.to_string())?;
+    Ok((b + f + l) as u64)
+}
+
+/// Everything a household stores here (batches, files, links).
+pub(crate) fn usage_of(conn: &Connection, space: SpaceId) -> R<u64> {
+    usage(conn, space)
 }
 
 fn blob_name_ok(n: &str) -> bool {

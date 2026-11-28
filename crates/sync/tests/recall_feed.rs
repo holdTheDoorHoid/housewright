@@ -245,6 +245,7 @@ fn the_server_never_receives_what_the_household_owns() {
                 address: None,
                 time_zone: "America/New_York".into(),
                 climate: Default::default(),
+                units: vec![],
             };
             a.store.put(&p).unwrap();
             p.id

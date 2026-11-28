@@ -14,6 +14,7 @@
 
 mod handlers;
 mod limit;
+pub mod links;
 pub mod recalls;
 
 use std::net::SocketAddr;
@@ -98,6 +99,7 @@ impl AppState {
             .map_err(|e| format!("database: {e}"))?;
         init_db(&conn).map_err(|e| format!("database: {e}"))?;
         recalls::init_db(&conn).map_err(|e| format!("database: {e}"))?;
+        links::init_db(&conn).map_err(|e| format!("database: {e}"))?;
         Ok(AppState(Arc::new(Inner {
             db: Mutex::new(conn),
             blob_dir,
@@ -446,6 +448,9 @@ pub fn router(state: AppState) -> Router {
             axum::http::HeaderName::from_static(H_SERVER_TIME),
             axum::http::HeaderName::from_static("hw-copies"),
         ]);
+    let link_send = Router::new()
+        .route("/v1/l/{id}/reports", post(links::submit_report))
+        .layer(DefaultBodyLimit::max(links::SUBMIT_BODY));
     let blobs = Router::new()
         .route("/v1/s/{space}/blobs/{name}", put(put_blob).get(get_blob))
         .layer(DefaultBodyLimit::max(MAX_BLOB));
@@ -475,8 +480,24 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/invitations/{id}/confirm", post(confirm_invitation))
         .route("/v1/recovery", get(recovery))
         .route("/v1/recalls", get(recalls::recall_feed))
+        // Report and job links (Phase 12, D-180).
+        .route("/v1/s/{space}/links", post(links::create_link))
+        .route("/v1/s/{space}/links/inbox", get(links::inbox))
+        .route(
+            "/v1/s/{space}/links/{id}",
+            put(links::update_link).delete(links::revoke_link),
+        )
+        .route("/v1/s/{space}/links/{id}/replies", post(links::post_reply))
+        .route("/v1/l/{id}", get(links::view_link))
+        .route("/v1/l/{id}/reports/{report}", get(links::report_replies))
+        .route("/l", get(links::page_redirect))
+        .route("/l/", get(links::page_html))
+        .route("/l/report.js", get(links::page_js))
+        .route("/l/link-crypto.js", get(links::crypto_js))
+        .route("/l/report.css", get(links::page_css))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .merge(blobs)
+        .merge(link_send)
         .layer(axum::middleware::map_response_with_state(
             state.clone(),
             server_time,
@@ -514,6 +535,7 @@ pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(
         loop {
             t.tick().await;
             st.purge_nonces();
+            links::purge(&st);
         }
     });
     // The public recall list, on its own schedule (D-154).

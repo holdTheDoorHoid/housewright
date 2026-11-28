@@ -36,6 +36,9 @@ fn rule(bucket: &str) -> (f64, f64) {
         "pair" => (30.0, 30.0),
         "create" => (5.0, 5.0 / 60.0),
         "recovery" => (10.0, 10.0),
+        // Opening a link and reading replies; sending a report (D-180).
+        "link" => (60.0, 30.0),
+        "link-send" => (10.0, 1.0),
         _ => (60.0, 60.0),
     }
 }
@@ -46,6 +49,8 @@ fn global_rule(bucket: &str) -> (f64, f64) {
         "pair" => (300.0, 300.0),
         "create" => (20.0, 20.0 / 60.0),
         "recovery" => (100.0, 100.0),
+        "link" => (600.0, 300.0),
+        "link-send" => (100.0, 20.0),
         _ => (600.0, 600.0),
     }
 }

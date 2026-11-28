@@ -1,0 +1,428 @@
+//! Report and job links on the server (Phase 12, D-180): what the server
+//! keeps (ciphertext only), who may do what, expiry and revocation,
+//! quotas and sizes, and replies readable only with the report's token.
+
+mod common;
+
+use common::*;
+use housewright_core::store::WallClock;
+use housewright_crypto::encoding::{b64, unb64};
+use housewright_crypto::link::{LinkKey, LinkSecret, ReplySecret, id16, new_id16};
+use housewright_crypto::wire::{CreateLink, Inbox, LinkView, PostReply, ReplyList};
+use housewright_sync::{HttpRequest, HttpResponse};
+
+const DAY: u64 = 24 * 3600 * 1000;
+
+fn public(
+    lab: &Lab,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> HttpResponse {
+    let app = lab.app.lock().unwrap().clone();
+    send_to(
+        &lab.rt,
+        &app,
+        HttpRequest {
+            method: method.into(),
+            url: format!("{URL}{path}"),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .chain([("content-type".to_string(), "application/json".to_string())])
+                .collect(),
+            body,
+        },
+    )
+    .unwrap()
+}
+
+struct TestLink {
+    secret: LinkSecret,
+    key: LinkKey,
+}
+
+fn owner(lab: &Lab) -> Device {
+    let mut a = lab.device("Ana");
+    a.init("Ana");
+    a.setup();
+    a
+}
+
+fn make_link(lab: &Lab, d: &mut Device, kind: &str, days: u64) -> TestLink {
+    let secret = LinkSecret::generate().unwrap();
+    let key = LinkKey::generate().unwrap();
+    let manifest = format!(
+        r#"{{"v":1,"kind":"{kind}","title":"12 Oak Street","areas":["Kitchen"],"pk":"{}","expires_ms":0}}"#,
+        key.public().to_b64()
+    );
+    let sealed = secret.seal_manifest(manifest.as_bytes()).unwrap();
+    d.client
+        .link_create(
+            &d.store,
+            &CreateLink {
+                id: secret.id_hex(),
+                kind: kind.into(),
+                token_hash: secret.server_token_hash(),
+                expires_ms: lab.clock.now_ms() + days * DAY,
+                manifest: b64(&sealed),
+            },
+        )
+        .unwrap();
+    TestLink { secret, key }
+}
+
+fn submission(l: &TestLink, text: &str, reply: &ReplySecret) -> (String, Vec<u8>) {
+    let rid = new_id16().unwrap();
+    let json = format!(
+        r#"{{"v":1,"kind":"report","text":"{text}","name":"Zed Q. Tenant","contact":"555-0199-7788","reply":"{}"}}"#,
+        reply.to_b64()
+    );
+    let wire = l
+        .secret
+        .seal_submission(&l.key.public(), &id16(&rid).unwrap(), json.as_bytes())
+        .unwrap();
+    let rid_b = id16(&rid).unwrap();
+    let body = serde_json::json!({
+        "report_id": rid,
+        "report_token_hash": reply.report_token_hash(&l.secret.id, &rid_b),
+        "body": b64(&wire),
+    });
+    (rid, serde_json::to_vec(&body).unwrap())
+}
+
+fn send(lab: &Lab, l: &TestLink, body: Vec<u8>) -> HttpResponse {
+    let token = l.secret.server_token();
+    public(
+        lab,
+        "POST",
+        &format!("/v1/l/{}/reports", l.secret.id_hex()),
+        &[("hw-link-token", &token)],
+        body,
+    )
+}
+
+fn view(lab: &Lab, l: &TestLink, token: &str) -> HttpResponse {
+    public(
+        lab,
+        "GET",
+        &format!("/v1/l/{}", l.secret.id_hex()),
+        &[("hw-link-token", token)],
+        vec![],
+    )
+}
+
+#[test]
+fn the_server_keeps_only_ciphertext_and_serves_only_link_holders() {
+    let lab = Lab::new("links-plain");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+
+    // The page opens the manifest with the token from the fragment.
+    let r = view(&lab, &l, &l.secret.server_token());
+    assert_eq!(r.status, 200);
+    let v: LinkView = serde_json::from_slice(&r.body).unwrap();
+    let m = l
+        .secret
+        .open_manifest(&unb64(&v.manifest).unwrap())
+        .unwrap();
+    assert!(String::from_utf8(m).unwrap().contains("12 Oak Street"));
+    // A wrong token and an unknown link look the same.
+    let other = LinkSecret::generate().unwrap();
+    assert_eq!(view(&lab, &l, &other.server_token()).status, 404);
+    assert_eq!(view(&lab, &l, "").status, 404);
+    let unknown = public(
+        &lab,
+        "GET",
+        &format!("/v1/l/{}", other.id_hex()),
+        &[("hw-link-token", &other.server_token())],
+        vec![],
+    );
+    assert_eq!(unknown.status, 404);
+
+    let reply = ReplySecret::generate().unwrap();
+    let (rid, body) = submission(&l, "MARKER-TENANT-TEXT the sink leaks", &reply);
+    assert_eq!(send(&lab, &l, body.clone()).status, 201);
+    // The same report twice is refused, not stored twice.
+    assert_eq!(send(&lab, &l, body).status, 409);
+
+    // Only ciphertext on disk: no text, no name, no contact, no secret,
+    // no server token, no manifest words.
+    let disk = lab.server_bytes();
+    let has = |needle: &str| disk.windows(needle.len()).any(|w| w == needle.as_bytes());
+    for needle in [
+        "MARKER-TENANT-TEXT",
+        "Zed Q. Tenant",
+        "555-0199-7788",
+        "12 Oak Street",
+        &l.secret.token(),
+        &l.secret.server_token(),
+        &reply.to_b64(),
+    ] {
+        assert!(!has(needle), "server stored {needle}");
+    }
+
+    // The household fetches and opens it.
+    let inbox: Inbox = a.client.link_inbox(&a.store, 0).unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    let item = &inbox.items[0];
+    assert_eq!(item.report_id, rid);
+    let plain = l
+        .secret
+        .open_submission(&l.key, &id16(&rid).unwrap(), &unb64(&item.body).unwrap())
+        .unwrap();
+    assert!(
+        String::from_utf8(plain)
+            .unwrap()
+            .contains("MARKER-TENANT-TEXT")
+    );
+    // Nothing after the cursor.
+    assert!(
+        a.client
+            .link_inbox(&a.store, item.seq)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[test]
+fn stopped_and_expired_links_are_refused() {
+    let lab = Lab::new("links-revoke");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let reply = ReplySecret::generate().unwrap();
+    let (rid, body) = submission(&l, "before", &reply);
+    assert_eq!(send(&lab, &l, body).status, 201);
+    a.client.link_revoke(&a.store, &l.secret.id_hex()).unwrap();
+    assert_eq!(view(&lab, &l, &l.secret.server_token()).status, 410);
+    let (_, body) = submission(&l, "after", &reply);
+    assert_eq!(send(&lab, &l, body).status, 410);
+    let rt = reply.report_token(&l.secret.id, &id16(&rid).unwrap());
+    let st = l.secret.server_token();
+    let r = public(
+        &lab,
+        "GET",
+        &format!("/v1/l/{}/reports/{rid}", l.secret.id_hex()),
+        &[("hw-link-token", &st), ("hw-report-token", &rt)],
+        vec![],
+    );
+    assert_eq!(r.status, 410);
+    // The manifest is gone from the server at once.
+    let n: i64 = lab
+        .server_db()
+        .query_row(
+            "SELECT COUNT(*) FROM links WHERE manifest IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+    // What arrived before is still there for the household.
+    assert_eq!(a.client.link_inbox(&a.store, 0).unwrap().items.len(), 1);
+
+    // Expiry.
+    let l2 = make_link(&lab, &mut a, "report", 1);
+    assert_eq!(view(&lab, &l2, &l2.secret.server_token()).status, 200);
+    lab.clock.advance(DAY + 1000);
+    a.clock.advance(0);
+    assert_eq!(view(&lab, &l2, &l2.secret.server_token()).status, 410);
+    let (_, body) = submission(&l2, "late", &reply);
+    assert_eq!(send(&lab, &l2, body).status, 410);
+    // A link cannot be made to run for more than 400 days.
+    let s = LinkSecret::generate().unwrap();
+    let e = a.client.link_create(
+        &a.store,
+        &CreateLink {
+            id: s.id_hex(),
+            kind: "report".into(),
+            token_hash: s.server_token_hash(),
+            expires_ms: lab.clock.now_ms() + 401 * DAY,
+            manifest: b64(b"HWM1xxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+        },
+    );
+    assert!(e.is_err());
+}
+
+#[test]
+fn quotas_and_sizes_are_enforced() {
+    let lab = Lab::new("links-quota");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let reply = ReplySecret::generate().unwrap();
+    for i in 0..10 {
+        let (_, body) = submission(&l, &format!("report {i}"), &reply);
+        assert_eq!(send(&lab, &l, body).status, 201, "report {i}");
+    }
+    // The eleventh straight away: the sender's address is over its limit.
+    let (_, body) = submission(&l, "eleven", &reply);
+    let r = send(&lab, &l, body.clone());
+    assert_eq!(r.status, 429);
+    assert!(String::from_utf8_lossy(&r.body).contains("rate_limited"));
+    // A few minutes later the address may send again, but the link has
+    // had its ten for the day.
+    lab.clock.advance(5 * 60_000);
+    let r = send(&lab, &l, body.clone());
+    assert_eq!(r.status, 429);
+    assert!(String::from_utf8_lossy(&r.body).contains("link_quota"));
+    // The next day it takes reports again.
+    lab.clock.advance(DAY);
+    assert_eq!(send(&lab, &l, body).status, 201);
+
+    // Too large, and not a submission at all.
+    lab.clock.advance(60 * 60_000);
+    let huge = serde_json::to_vec(&serde_json::json!({
+        "report_id": new_id16().unwrap(),
+        "report_token_hash": b64(&[0u8; 32]),
+        "body": b64(&vec![7u8; 3_400_000]),
+    }))
+    .unwrap();
+    assert_eq!(send(&lab, &l, huge).status, 413);
+    let junk = serde_json::to_vec(&serde_json::json!({
+        "report_id": new_id16().unwrap(),
+        "report_token_hash": b64(&[0u8; 32]),
+        "body": b64(&[1u8; 400]),
+    }))
+    .unwrap();
+    assert_eq!(send(&lab, &l, junk).status, 400);
+}
+
+#[test]
+fn replies_need_the_report_token() {
+    let lab = Lab::new("links-replies");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let reply = ReplySecret::generate().unwrap();
+    let (rid, body) = submission(&l, "the heat is off", &reply);
+    assert_eq!(send(&lab, &l, body).status, 201);
+    let rid_b = id16(&rid).unwrap();
+    let reply_id = new_id16().unwrap();
+    let ct = reply
+        .seal_reply(
+            &l.secret.id,
+            &rid_b,
+            &id16(&reply_id).unwrap(),
+            br#"{"v":1,"at_ms":1,"text":"On our way"}"#,
+        )
+        .unwrap();
+    let post = PostReply {
+        report_id: rid.clone(),
+        reply_id: reply_id.clone(),
+        body: b64(&ct),
+    };
+    a.client
+        .link_reply(&a.store, &l.secret.id_hex(), &post)
+        .unwrap();
+    // Twice is kept once.
+    a.client
+        .link_reply(&a.store, &l.secret.id_hex(), &post)
+        .unwrap();
+    let st = l.secret.server_token();
+    let get = |rt: &str, report: &str| {
+        public(
+            &lab,
+            "GET",
+            &format!("/v1/l/{}/reports/{report}", l.secret.id_hex()),
+            &[("hw-link-token", &st), ("hw-report-token", rt)],
+            vec![],
+        )
+    };
+    let r = get(&reply.report_token(&l.secret.id, &rid_b), &rid);
+    assert_eq!(r.status, 200);
+    let list: ReplyList = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(list.replies.len(), 1);
+    let pt = reply
+        .open_reply(
+            &l.secret.id,
+            &rid_b,
+            &id16(&list.replies[0].reply_id).unwrap(),
+            &unb64(&list.replies[0].body).unwrap(),
+        )
+        .unwrap();
+    assert!(String::from_utf8(pt).unwrap().contains("On our way"));
+    // Another sender's token, or another report: nothing.
+    let other = ReplySecret::generate().unwrap();
+    assert_eq!(
+        get(&other.report_token(&l.secret.id, &rid_b), &rid).status,
+        404
+    );
+    assert_eq!(
+        get(
+            &reply.report_token(&l.secret.id, &rid_b),
+            &new_id16().unwrap()
+        )
+        .status,
+        404
+    );
+    // A reply to a report that does not exist is refused.
+    let e = a.client.link_reply(
+        &a.store,
+        &l.secret.id_hex(),
+        &PostReply {
+            report_id: new_id16().unwrap(),
+            reply_id: new_id16().unwrap(),
+            body: b64(&ct),
+        },
+    );
+    assert!(e.is_err());
+}
+
+#[test]
+fn another_household_cannot_touch_these_links() {
+    let lab = Lab::new("links-other");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let reply = ReplySecret::generate().unwrap();
+    let (_, body) = submission(&l, "private", &reply);
+    assert_eq!(send(&lab, &l, body).status, 201);
+    let mut b = lab.device("Bo");
+    b.init("Bo");
+    b.setup();
+    // Its own inbox has nothing of A's.
+    assert!(b.client.link_inbox(&b.store, 0).unwrap().items.is_empty());
+    // It cannot stop, change or answer A's link.
+    assert!(b.client.link_revoke(&b.store, &l.secret.id_hex()).is_err());
+    assert!(
+        b.client
+            .link_reply(
+                &b.store,
+                &l.secret.id_hex(),
+                &PostReply {
+                    report_id: new_id16().unwrap(),
+                    reply_id: new_id16().unwrap(),
+                    body: b64(b"HWR1"),
+                },
+            )
+            .is_err()
+    );
+    assert_eq!(view(&lab, &l, &l.secret.server_token()).status, 200);
+    // Unsigned requests to the household routes are refused.
+    let r = public(
+        &lab,
+        "GET",
+        "/v1/s/00000000000000000000000000000000/links/inbox",
+        &[],
+        vec![],
+    );
+    assert!(r.status == 401 || r.status == 404, "{}", r.status);
+}
+
+#[test]
+fn the_page_is_served_with_a_strict_policy() {
+    let lab = Lab::new("links-page");
+    for path in ["/l/", "/l/report.js", "/l/link-crypto.js", "/l/report.css"] {
+        let r = public(&lab, "GET", path, &[], vec![]);
+        assert_eq!(r.status, 200, "{path}");
+        let csp = r.header("content-security-policy").unwrap();
+        assert!(csp.contains("script-src 'self'") && csp.contains("default-src 'none'"));
+        assert!(!csp.contains("unsafe"));
+        assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+    }
+    let html = String::from_utf8(public(&lab, "GET", "/l/", &[], vec![]).body).unwrap();
+    // No inline script, no inline handlers.
+    assert!(!html.contains("<script>") && !html.contains("onclick") && !html.contains("onload"));
+    let js = String::from_utf8(public(&lab, "GET", "/l/report.js", &[], vec![]).body).unwrap();
+    assert!(!js.contains("innerHTML") && !js.contains("eval(") && !js.contains("document.write"));
+}
