@@ -898,8 +898,8 @@ impl Api {
                             .store
                             .get::<housewright_core::landlord::ShareLink>(&l.to_string())?
                         {
-                            Some(l) => format!("via {}'s link", l.label),
-                            None => "via a job link".to_string(),
+                            Some(l) if l.contractor.is_some() => format!("via {}'s link", l.label),
+                            _ => "via the job link".to_string(),
                         },
                     ),
                     None => None,
