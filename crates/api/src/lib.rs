@@ -119,6 +119,7 @@ pub const COMMANDS: &[&str] = &[
     "set_recalls",
     "recall_import",
     "recall_check",
+    "recalls_enabled",
     "dismiss_recall",
     "undismiss_recall",
     "insurance",

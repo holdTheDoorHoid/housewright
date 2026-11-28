@@ -1,4 +1,4 @@
-//! The recall feed a household's sync server serves (D-153..D-155).
+//! The recall feed a household's sync server serves (D-154, D-158).
 //!
 //! The server downloads the public CPSC list on a schedule and keeps every
 //! recall with a sequence number that grows each time a recall is new or

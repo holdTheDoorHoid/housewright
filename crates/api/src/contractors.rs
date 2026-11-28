@@ -2,13 +2,13 @@
 //! insurance, the household's private opinion, and the jobs they did.
 //!
 //! The household's opinion (each person's rating and "would hire again",
-//! and dated household notes, D-156) is shown to the owner and members,
+//! and dated household notes, D-155) is shown to the owner and members,
 //! to limited members only when an owner allows it, and never leaves the
 //! household's own screens: the binder drops it, the Home Assistant bridge
 //! never reads contractors, and no server extra gets it (D-16).
 //!
 //! Each contractor also gets one-tap searches on Google Maps, Yelp and the
-//! BBB (D-158): links built here from the name and service area, opened
+//! BBB (D-156): links built here from the name and service area, opened
 //! outside the app; nothing is fetched or stored.
 
 use std::collections::BTreeMap;
@@ -108,7 +108,7 @@ pub struct NoteOut {
     pub can_remove: bool,
 }
 
-/// The household's own opinion (D-156). Never printed or shared.
+/// The household's own opinion (D-155). Never printed or shared.
 #[derive(Serialize)]
 pub struct PrivateOut {
     /// The household score: the average of everyone's 1 to 5.
@@ -172,7 +172,7 @@ fn enc(s: &str) -> String {
     out
 }
 
-/// Searches for a contractor on Google Maps, Yelp and the BBB (D-158),
+/// Searches for a contractor on Google Maps, Yelp and the BBB (D-156),
 /// from the business (or person's) name and the area they work in.
 pub fn look_up(c: &Contractor) -> Vec<LookUpOut> {
     let who = c
@@ -438,7 +438,7 @@ impl Api {
         })
     }
 
-    /// Whether this person sees the household's opinions (D-156).
+    /// Whether this person sees the household's opinions (D-155).
     fn sees_opinions(&self, me: &Member) -> Result<bool, ApiError> {
         Ok(me.role.can_edit_plan()
             || (me.role == Role::Limited && self.household()?.limited_see_opinions))
@@ -758,7 +758,7 @@ impl Api {
             Some(w) => website(&w)?,
             None => old(|c| c.website.clone()),
         };
-        // Ratings are per person now (D-156): the form's rating and "would
+        // Ratings are per person now (D-155): the form's rating and "would
         // hire again" are this person's own (saved below); the contractor's
         // older shared fields are kept as they were.
         if let Some(r) = a.private_rating

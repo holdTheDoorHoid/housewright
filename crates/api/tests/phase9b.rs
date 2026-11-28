@@ -370,7 +370,7 @@ fn belongings_and_the_insurance_flag() {
     let ring = call(
         &mut a,
         "add_belonging",
-        json!({"name": "Engagement ring", "category": "jewelry", "value": "4,200"}),
+        json!({"name": "Engagement ring", "category": "jewellery", "value": "4,200"}),
     )["item_id"]
         .as_str()
         .unwrap()

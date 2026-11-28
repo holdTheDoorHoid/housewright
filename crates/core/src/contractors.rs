@@ -99,7 +99,7 @@ pub fn jobs(store: &Store) -> Result<BTreeMap<ContractorId, Vec<Job>>> {
     Ok(out)
 }
 
-/// The household's opinion of a contractor (D-156): each person's own
+/// The household's opinion of a contractor (D-155): each person's own
 /// rating, and the household score worked out from them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Opinion {

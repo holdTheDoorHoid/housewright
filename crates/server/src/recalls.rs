@@ -1,4 +1,4 @@
-//! The recall feed (D-153..D-155): the server downloads the public US
+//! The recall feed (D-154, D-158): the server downloads the public US
 //! recall list (CPSC) on a schedule and serves it to its households'
 //! devices as pages by a cursor.
 //!

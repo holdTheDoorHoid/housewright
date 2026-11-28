@@ -178,7 +178,7 @@ fn migration_7(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Phase 9b: per-person contractor ratings and dated household notes
-/// (D-156).
+/// (D-155).
 fn migration_8(conn: &Connection) -> rusqlite::Result<()> {
     let mut sql = entity_table(EntityKind::ContractorRating);
     sql.push_str(&entity_table(EntityKind::ContractorNote));

@@ -1,7 +1,7 @@
 //! The master inventory (D-157): everything in the house that matters for
 //! insurance, not only the systems that need maintenance.
 //!
-//! Belongings (furniture, electronics, jewelry and the rest) are ordinary
+//! Belongings (furniture, electronics, jewellery and the rest) are ordinary
 //! things with one of the [`BELONGINGS`] categories and no maintenance
 //! template. Each thing says whether it belongs in the insurance inventory
 //! ([`insured`]); by default anything with a price or a value, and every
@@ -16,7 +16,7 @@ pub const BELONGINGS: &[(&str, &str)] = &[
     ("furniture", "Furniture"),
     ("electronics", "Electronics"),
     ("small_appliances", "Small appliances"),
-    ("jewelry", "Jewelry and watches"),
+    ("jewellery", "Jewellery and watches"),
     ("art", "Art and decor"),
     ("tools", "Tools and equipment"),
     ("bikes_sports", "Bikes and sports gear"),
@@ -90,7 +90,7 @@ mod tests {
         assert!(!insured(&item(Some("structure"))));
         assert!(!insured(&item(None)));
         // A belonging: listed, even without a value yet.
-        assert!(insured(&item(Some("jewelry"))));
+        assert!(insured(&item(Some("jewellery"))));
         // Anything with a value or a price: listed.
         let mut furnace = item(Some("heating_cooling"));
         furnace.value = Some(Money {

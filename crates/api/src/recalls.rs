@@ -1,4 +1,4 @@
-//! Product recall checks (D-27, D-141, D-153 to D-155).
+//! Product recall checks (D-27, D-141, D-153, D-154, D-158).
 //!
 //! Nothing about the household is ever sent anywhere. A device whose
 //! household syncs reads its sync server's recall feed (`recall_check`;
@@ -209,6 +209,8 @@ impl Api {
     pub(crate) fn recall_call(&mut self, cmd: &str, a: Value) -> Option<Result<Value, ApiError>> {
         Some(match cmd {
             "recalls" => self.recalls().and_then(ok),
+            // Cheap, for Android's daily alarm: whether to keep it set.
+            "recalls_enabled" => self.recalls_on().and_then(ok),
             "set_recalls" => args(a).and_then(|a: OnArgs| {
                 if a.on {
                     self.store.set_meta(RECALLS_ON, "1")?;

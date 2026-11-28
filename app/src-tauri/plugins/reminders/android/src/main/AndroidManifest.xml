@@ -9,6 +9,7 @@
     <application>
         <receiver android:name="app.housewright.reminders.AlarmReceiver" android:exported="false" />
         <receiver android:name="app.housewright.reminders.ActionReceiver" android:exported="false" />
+        <receiver android:name="app.housewright.reminders.RecallReceiver" android:exported="false" />
         <receiver android:name="app.housewright.reminders.BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

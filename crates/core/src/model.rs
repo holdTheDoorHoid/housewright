@@ -105,10 +105,10 @@ pub enum EntityKind {
     /// it (a tombstone) brings the match back.
     RecallDismissal,
     /// One person's rating of a contractor: 1 to 5 and "would hire again"
-    /// (D-156). One record per person and contractor, edited in place.
+    /// (D-155). One record per person and contractor, edited in place.
     ContractorRating,
     /// A household note about a contractor, with its author and date
-    /// (D-156). Append-only; its author may remove it (a tombstone).
+    /// (D-155). Append-only; its author may remove it (a tombstone).
     ContractorNote,
 }
 
@@ -283,7 +283,7 @@ pub struct Household {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<Units>,
     /// Limited members (outside helpers) may see the household's ratings
-    /// and notes about contractors (D-156; off unless an owner switches it
+    /// and notes about contractors (D-155; off unless an owner switches it
     /// on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited_see_opinions: bool,
@@ -1015,7 +1015,7 @@ pub struct RecallDismissal {
 }
 entity!(RecallDismissal, RecallDismissal);
 
-/// One person's opinion of a contractor (D-156). Its id is worked out from
+/// One person's opinion of a contractor (D-155). Its id is worked out from
 /// the contractor and the person ([`ContractorRating::id_for`]), so the
 /// same person rating from two devices edits one record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1050,7 +1050,7 @@ impl ContractorRating {
     }
 }
 
-/// A household note about a contractor (D-156): shared with the owner and
+/// A household note about a contractor (D-155): shared with the owner and
 /// members, never printed, never sent anywhere but the household's own
 /// end-to-end encrypted sync.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
