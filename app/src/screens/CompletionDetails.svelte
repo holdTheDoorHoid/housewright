@@ -106,7 +106,7 @@
   {#if who === 'new'}
     <label for={`${prefix}-who-new`}>Their name</label>
     <input id={`${prefix}-who-new`} bind:value={newName} autocomplete="off" />
-    <p class="small muted">Add their phone, licence and insurance later on the Contractors page.</p>
+    <p class="small muted">Add their phone, license and insurance later on the Contractors page.</p>
   {/if}
 
   {#if fields.length}

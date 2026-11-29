@@ -244,7 +244,7 @@ fn emergency_section(c: &Ctx<'_>) -> Section {
         Action {
             title: "No power".into(),
             steps: vec![
-                "Are the neighbours dark too? Then report the outage to the electric company.".into(),
+                "Are the neighbors dark too? Then report the outage to the electric company.".into(),
                 format!(
                     "Only your home? Check the panel for a switch that is off or in the middle: push it fully off, then on.{panel}"
                 ),
@@ -261,17 +261,28 @@ fn emergency_section(c: &Ctx<'_>) -> Section {
     s
 }
 
-/// The emergency page must stay one page: very long entries are cut,
-/// with an ellipsis, and the rest of the text is in the binder.
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max - 1).collect();
-        t.push('…');
-        t
+/// Life-safety text is never cut short: paper cannot be expanded, and
+/// "painted bl…" is no help with water on the floor. A crowded page
+/// carries on overleaf instead (see `hw-emergency`).
+///
+/// One bound remains, far above anything a person writes here: the text
+/// comes from the household's shared records, and another device could
+/// write a whole book into one entry and turn the emergency page into
+/// hundreds of sheets (security review of this branch, 2026-11-29). Past
+/// [`EMERGENCY_ENTRY_MAX`] characters an entry ends with a pointer to the
+/// full text, which is still in the binder's own sections.
+fn clip(s: &str, _max: usize) -> String {
+    if s.chars().count() <= EMERGENCY_ENTRY_MAX {
+        return s.to_string();
     }
+    let mut t: String = s.chars().take(EMERGENCY_ENTRY_MAX).collect();
+    t.push_str("… (the rest is further on in this binder)");
+    t
 }
+
+/// The longest one entry on the emergency page may be: about 150 words,
+/// several times the longest real shutoff or contact note.
+const EMERGENCY_ENTRY_MAX: usize = 1000;
 
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
@@ -385,7 +396,7 @@ fn house_section(c: &Ctx<'_>) -> Section {
 fn facts_section(c: &Ctx<'_>) -> Section {
     let mut s = Section::new("facts", "Facts", "Home facts");
     s.push(Block::Note {
-        text: "Quick answers: shutoffs, sizes, paint colours and the like.".into(),
+        text: "Quick answers: shutoffs, sizes, paint colors and the like.".into(),
     });
     let mut any = false;
     for (key, label, _) in housewright_core::facts::GROUPS {
@@ -871,7 +882,7 @@ fn contacts_section(c: &Ctx<'_>) -> Section {
         if let Some(e) = &k.email {
             rows.push(("Email".into(), e.clone()));
         }
-        for (label, cred) in [("Licence", &k.licence), ("Insurance", &k.insurance)] {
+        for (label, cred) in [("License", &k.licence), ("Insurance", &k.insurance)] {
             if let Some(x) = cred {
                 let mut v = x.number.value.clone();
                 if let Some(d) = x.expires {
@@ -1183,7 +1194,7 @@ pub fn sealed_volume(d: &HouseData, edition: Edition, opts: Options) -> Option<D
         {
             krows.push((format!("{}: notes", k.name), n.value.clone()));
         }
-        for (label, cred) in [("licence", &k.licence), ("insurance", &k.insurance)] {
+        for (label, cred) in [("license", &k.licence), ("insurance", &k.insurance)] {
             if let Some(x) = cred
                 && sens(x.number.sensitivity)
             {
@@ -1210,4 +1221,27 @@ pub fn sealed_volume(d: &HouseData, edition: Edition, opts: Options) -> Option<D
         title,
         sections: vec![cover, recovery, codes, accounts, private],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_text_is_whole_unless_it_is_a_book() {
+        // Far longer than the old cut-off of 60 to 140 characters: kept whole.
+        let long =
+            "Main water shutoff: ".to_string() + &"turn the red lever a quarter turn. ".repeat(12);
+        assert!(long.chars().count() > 400);
+        assert_eq!(clip(&long, 80), long);
+        // A whole book in one entry ends with a pointer, not hundreds of pages.
+        let book = "é".repeat(50_000);
+        let cut = clip(&book, 80);
+        assert!(
+            cut.chars().count() < EMERGENCY_ENTRY_MAX + 60,
+            "{}",
+            cut.chars().count()
+        );
+        assert!(cut.ends_with("(the rest is further on in this binder)"));
+    }
 }

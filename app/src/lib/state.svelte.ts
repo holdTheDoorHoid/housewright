@@ -147,15 +147,29 @@ export function refresh(): void {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastAt = 0;
 export function toast(t: Toast, ms = 8000): void {
   app.toast = t;
+  toastAt = Date.now();
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (app.toast = null), ms);
+}
+
+/** A message belongs to the page it was shown on. One raised just before a
+ * screen moves on ("Switched on 2 tasks", then Today) survives the move; one
+ * the person has already seen does not follow them to an unrelated page. */
+export const TOAST_FOLLOWS_MS = 1500;
+export function routeChanged(now = Date.now()): void {
+  if (app.toast && now - toastAt > TOAST_FOLLOWS_MS) {
+    app.toast = null;
+    if (toastTimer) clearTimeout(toastTimer);
+  }
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('hashchange', () => {
     app.route = parse(location.hash);
+    routeChanged();
   });
 }
 

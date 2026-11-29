@@ -1486,7 +1486,7 @@
           <div class="row" role="group" aria-label="Units">
             <span class="small">Lengths in</span>
             <button class:primary={units === 'imperial'} aria-pressed={units === 'imperial'} onclick={() => setUnits('imperial')} disabled={!plan.can_edit}>Feet and inches</button>
-            <button class:primary={units === 'metric'} aria-pressed={units === 'metric'} onclick={() => setUnits('metric')} disabled={!plan.can_edit}>Metres</button>
+            <button class:primary={units === 'metric'} aria-pressed={units === 'metric'} onclick={() => setUnits('metric')} disabled={!plan.can_edit}>Meters</button>
           </div>
           {#if plan.can_edit}
             <form class="row" onsubmit={(e) => { e.preventDefault(); renameFloor((e.currentTarget.elements.namedItem('fname') as HTMLInputElement).value); }}>

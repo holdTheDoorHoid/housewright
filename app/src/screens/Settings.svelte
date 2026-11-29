@@ -284,8 +284,8 @@
   <h2>Your data</h2>
   <p class="muted small">Stored {currentBackend()?.storage() ?? 'on this device'}.</p>
   <p class="muted small">
-    An export is one JSON file with everything, including the full history. It can be restored on a new
-    device or read by other programs (see FILE-FORMAT.md).
+    An export is one file with everything, including the full history. It can be restored on a new
+    device, and its format is published, so other programs can read it too.
   </p>
   <p class="muted small">
     A full backup is one .zip file with the export and every photo and document. Keep it somewhere

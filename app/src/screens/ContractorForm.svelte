@@ -121,11 +121,11 @@
   </div>
 
   <fieldset>
-    <legend>Licence and insurance</legend>
+    <legend>License and insurance</legend>
     <p class="small muted">Worth checking before work starts. With an end date, you get one reminder a month before, if you would hire them again.</p>
     <div class="row two">
       <div>
-        <label for="k-lic">Licence number</label>
+        <label for="k-lic">License number</label>
         <input
           id="k-lic"
           bind:value={licenceNumber}
@@ -134,7 +134,7 @@
         />
       </div>
       <div>
-        <label for="k-lic-exp">Licence ends</label>
+        <label for="k-lic-exp">License ends</label>
         <input id="k-lic-exp" type="date" bind:value={licenceExpires} />
       </div>
     </div>

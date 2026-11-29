@@ -218,8 +218,12 @@ run**. A claim in this document that rests on one of these is marked
   calls, the billing-page link and the refund (`adjustment`) fields are written
   from Paddle's documentation and have never run against Paddle or its sandbox
   (Q-66). The same goes for real Postmark and Twilio.
-- **GitHub settings.** `dependabot.yml` and `CODEOWNERS` do nothing until the
-  owner turns the features on (Q-62).
+- **GitHub settings.** Dependabot's *version* updates began the moment
+  `dependabot.yml` reached `main` (the file alone switches them on; an
+  earlier version of this list said otherwise), and `CODEOWNERS` already asks
+  the owner to review every pull request. Still off until the owner changes
+  the repository's settings (Q-62): Dependabot alerts and security updates,
+  branch and tag protection, and "require review from code owners".
 - **The desktop app.** `the_desktop_database_is_the_users_alone` runs only in
   a desktop build, and the desktop shell is not built by CI or on the machine
   that changed it.
@@ -2405,9 +2409,13 @@ tauri-cli (2.12.6), cargo-deny (0.22.2, through the pinned action), `ruff`
 `distributionSha256Sum`, and the manual Android job validates the wrapper jar.
 The job `deny-app` runs cargo-deny over the app's own lock file (727 packages
 the old job never read), and the `web` job runs `npm audit --omit=dev
---audit-level=high`. Dependabot (weekly, minor and patch grouped) and
-`CODEOWNERS` exist but do nothing until the owner turns the matching GitHub
-features on (Q-62). `library-sync` refuses symbolic links in library files and
+--audit-level=high`. Dependabot's version updates (weekly; minor and patch
+grouped into one pull request per kind of dependency, each major version on
+its own) run from `.github/dependabot.yml` as soon as it is on `main`; they
+only ever open pull requests, which run the whole of CI and merge only when
+someone merges them. `CODEOWNERS` asks the owner to review every pull
+request. Dependabot alerts and security updates, and requiring a code
+owner's review, are repository settings the owner turns on (Q-62). `library-sync` refuses symbolic links in library files and
 `fetch --expect-commit` needs a full 40-character commit; `hw export` writes
 0600, refuses to replace without `--force`, never follows a symbolic link, and
 warns that the file holds sensitive values. `crates/media/tests/ocr_model_hashes.rs`

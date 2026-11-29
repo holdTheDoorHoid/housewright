@@ -1,7 +1,10 @@
 name: CI
 
+# A branch with a pull request is tested once, by the pull request (which
+# tests it merged with main), not a second time for the push itself.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

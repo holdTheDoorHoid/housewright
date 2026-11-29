@@ -148,6 +148,56 @@ describe('Today suggestion card', () => {
     expect(await screen.findByRole('heading', { name: 'Test the sump pump' })).toBeTruthy();
   });
 
+  it('says whose job each task is once two people share the home, and narrows to Mine (P8)', async () => {
+    cleanup();
+    try {
+      localStorage.removeItem('hw-today-mine');
+    } catch {
+      /* no storage */
+    }
+    const people = [
+      { id: 'm1', name: 'Alex', role: 'owner', reminders: {}, is_person: true },
+      { id: 'm2', name: 'Sam', role: 'member', reminders: {}, is_person: true },
+      { id: 'ha', name: 'Home Assistant', role: 'member', reminders: {}, is_person: false },
+    ];
+    app.status = { me: { id: 'm1', name: 'Alex' } } as never;
+    const fake = new FakeBackend({
+      today: () =>
+        today({
+          tasks: [
+            card({ id: 'a', title: 'Test the smoke alarm', owner_id: 'm1', owner_name: 'Alex' }),
+            card({ id: 'b', title: 'Clean the gutters', owner_id: 'm2', owner_name: 'Sam' }),
+          ],
+        }),
+      members: () => people,
+    });
+    useBackend(fake);
+    render(Today);
+    await waitFor(() => expect(screen.getAllByTestId('task-owner').map((e) => e.textContent)).toEqual(['· You', '· Sam']));
+    await fireEvent.click(screen.getByRole('button', { name: 'Mine' }));
+    expect(screen.queryByText('Clean the gutters')).toBeNull();
+    expect(screen.getByText('Test the smoke alarm')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Everyone' }));
+    expect(screen.getByText('Clean the gutters')).toBeTruthy();
+    app.status = null;
+  });
+
+  it('shows no names when one person lives alone (the Home Assistant bridge is not a person)', async () => {
+    cleanup();
+    const fake = new FakeBackend({
+      today: () => today(),
+      members: () => [
+        { id: 'm1', name: 'Alex', role: 'owner', reminders: {}, is_person: true },
+        { id: 'ha', name: 'Home Assistant', role: 'member', reminders: {}, is_person: false },
+      ],
+    });
+    useBackend(fake);
+    render(Today);
+    await screen.findByText('Test the smoke alarm');
+    expect(screen.queryByTestId('task-owner')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mine' })).toBeNull();
+  });
+
   it('says quietly when tasks could not be shown, and only then', async () => {
     useBackend(new FakeBackend({ today: () => today() }));
     const { unmount } = render(Today);

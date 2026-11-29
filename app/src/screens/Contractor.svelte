@@ -127,9 +127,9 @@
     {#if c.service_area}<p class="small muted">Works in: {c.service_area}</p>{/if}
     {#if c.emergency}<p class="small"><span class="pill">Emergency</span> Listed on the binder's first page.</p>{/if}
 
-    <h2>Licence and insurance</h2>
+    <h2>License and insurance</h2>
     <dl class="pairs">
-      <dt>Licence</dt>
+      <dt>License</dt>
       <dd data-testid="licence">
         {#if c.licence}
           {c.licence.number ?? 'Hidden'}{#if c.licence.expires}, ends {date(c.licence.expires)}{/if}

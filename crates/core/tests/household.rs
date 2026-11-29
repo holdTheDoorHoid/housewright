@@ -211,7 +211,7 @@ fn complete_snooze_void_and_audit() {
     assert!(
         texts
             .iter()
-            .any(|t| t == &"Alex added item 'Hall smoke alarm'")
+            .any(|t| t == &"Alex added thing 'Hall smoke alarm'")
     );
     // Values never appear in the audit trail.
     assert!(!texts.iter().any(|t| t.contains("1 Example St")));

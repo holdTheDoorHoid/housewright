@@ -188,6 +188,9 @@ pub struct MemberDto {
     pub name: String,
     pub role: Role,
     pub reminders: ReminderPrefs,
+    /// A person, not a device that acts for people (the Home Assistant
+    /// bridge, D-122). Today shows owners only when two or more people share.
+    pub is_person: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
