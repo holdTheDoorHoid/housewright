@@ -4,6 +4,9 @@
 # double braces are the owner's to fill in (docs/GO-LIVE.md).
 
 public_url = "https://{{HOSTING_DOMAIN}}"
+# Fake providers (nothing sent or charged) on a public address need this
+# (review HO-15). Never on the live server.
+# test_mode = false
 seller_name = "{{SELLER_NAME}}"
 support_email = "{{SUPPORT_EMAIL}}"
 from_email = "Housewright <{{FROM_EMAIL}}>"
@@ -46,6 +49,24 @@ adds_per_household_day = 10
 signin_mail_per_mailbox_hour = 10
 signin_mail_per_mailbox_day = 30
 daily_signin_mail = 50000
+# One network's share of the day's sign-in e-mail (review HO-7).
+signin_mail_per_network_day = 200
+# Reminders (review HO-3): per destination and household a day, and the
+# whole service's e-mail and push a day (an ALERT when reached).
+reminders_per_destination_day = 50
+reminders_per_household_day = 200
+daily_reminder_mail = 20000
+daily_push = 100000
+# "Download everything" (review HO-2): streams at once (one per household)
+# and how long a download may stall before it is ended.
+archive_streams = 4
+archive_stall_seconds = 60
+# New free trials a day, and free-disk marks below which trials, then
+# everyone, can no longer add data (review HO-5; ALERTs). The trial quota
+# itself is plan.trial_gb (Owner, D-201).
+daily_new_trials = 300
+trial_min_free_gb = 10
+min_free_gb = 2
 
 # What the app shows. Must say the same as the prices in Paddle.
 [prices]
@@ -64,7 +85,7 @@ push = "webpush"     # or "fake"
 # outbox = "/var/lib/housewright/outbox"   # where fakes write what they would send
 
 [paddle]
-environment = "sandbox"   # "live" only after the go-live checklist
+environment = "sandbox"   # or "live" (only after the go-live checklist); nothing else
 api_key_file = "/run/credentials/housewright-hosted.service/paddle-api-key"
 webhook_secret_file = "/run/credentials/housewright-hosted.service/paddle-webhook-secret"
 price_month = "{{PADDLE_PRICE_MONTH}}"
