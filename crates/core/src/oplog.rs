@@ -20,7 +20,8 @@
 //! * Field ops aimed at append-only kinds, `$record` aimed at ordinary kinds and
 //!   unknown `$` fields are logged and ignored, deterministically.
 //! * **Refused** ([`op_problem`]): an op whose value is nested deeper than
-//!   [`MAX_VALUE_DEPTH`]. Such an op is not applied and not logged,
+//!   [`MAX_VALUE_DEPTH`], or an attachment record whose hashes are not
+//!   hashes or whose media type is not one the app makes. Such an op is not applied and not logged,
 //!   wherever it comes from (made here, synced or imported). The rule looks
 //!   only at the op itself, never at what the device already holds or at
 //!   its clock, so every device refuses exactly the same ops and devices
@@ -31,7 +32,7 @@ use serde_json::Value;
 
 use crate::hlc::Hlc;
 use crate::ids::{MemberId, OpId};
-use crate::model::EntityKind;
+use crate::model::{ATTACHMENT_MEDIA_TYPES, EntityKind};
 
 /// The field name of a whole-record write on an append-only kind.
 pub const RECORD_FIELD: &str = "$record";
@@ -85,6 +86,38 @@ pub fn op_problem(op: &Op) -> Option<String> {
     if value_depth(&op.value) > MAX_VALUE_DEPTH {
         return Some(format!(
             "a value nested more than {MAX_VALUE_DEPTH} levels deep"
+        ));
+    }
+    if op.kind == EntityKind::Attachment
+        && op.field == RECORD_FIELD
+        && let Value::Object(record) = &op.value
+    {
+        return attachment_problem(record);
+    }
+    None
+}
+
+/// What is wrong with an attachment record, if anything: its file and
+/// thumbnail must be named by SHA-256 hashes (file sync and the binder use
+/// them as names; review findings SY-3 and CO-7), and its media type must
+/// be one the app itself makes (the web app opens a file by this type;
+/// review finding WE-1).
+pub fn attachment_problem(record: &serde_json::Map<String, Value>) -> Option<String> {
+    let is_hash = |v: &Value| v.as_str().is_some_and(crate::blobs::is_hash);
+    if !record.get("sha256").is_some_and(is_hash) {
+        return Some("an attachment's sha256 must be 64 lowercase hex characters".into());
+    }
+    if record
+        .get("thumb_sha256")
+        .is_some_and(|t| !t.is_null() && !is_hash(t))
+    {
+        return Some("an attachment's thumb_sha256 must be 64 lowercase hex characters".into());
+    }
+    let media = record.get("media_type").and_then(Value::as_str);
+    if !media.is_some_and(|m| ATTACHMENT_MEDIA_TYPES.contains(&m)) {
+        return Some(format!(
+            "an attachment's media type must be one of {}",
+            ATTACHMENT_MEDIA_TYPES.join(", ")
         ));
     }
     None

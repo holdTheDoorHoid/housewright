@@ -185,3 +185,119 @@ fn co2_backup_that_would_not_restore_is_reported_at_once() {
     drop(s);
     remove_db(&path);
 }
+
+fn attachment_record(id: &str, about: &str, sha: &str, thumb: Option<&str>, media: &str) -> Value {
+    let mut v = json!({
+        "id": id, "sha256": sha, "name": "Furnace receipt.pdf", "media_type": media,
+        "size": 10, "kind": "receipt", "about": {"kind": "household", "id": about},
+    });
+    if let Some(t) = thumb {
+        v["thumb_sha256"] = json!(t);
+    }
+    v
+}
+
+const HASH: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+/// CO-7, SY-3, WE-1: an attachment record from another device whose hashes
+/// are not hashes, or whose media type is not one the app makes, is
+/// refused; a genuine one is kept. Devices applying them in either order
+/// end the same.
+#[test]
+fn co7_sy3_we1_malformed_synced_attachments_are_refused() {
+    let (mut a, h) = household_store();
+    let hid = h.id.to_string();
+    let rec = |sha: &str, thumb: Option<&str>, media: &str| {
+        let id = uuid::Uuid::now_v7().to_string();
+        let v = attachment_record(&id, &hid, sha, thumb, media);
+        (
+            id.clone(),
+            remote(EntityKind::Attachment, &id, "$record", v),
+        )
+    };
+    let bad = [
+        rec("x", None, "image/jpeg"),
+        rec(HASH, Some("0"), "image/jpeg"),
+        rec(HASH, None, "text/html"),
+        rec(HASH, None, "image/svg+xml"),
+        rec(HASH, None, "application/xhtml+xml"),
+        rec(HASH, None, "application/vnd.android.package-archive"),
+    ];
+    let good = rec(HASH, Some(HASH), "image/jpeg");
+    let mut ops: Vec<Op> = bad.iter().map(|(_, o)| o.clone()).collect();
+    ops.push(good.1.clone());
+    let r = a.apply_synced_ops(&ops, NOW_MS).unwrap();
+    assert_eq!((r.applied, r.rejected), (1, bad.len()));
+    let kept: Vec<Attachment> = a.list().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id.to_string(), good.0);
+    for (id, _) in &bad {
+        assert!(a.raw(EntityKind::Attachment, id).unwrap().is_none());
+    }
+
+    // Another device getting the same ops the other way round.
+    let mut b = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let mut all = a.ops().unwrap();
+    all.extend(ops.iter().cloned());
+    all.reverse();
+    b.apply_synced_ops(&all, NOW_MS).unwrap();
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+/// WE-1: an HTML "attachment" in an imported file never lands either.
+#[test]
+fn we1_html_attachment_in_an_imported_file_never_lands() {
+    let (s, h) = household_store();
+    let mut e = export::export(&s).unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let v = attachment_record(&id, &h.id.to_string(), HASH, None, "text/html");
+    e.operations
+        .push(remote(EntityKind::Attachment, &id, "$record", v.clone()));
+    e.entities.insert(
+        EntityKind::Attachment,
+        vec![serde_json::from_value(json!({"id": id, "data": v})).unwrap()],
+    );
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let _ = export::import(&mut fresh, &e, None);
+    assert!(fresh.list::<Attachment>().unwrap().is_empty());
+    assert!(fresh.raw(EntityKind::Attachment, &id).unwrap().is_none());
+
+    // Written without history, it is refused outright.
+    e.operations.clear();
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = export::import(&mut fresh, &e, None).unwrap_err();
+    assert!(err.to_string().contains("media type"), "{err}");
+}
+
+/// SY-3: an attachment stored before records were checked, naming a file
+/// by something that is not a hash, no longer reaches file sync or the
+/// backup.
+#[test]
+fn sy3_old_bad_attachment_hashes_are_not_referenced() {
+    let path = temp_db("sy3");
+    let hid = {
+        let mut s = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+        s.init_household("Home", "Alex", "UTC")
+            .unwrap()
+            .0
+            .id
+            .to_string()
+    };
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let id = uuid::Uuid::now_v7().to_string();
+        let v = attachment_record(&id, &hid, "0", Some(HASH), "image/jpeg");
+        c.execute(
+            "INSERT INTO attachment (id, data) VALUES (?1, ?2)",
+            [id, v.to_string()],
+        )
+        .unwrap();
+    }
+    let s = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+    assert_eq!(s.list::<Attachment>().unwrap().len(), 1);
+    let refs = housewright_core::blobs::referenced(&s).unwrap();
+    assert_eq!(refs.into_iter().collect::<Vec<_>>(), vec![HASH.to_string()]);
+    backup::write(&s, &MemoryBlobs::default()).unwrap();
+    drop(s);
+    remove_db(&path);
+}
