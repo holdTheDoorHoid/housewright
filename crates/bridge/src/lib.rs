@@ -30,9 +30,9 @@ use housewright_core::schedule::{Schedule, TaskState, civil_date, valid_event_na
 use housewright_core::store::{Store, SystemClock, WallClock};
 use housewright_crypto::roster::DeviceRole;
 use housewright_sync::native::UreqTransport;
+use jiff::Span;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::Span;
 use serde_json::{Value, json};
 
 pub use dto::*;

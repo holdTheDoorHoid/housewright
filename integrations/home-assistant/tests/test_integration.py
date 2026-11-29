@@ -425,6 +425,12 @@ async def test_diagnostics_are_redacted(hass: HomeAssistant, bridge: Bridge) -> 
     ):
         assert secret not in text, secret
     assert diag["tasks"] and diag["tasks"][0]["state"]
+    # Warnings and sync errors are free text (they can name the server or
+    # the household): never copied out.
+    from homeassistant.components.diagnostics import REDACTED
+
+    assert diag["status"]["warnings"] == REDACTED
+    assert diag["status"]["sync"]["last_error"] in (None, REDACTED)
 
 
 async def test_bridge_matches_the_shared_schema(bridge: Bridge) -> None:

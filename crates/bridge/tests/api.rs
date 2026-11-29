@@ -706,7 +706,14 @@ async fn device_matching_does_not_reveal_a_sensitive_thing() {
     let (s, _) = demo();
     // The demo's safe: no make, no model.
     let probe = json!({"devices": [{"id": "x", "name": "secret-safe-name"}]});
-    let (st, m) = send(&s, "POST", "/api/v1/devices/match", Some(TOKEN), probe.clone()).await;
+    let (st, m) = send(
+        &s,
+        "POST",
+        "/api/v1/devices/match",
+        Some(TOKEN),
+        probe.clone(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{m}");
     assert_eq!(m[0]["existing_item"], Value::Null, "{m}");
     let (st, out) = send(
@@ -781,4 +788,64 @@ fn data_folder_and_token_are_private_from_the_start() {
     drop(Bridge::open(&dir2).unwrap());
     assert_eq!(mode(&dir2), 0o700);
     let _ = std::fs::remove_dir_all(&top);
+}
+
+/// The local API's server closes a connection that never finishes its
+/// headers, and serves at most so many connections at once (security
+/// review BR-7).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_or_many_connections_cannot_starve_the_bridge() {
+    use housewright_bridge::http::{Limits, serve};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    async fn start(limits: Limits) -> std::net::SocketAddr {
+        let (s, _) = demo();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(serve(l, router(s), limits, std::future::pending()));
+        addr
+    }
+    async fn health(c: &mut TcpStream) -> String {
+        c.write_all(b"GET /api/v1/health HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 512];
+        let n = c.read(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+    // Half a request line, then nothing: closed after the timeout.
+    let addr = start(Limits {
+        max_connections: 4,
+        header_timeout: Duration::from_millis(300),
+    })
+    .await;
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET /api/v1/hea").await.unwrap();
+    let mut buf = [0u8; 64];
+    let r = tokio::time::timeout(Duration::from_secs(5), slow.read(&mut buf)).await;
+    assert!(
+        matches!(r, Ok(Ok(_)) | Ok(Err(_))),
+        "a connection that never finished its headers was kept open"
+    );
+    // Two connections at most: a third waits until one goes away.
+    let addr = start(Limits {
+        max_connections: 2,
+        header_timeout: Duration::from_secs(30),
+    })
+    .await;
+    let mut a = TcpStream::connect(addr).await.unwrap();
+    assert!(health(&mut a).await.contains("200 OK"));
+    let b = TcpStream::connect(addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    let waiting = tokio::time::timeout(Duration::from_millis(500), health(&mut c)).await;
+    assert!(waiting.is_err(), "a third connection was served at once");
+    drop(b);
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf))
+        .await
+        .expect("served once a slot was free")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("200 OK"));
 }

@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use housewright_bridge::http::{Shared, router, stored_token, sync_loop};
+use housewright_bridge::http::{
+    Limits, Shared, router, serve as serve_api, stored_token, sync_loop,
+};
 use housewright_bridge::{Bridge, PairIn};
 
 /// Housewright bridge for Home Assistant: a household device with a small
@@ -177,23 +179,21 @@ async fn serve(dir: &std::path::Path, listen: SocketAddr, token: Option<String>,
     let l = tokio::net::TcpListener::bind(listen)
         .await
         .unwrap_or_else(|e| fail(format!("listening on {listen}: {e}")));
-    axum::serve(l, router(shared))
-        .with_graceful_shutdown(async {
-            let ctrl_c = async {
-                let _ = tokio::signal::ctrl_c().await;
-            };
-            #[cfg(unix)]
-            let term = async {
-                if let Ok(mut s) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    s.recv().await;
-                }
-            };
-            #[cfg(not(unix))]
-            let term = std::future::pending::<()>();
-            tokio::select! { _ = ctrl_c => {}, _ = term => {} }
-        })
-        .await
-        .unwrap_or_else(|e| fail(e));
+    serve_api(l, router(shared), Limits::default(), async {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let term = async {
+            if let Ok(mut s) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                s.recv().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    })
+    .await;
 }

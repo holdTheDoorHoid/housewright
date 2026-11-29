@@ -1558,6 +1558,8 @@ dependencies = [
  "housewright-server",
  "housewright-sync",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "serde",
  "serde_json",

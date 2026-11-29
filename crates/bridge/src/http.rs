@@ -124,9 +124,7 @@ pub fn stored_token(dir: &Path) -> Result<String, String> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o
-        .open(&p)
-        .map_err(|e| format!("writing the token: {e}"))?;
+    let mut f = o.open(&p).map_err(|e| format!("writing the token: {e}"))?;
     use std::io::Write;
     f.write_all(format!("{t}\n").as_bytes())
         .and_then(|_| f.sync_all())
@@ -171,11 +169,20 @@ async fn with<T: Send + 'static>(
         f(&mut g)
     })
     .await
-    .map_err(|e| Failure(ApiError::internal(e.to_string())))?;
+    .map_err(join_failed)?;
     if changes && out.is_ok() {
         s.changed.notify_one();
     }
     Ok(Json(out?))
+}
+
+/// A request that failed inside the bridge (a panic). What went wrong goes
+/// to the log, never into the answer: a panic message can hold data.
+pub(crate) fn join_failed(e: tokio::task::JoinError) -> Failure {
+    eprintln!("housewright-bridge: a request failed inside the bridge: {e}");
+    Failure(ApiError::internal(
+        "Something went wrong inside the bridge. Its log has the details.".to_string(),
+    ))
 }
 
 async fn auth(State(s): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
@@ -331,6 +338,77 @@ pub fn router(s: Shared) -> Router {
         .with_state(s)
 }
 
+/// Limits for the local API's server.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Connections served at once; more wait until one closes.
+    pub max_connections: u32,
+    /// A connection that has not sent a whole request head in this time
+    /// (or sits idle this long between requests) is closed.
+    pub header_timeout: std::time::Duration,
+}
+
+impl Default for Limits {
+    /// Home Assistant uses a handful of connections and sends each
+    /// request at once; 64 and 30 seconds leave room for many times that.
+    fn default() -> Self {
+        Self {
+            max_connections: 64,
+            header_timeout: std::time::Duration::from_secs(30),
+        }
+    }
+}
+
+/// Serve `app` on `listener` (HTTP/1.1) until `shutdown` finishes, then
+/// give requests in progress a few seconds to end.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limits: Limits,
+    shutdown: impl std::future::Future<Output = ()> + Send,
+) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(
+        limits.max_connections.max(1) as usize
+    ));
+    tokio::pin!(shutdown);
+    loop {
+        let slot = tokio::select! {
+            s = slots.clone().acquire_owned() => match s {
+                Ok(s) => s,
+                Err(_) => break,
+            },
+            _ = &mut shutdown => break,
+        };
+        let stream = tokio::select! {
+            r = listener.accept() => match r {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    // Out of file handles and the like: wait a little.
+                    eprintln!("housewright-bridge: accepting a connection: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            _ = &mut shutdown => break,
+        };
+        let service = hyper_util::service::TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            let _slot = slot;
+            let mut b = hyper::server::conn::http1::Builder::new();
+            b.timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(limits.header_timeout);
+            let _ = b
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
+        });
+    }
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        slots.acquire_many(limits.max_connections.max(1)),
+    )
+    .await;
+}
+
 /// Sync every `every`, and soon after each change.
 pub async fn sync_loop(s: Shared, every: std::time::Duration) {
     loop {
@@ -346,5 +424,25 @@ pub async fn sync_loop(s: Shared, every: std::time::Duration) {
             b.lock().unwrap_or_else(|p| p.into_inner()).sync_quietly();
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    /// A panic's message stays in the log (security review BR-7).
+    #[tokio::test]
+    async fn a_panic_message_never_reaches_the_answer() {
+        let e = tokio::task::spawn_blocking(|| panic!("SECRET-IN-A-PANIC"))
+            .await
+            .unwrap_err();
+        let r = join_failed(e).into_response();
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(text.contains("internal"), "{text}");
     }
 }
