@@ -377,7 +377,13 @@ impl HostedConfig {
             from_email: d_from(),
             plan: PlanConfig::default(),
             caps: CapsConfig::default(),
-            limits: LimitsConfig::default(),
+            // No free-disk marks in tests and demos (review HO-5): the
+            // machine's own free space must not decide what a test sees.
+            limits: LimitsConfig {
+                trial_min_free_gb: 0,
+                min_free_gb: 0,
+                ..LimitsConfig::default()
+            },
             prices: PriceLabels::default(),
             providers: ProviderChoice {
                 billing: "fake".into(),

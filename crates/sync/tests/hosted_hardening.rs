@@ -748,7 +748,10 @@ fn ho5_one_trial_per_mailbox_and_a_daily_ceiling() {
 #[test]
 fn ho5_a_nearly_full_disk_refuses_trials_first() {
     let free = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
-    let lab = Lab::hosted("ho5-disk", |_| {});
+    let lab = Lab::hosted("ho5-disk", |c| {
+        c.limits.trial_min_free_gb = 10;
+        c.limits.min_free_gb = 2;
+    });
     {
         let f = free.clone();
         let mut g = lab.hosted.lock().unwrap();
@@ -885,4 +888,168 @@ fn ho7_web_pages_cannot_start_sign_ins() {
         b"",
     );
     assert!(allowed(&r));
+}
+
+// -- HO-8 ----------------------------------------------------------------------
+
+/// Junk tickets from many addresses cannot use up real downloads.
+#[test]
+fn ho8_bad_tickets_cannot_block_real_downloads() {
+    let lab = Lab::hosted("ho8", |_| {});
+    behind_proxy(&lab);
+    let (mut d, _) = hosted_household(&lab, "Pat", "pat@example.org");
+    d.sync();
+    for i in 0..2000u32 {
+        let ip = format!("10.{}.{}.1", i % 200 / 100, i % 100);
+        let r = raw(
+            &lab,
+            "GET",
+            &format!("/v1/archive/not-a-ticket-{i}"),
+            &[("x-forwarded-for", &ip)],
+            b"",
+        );
+        assert!(r.status == 404 || r.status == 429, "{}", r.status);
+    }
+    let t = d.client.archive_ticket(&d.store).unwrap();
+    let path = &t.url[t.url.find("/v1/archive/").unwrap()..];
+    let r = raw(
+        &lab,
+        "GET",
+        path,
+        &[("x-forwarded-for", "203.0.113.9")],
+        b"",
+    );
+    assert_eq!(r.status, 200);
+    assert!(r.body.len() > 1024);
+}
+
+// -- HO-9 ----------------------------------------------------------------------
+
+/// A payment that arrives while a lapsed household is being deleted is
+/// answered "try again"; the retry, after the deletion, restores it as a
+/// fresh household. Deletion clears the subscription.
+#[test]
+fn ho9_a_payment_during_deletion_is_retried_not_lost() {
+    let lab = Lab::hosted("ho9", |_| {});
+    let (mut d, s) = hosted_household(&lab, "Pat", "pat@example.org");
+    let r = household_ref(&lab, "pat@example.org");
+    let txn = checkout_ref(&lab, &mut d, &s, "month");
+    let pay = |id: &str, at: &str| {
+        sub_event(
+            id,
+            "subscription.updated",
+            sub_data("sub_pat", Some(&txn), "ctm_x", "active", at),
+            at,
+        )
+    };
+    assert_eq!(
+        webhook(&lab, &pay("evt_ho9_1", "2027-01-15T10:00:00Z")).status,
+        200
+    );
+    // Lapsed long ago; the deletion tick has claimed it.
+    accounts_db(&lab)
+        .execute(
+            "UPDATE households SET state = 'deleting', delete_at_ms = 0 WHERE ref = ?1",
+            [&r],
+        )
+        .unwrap();
+    let again = pay("evt_ho9_2", "2027-01-15T11:00:00Z");
+    assert_eq!(webhook(&lab, &again).status, 503);
+    lab.tick();
+    assert_eq!(plan_state(&lab, "pat@example.org"), "deleted");
+    let sub: Option<String> = accounts_db(&lab)
+        .query_row(
+            "SELECT subscription FROM households WHERE ref = ?1",
+            [&r],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(sub, None);
+    // Paddle retries the same event: now it applies.
+    assert_eq!(webhook(&lab, &again).status, 200);
+    assert_eq!(plan_state(&lab, "pat@example.org"), "active");
+}
+
+// -- HO-10 ---------------------------------------------------------------------
+
+/// Checkouts are reused within the hour and capped per account a day.
+#[test]
+fn ho10_checkouts_are_reused_and_capped() {
+    let lab = Lab::hosted("ho10", |_| {});
+    let (mut d, s) = hosted_household(&lab, "Pat", "pat@example.org");
+    let n = |lab: &Lab| {
+        lab.outbox()
+            .items()
+            .iter()
+            .filter(|i| i.kind == "billing" && i.subject == "checkout")
+            .count()
+    };
+    let a = d.client.checkout(URL, &s, "month").unwrap();
+    let b = d.client.checkout(URL, &s, "month").unwrap();
+    assert_eq!(a, b);
+    assert_eq!(n(&lab), 1, "one transaction at the payment service");
+    for _ in 0..9 {
+        lab.clock.advance(61 * MIN);
+        d.client.checkout(URL, &s, "month").unwrap();
+    }
+    lab.clock.advance(61 * MIN);
+    let e = d.client.checkout(URL, &s, "month").unwrap_err();
+    assert_eq!(e.code(), "rate_limited");
+}
+
+// -- HO-11 ---------------------------------------------------------------------
+
+/// Wrong codes are counted per mailbox and day, over all its sign-ins.
+#[test]
+fn ho11_wrong_codes_are_capped_per_mailbox() {
+    let lab = Lab::hosted("ho11", |c| {
+        c.limits.signin_mail_per_mailbox_hour = 100;
+        c.limits.signin_mail_per_mailbox_day = 100;
+    });
+    behind_proxy(&lab);
+    let mut wrong = 0;
+    for i in 0..11 {
+        let r = post_from(
+            &lab,
+            &format!("198.51.{i}.1"),
+            "/v1/account/signin",
+            json!({"email": "pat@example.org"}),
+        );
+        let st = j(&r);
+        for _ in 0..5 {
+            let r = post(
+                &lab,
+                "/v1/account/signin/code",
+                json!({"signin": st["signin"], "poll_secret": st["poll_secret"], "code": "AAAA-AAAA"}),
+            );
+            if r.status == 401 {
+                wrong += 1;
+            }
+        }
+    }
+    assert_eq!(wrong, 50, "the mailbox's day");
+    // The right code is refused too, today; the link still works.
+    let r = post_from(
+        &lab,
+        "203.0.113.99",
+        "/v1/account/signin",
+        json!({"email": "pat@example.org"}),
+    );
+    let st = j(&r);
+    let m = emails_to(&lab, "pat@example.org").pop().unwrap();
+    let at = m.text.find("type this code in the app: ").unwrap() + 27;
+    let code = &m.text[at..at + 9];
+    let r = post(
+        &lab,
+        "/v1/account/signin/code",
+        json!({"signin": st["signin"], "poll_secret": st["poll_secret"], "code": code}),
+    );
+    assert_eq!(j(&r)["state"], "expired");
+    let t = link_token(&lab, "pat@example.org");
+    let r = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": st["match_number"]}),
+    );
+    assert_eq!(r.status, 200);
 }

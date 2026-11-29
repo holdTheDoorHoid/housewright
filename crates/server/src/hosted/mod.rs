@@ -302,7 +302,10 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
          -- One free trial per mailbox, remembered after the account is
          -- deleted (review HO-5): only a keyed hash of the mailbox.
          CREATE TABLE IF NOT EXISTS trials (mailbox TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);",
-    )
+    )?;
+    // The checkout's address, to offer an open one again (review HO-10).
+    let _ = conn.execute("ALTER TABLE checkouts ADD COLUMN url TEXT", []);
+    Ok(())
 }
 
 /// A line for the operator: every alert starts `housewright-server:

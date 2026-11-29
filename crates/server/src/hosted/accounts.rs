@@ -41,6 +41,9 @@ type R<T> = Result<T, ApiErr>;
 const SIGNIN_MS: u64 = 15 * 60 * 1000;
 const SESSION_MS: u64 = 90 * 86_400_000;
 const CODE_TRIES: i64 = 5;
+/// Wrong sign-in codes one mailbox may see in a UTC day (review HO-11).
+/// A person mistyping needs a handful; 50 is ten whole sign-ins' worth.
+const WRONG_CODES_PER_MAILBOX_DAY: u32 = 50;
 /// Wrong numbers typed on the sign-in page before the link dies.
 const PAGE_TRIES: i64 = 3;
 /// Sign-in links that may wait, unused, for one mailbox from one source;
@@ -367,19 +370,28 @@ pub async fn signin_confirm(
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninConfirm = json(&body)?;
-    let (id, want, tries) = pending_by_token(h, &req.token, s.now())?;
+    let (id, want, _) = pending_by_token(h, &req.token, s.now())?;
     let typed: String = req
         .match_number
         .chars()
         .filter(|c| c.is_ascii_digit())
         .collect();
-    if tries >= PAGE_TRIES || !same(&typed, &want) {
+    // The try is taken before comparing, in one statement (review HO-11).
+    let reserved = h.db().execute(
+        "UPDATE signins SET page_attempts = page_attempts + 1 WHERE id = ?1 AND state = 'pending' AND page_attempts < ?2",
+        params![id, PAGE_TRIES],
+    )?;
+    if reserved == 0 {
+        return Err(no_link());
+    }
+    let tries: i64 = h.db().query_row(
+        "SELECT page_attempts FROM signins WHERE id = ?1",
+        [&id],
+        |r| r.get(0),
+    )?;
+    if !same(&typed, &want) {
         let conn = h.db();
-        conn.execute(
-            "UPDATE signins SET page_attempts = page_attempts + 1 WHERE id = ?1",
-            [&id],
-        )?;
-        if tries + 1 >= PAGE_TRIES {
+        if tries >= PAGE_TRIES {
             conn.execute(
                 "UPDATE signins SET state = 'cancelled', token_hash = NULL WHERE id = ?1",
                 [&id],
@@ -529,11 +541,46 @@ pub async fn signin_code(
         let req: SigninPoll = json(&body)?;
         let now = s.now();
         let (state, attempts, code_hash) = check_poll(h, &req, now)?;
-        if !matches!(state.as_str(), "pending" | "approved") || attempts >= CODE_TRIES {
-            return Ok(Json(SigninState {
+        let expired = || {
+            Ok(Json(SigninState {
                 state: "expired".into(),
                 session: None,
-            }));
+            }))
+        };
+        if !matches!(state.as_str(), "pending" | "approved") || attempts >= CODE_TRIES {
+            return expired();
+        }
+        // Wrong codes per mailbox and day (review HO-11): each sign-in
+        // allows five, and sign-ins can be started without limit, so the
+        // mailbox has its own ceiling. Past it codes are refused for the
+        // day; the e-mailed link still works.
+        let email: String = h.db().query_row(
+            "SELECT email FROM signins WHERE id = ?1",
+            [&req.signin],
+            |r| r.get(0),
+        )?;
+        let fails = format!("codefail:{}", h.keyed(&mailbox_key(&email)));
+        let failed_today: i64 = h
+            .db()
+            .query_row(
+                "SELECT count FROM counters WHERE key = ?1 AND day = ?2",
+                params![fails, plans::day_of(now)],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if failed_today >= WRONG_CODES_PER_MAILBOX_DAY as i64 {
+            return expired();
+        }
+        // The try is taken before the code is compared, in one statement
+        // (review HO-11): concurrent guesses cannot all pass a check made
+        // before any of them is counted.
+        let reserved = h.db().execute(
+            "UPDATE signins SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2",
+            params![req.signin, CODE_TRIES],
+        )?;
+        if reserved == 0 {
+            return expired();
         }
         let typed = hash(&format!(
             "{}:{}",
@@ -541,10 +588,7 @@ pub async fn signin_code(
             code_key(req.code.as_deref().unwrap_or(""))
         ));
         if !same(&typed, &code_hash) {
-            h.db().execute(
-                "UPDATE signins SET attempts = attempts + 1 WHERE id = ?1",
-                [&req.signin],
-            )?;
+            plans::bump_if_under(&h.db(), &fails, now, u32::MAX)?;
             return Err(ApiErr::new(
                 StatusCode::UNAUTHORIZED,
                 "wrong_code",
@@ -758,6 +802,30 @@ fn provider_err(e: String) -> ApiErr {
     )
 }
 
+/// Requests that call the payment service, per account (review HO-10).
+const CHECKOUTS_PER_DAY: u32 = 10;
+const PORTALS_PER_HOUR: u32 = 30;
+const BILLING_CHANGES_PER_DAY: u32 = 20;
+
+/// Spend one of the account's own allowance for `what` (a day's, or this
+/// hour's), or refuse: nobody else's requests count against it.
+fn account_cap(h: &Hosted, a: &Account, what: &str, limit: u32, now: u64, hourly: bool) -> R<()> {
+    let key = if hourly {
+        format!("acct:{what}:{}:{}", a.id, now / 3_600_000)
+    } else {
+        format!("acct:{what}:{}", a.id)
+    };
+    if plans::bump_if_under(&h.db(), &key, now, limit)? {
+        Ok(())
+    } else {
+        Err(ApiErr::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "That has been asked for many times already. Please try again later.",
+        ))
+    }
+}
+
 /// `POST /v1/account/checkout`: `month`, `year`, or a top-up (`texts`,
 /// `labels`).
 pub async fn checkout(
@@ -787,6 +855,24 @@ pub async fn checkout(
             "texts" | "labels" => {}
             _ => return Err(ApiErr::bad("unknown plan")),
         }
+        // A plan checkout opened in the last hour is offered again rather
+        // than a new one made (review HO-10): pressing the button twice
+        // makes one transaction at the payment service.
+        if matches!(req.plan.as_str(), "month" | "year") {
+            let open: Option<String> = h
+                .db()
+                .query_row(
+                    "SELECT url FROM checkouts WHERE household = ?1 AND what = ?2 AND created_ms > ?3 AND url IS NOT NULL
+                     ORDER BY created_ms DESC LIMIT 1",
+                    params![p.r#ref, req.plan, s.now().saturating_sub(3_600_000) as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(url) = open {
+                return Ok(Json(OpenUrl { url }));
+            }
+        }
+        account_cap(h, &a, "checkout", CHECKOUTS_PER_DAY, s.now(), false)?;
         // The household's customer at the payment service is made by the
         // server, from the account's verified address, and named on every
         // checkout (review HO-4): the payer never types an address there
@@ -823,8 +909,8 @@ pub async fn checkout(
         // The server's own record of what this checkout is for; events
         // are matched against it, not against their custom data (M2).
         h.db().execute(
-            "INSERT OR REPLACE INTO checkouts (id, household, what, created_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![c.reference, p.r#ref, req.plan, s.now() as i64],
+            "INSERT OR REPLACE INTO checkouts (id, household, what, created_ms, url) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![c.reference, p.r#ref, req.plan, s.now() as i64, c.url],
         )?;
         Ok(Json(OpenUrl { url: c.url }))
     })
@@ -853,6 +939,7 @@ pub async fn blocks(State(s): State<AppState>, headers: HeaderMap, body: Bytes) 
         ) else {
             return Err(ApiErr::conflict("Extra storage needs a paid plan."));
         };
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         h.providers
             .billing
             .set_blocks(sub, p.period.as_deref().unwrap_or("month"), n)
@@ -870,6 +957,7 @@ pub async fn portal(State(s): State<AppState>, headers: HeaderMap) -> R<Json<Ope
         let h = hosted(&s)?;
         let a = account_of(&s, &headers)?;
         let p = need_plan(h, &a)?;
+        account_cap(h, &a, "portal", PORTALS_PER_HOUR, s.now(), true)?;
         let (Some(customer), Some(sub)) = (p.customer, p.subscription) else {
             return Err(ApiErr::conflict(
                 "There is nothing to manage yet: no plan has been paid for.",
@@ -897,6 +985,7 @@ pub async fn cancel(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCo
                 "There is no paid plan to cancel. The free trial simply ends; nothing is charged.",
             )
         })?;
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         if let Err(e) = h.providers.billing.cancel(&sub, false) {
             // Stale here? Ask the payment service (review L3).
             if ended_at_provider(h, &sub) {
@@ -922,6 +1011,7 @@ pub async fn resume(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCo
         let sub = p
             .subscription
             .ok_or_else(|| ApiErr::conflict("There is no plan to resume."))?;
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         h.providers.billing.resume(&sub).map_err(provider_err)?;
         Ok(StatusCode::ACCEPTED)
     })
@@ -1140,10 +1230,18 @@ pub(crate) fn apply_event(
                         "custom data names another household; the server's record was used",
                     )?;
                 }
-                match (
-                    target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten()),
-                    period,
-                ) {
+                let plan = target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten());
+                if plan.as_ref().is_some_and(|p| p.state == "deleting") {
+                    // Being deleted right now (review HO-9): nothing is
+                    // recorded, and the payment service retries later,
+                    // when paying restores it as a fresh household.
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "busy",
+                        "this household is being deleted; try again in a minute",
+                    ));
+                }
+                match (plan, period) {
                     (None, _) if from_checkout.is_some() && status != "ended" => {
                         // Our checkout, but the account was deleted
                         // meanwhile: never keep billing it (review L3).

@@ -343,10 +343,27 @@ pub(crate) fn tick(state: &AppState) {
                 }
             }
         }
-        doomed = refs(
+        // Deletions due, and any a stopped server left half done. Each
+        // is claimed (`deleting`) in one statement before anything is
+        // deleted (review HO-9): a payment applied a moment earlier
+        // means the claim changes nothing, and a payment arriving while
+        // it runs is answered "try again" until it has finished.
+        let mut d = refs("SELECT ref FROM households WHERE state = 'deleting'", &[]);
+        for r in refs(
             "SELECT ref FROM households WHERE state = 'read_only' AND delete_at_ms <= ?1",
             &[&(now as i64)],
-        );
+        ) {
+            let claimed = conn
+                .execute(
+                    "UPDATE households SET state = 'deleting' WHERE ref = ?1 AND state = 'read_only' AND delete_at_ms <= ?2",
+                    params![r, now as i64],
+                )
+                .unwrap_or(0);
+            if claimed == 1 {
+                d.push(r);
+            }
+        }
+        doomed = d;
         // Housekeeping: sign-ins, sessions, old webhook ids.
         let _ = conn.execute(
             "DELETE FROM signins WHERE expires_ms < ?1",
@@ -355,6 +372,12 @@ pub(crate) fn tick(state: &AppState) {
         let _ = conn.execute("DELETE FROM sessions WHERE expires_ms < ?1", [now as i64]);
         let _ = conn.execute(
             "DELETE FROM webhook_events WHERE received_ms < ?1",
+            [now as i64 - 90 * 86_400_000],
+        );
+        // Checkouts: a webhook or the daily check needs one for a few
+        // days at most; kept 90 days like event ids (review HO-10).
+        let _ = conn.execute(
+            "DELETE FROM checkouts WHERE created_ms < ?1",
             [now as i64 - 90 * 86_400_000],
         );
         // Retention as documented (review L2): sent reminders (and their
@@ -456,7 +479,7 @@ pub(crate) fn delete_household(state: &AppState, r: &str) -> Result<(), ApiErr> 
     tx.execute(
         "UPDATE households SET state = 'deleted', space = NULL, claim_hash = NULL, period = NULL,
              trial_ends_ms = NULL, ends_ms = NULL, read_only_since_ms = NULL, delete_at_ms = NULL,
-             blocks = 0 WHERE ref = ?1",
+             blocks = 0, subscription = NULL WHERE ref = ?1",
         [r],
     )?;
     tx.commit()?;
