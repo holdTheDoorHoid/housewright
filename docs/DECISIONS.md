@@ -3473,7 +3473,10 @@ the owner can decide or do. The fix notes and the reasons are in
   phones' default settings. The cost is that no plain "a reminder is due" line
   shows on the lock screen itself. Choice: keep "secret" (proposed), or use
   "private" (a plain line on the lock screen, but some phones would still show
-  the details); the change is one line. Not checked on a real phone.
+  the details); the change is one line. Seen on an Android 15 emulator on
+  2026-11-29: with a PIN set and the setting on, the locked screen showed no
+  Housewright reminder, and after unlocking it was there in full with both
+  buttons (security-reviews/2026-11-29-emulator). Not checked on a real phone.
 - **Q-69** Titles of sensitive things in hosted reminders (SY-2, D-244). A
   person who ticks "include titles" for an address sends the titles of every
   reminder there, including a task named after something marked sensitive.

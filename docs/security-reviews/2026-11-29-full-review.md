@@ -296,9 +296,15 @@ Getting there turned up these, all fixed on the branch:
 | Playwright | Turning on sync without the server's registration token no longer said a token was needed (the app shows fixed words per error code, and that refusal shared a generic code) | Real regression: new error codes and plain sentences |
 | Playwright | The web content policy named an address form browsers reject | Removed |
 
-Still never run, after all that: the Android app on a phone or emulator; real
-key stores and real backups on either phone; a real iPhone; Safari and
-Firefox; the one library-update browser test that needs a test-key build; the
+The Android app was then upgraded and exercised on an emulator, over an older
+build with a real test household on it: see
+[2026-11-29-emulator/](2026-11-29-emulator/README.md). Everything tried
+worked, including the sealing of the old plain sync keys, the lock-screen
+setting on a locked emulator, the blacked-out recovery-key screen, sync
+set-up against the hardened server, and a copy arriving with another key.
+
+Still never run, after all that: the Android app on a real phone; StrongBox
+and real backups on either phone; a real iPhone; Safari and Firefox; the one library-update browser test that needs a test-key build; the
 Home Assistant add-on image; the hosting set-up files; real Paddle, Postmark
 and Twilio; the desktop app. `docs/SECURITY.md` ("Not yet run") keeps this
 list current.

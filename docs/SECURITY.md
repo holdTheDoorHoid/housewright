@@ -181,14 +181,21 @@ What is below is written, and compiled where that is said, but **has not been
 run**. A claim in this document that rests on one of these is marked
 "(not yet run)". Do not read it as tested.
 
-- **Android on a device.** The app has been built but never started on a
-  phone or an emulator since these changes: the narrower set of commands the
-  page may call, the page staying on the app's own address, files handed over
-  by name, the screenshot cover, the launch token, the boot receiver's filter,
-  the lock-screen setting ("secret" visibility), the two backup rule files.
-  CI does not run the Kotlin unit tests (`GuardsTest`).
-- **Real key stores and real backups, on both phones.** Android Keystore and
-  StrongBox, the iPhone Keychain item, a restore from a Google, iCloud or
+- **Android on a real phone.** The app was upgraded and exercised on an
+  Android 15 emulator
+  ([security-reviews/2026-11-29-emulator/](security-reviews/2026-11-29-emulator/README.md)):
+  it starts with the narrower set of commands, seals the old plain sync keys,
+  hands a file to the viewer by name, clears the shared folder, ignores
+  made-up launch requests and broadcasts, hides a reminder from a locked
+  screen when the setting is on, blacks out screenshots of the recovery key,
+  sets up sync against the hardened server, and treats a copy with another
+  key as a copy. Not exercised even there: the touch filter against overlays,
+  a page being steered to another site, the share sheet, a second device.
+  No real phone has run it. CI does not run the Kotlin unit tests
+  (`GuardsTest`).
+- **Real key stores and real backups, on both phones.** StrongBox (the
+  emulator has none; the ordinary Android key store was used there), the
+  iPhone Keychain item, a restore from a Google, iCloud or
   Finder backup, a phone-to-phone transfer, and a launch before the first
   unlock (SH-1). The Simulator smoke test starts the app and so runs the
   hand-over of the device key once, on a Simulator.
