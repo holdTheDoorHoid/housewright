@@ -480,3 +480,48 @@ fn co6_export_after_the_clock_went_back_imports() {
     let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
     assert_eq!(export::import(&mut fresh, &e, None).unwrap().refused, 0);
 }
+
+/// CO-9: a completion dated in the year 9999 on a daily task does not
+/// count (it would make every look at the task walk the search's whole
+/// bound), so the task stays due and evaluating it is quick.
+#[test]
+fn co9_far_future_completion_does_not_count() {
+    use housewright_core::schedule::*;
+    let schedule = Schedule::Fixed {
+        every: Interval::days(1),
+        anchor: None,
+    };
+    let now = jiff::Timestamp::from_millisecond(NOW_MS as i64).unwrap();
+    let far: jiff::Timestamp = "9999-12-01T00:00:00Z".parse().unwrap();
+    let start = civil_date(now, &jiff::tz::TimeZone::UTC) - jiff::Span::new().days(10);
+    let climate = Climate::default();
+    let input = |completions: &[jiff::Timestamp]| -> Evaluation {
+        evaluate(
+            &ScheduleInput {
+                schedule: &schedule,
+                window: None,
+                start,
+                assumed_last_done: None,
+                completions,
+                snoozes: &[],
+                readings: &[],
+                climate: &climate,
+                paused: false,
+                not_applicable: false,
+            },
+            now,
+            &jiff::tz::TimeZone::UTC,
+        )
+    };
+    let plain = input(&[]);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        let e = input(&[far]);
+        assert_eq!(e.last_done, None);
+        assert_eq!(e.state, plain.state);
+    }
+    assert!(t.elapsed() < std::time::Duration::from_millis(500));
+    // A completion an hour ahead (clock error, time zones) still counts.
+    let soon = now + jiff::SignedDuration::from_hours(1);
+    assert!(input(&[soon]).last_done.is_some());
+}
