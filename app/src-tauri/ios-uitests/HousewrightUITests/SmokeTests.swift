@@ -185,4 +185,27 @@ final class SmokeTests: XCTestCase {
         let texts = app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label)
         note("after the link the screen shows: \(texts.joined(separator: " | "))")
     }
+
+    /// The binder PDF opens in Quick Look (view_file, D-240).
+    func test03BinderOpensInQuickLook() throws {
+        app.activate()
+        let home = app.links["Home"].firstMatch
+        waitFor(home, "the tab bar")
+        home.tap()
+        let binderLink = app.links["House binder"].firstMatch
+        waitFor(binderLink, "the House binder link")
+        binderLink.tap()
+        let print = app.buttons["Print the whole binder"].firstMatch
+        waitFor(print, "Print the whole binder")
+        shot("14-binder")
+        print.tap()
+        // Quick Look is a native screen over the WebView: its navigation
+        // bar has a Done button, and the WebView's tab bar is covered.
+        let quickLook = app.navigationBars.buttons["Done"].firstMatch
+        waitFor(quickLook, "Quick Look with the binder", 180)
+        sleep(3)
+        shot("15-binder-in-quick-look")
+        note("binder opened in Quick Look")
+        quickLook.tap()
+    }
 }
