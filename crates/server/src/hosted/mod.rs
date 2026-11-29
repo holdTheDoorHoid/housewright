@@ -74,6 +74,10 @@ pub(crate) struct Hosted {
     db: Mutex<Connection>,
     /// One-time download tickets: ticket hash to (space, expiry).
     pub tickets: Mutex<HashMap<String, (String, u64)>>,
+    /// Archive downloads running now: a service-wide count, and which
+    /// households have one (review HO-2).
+    pub archive_slots: Arc<tokio::sync::Semaphore>,
+    pub archive_busy: Mutex<std::collections::HashSet<String>>,
     pub page_release: PageRelease,
 }
 
@@ -99,6 +103,10 @@ impl Hosted {
             None => PageRelease::unsigned(PageManifest::current()),
         };
         Ok(Hosted {
+            archive_slots: Arc::new(tokio::sync::Semaphore::new(
+                (setup.cfg.limits.archive_streams as usize).max(1),
+            )),
+            archive_busy: Mutex::new(Default::default()),
             cfg: setup.cfg,
             providers: setup.providers,
             vapid: setup.vapid,
@@ -176,6 +184,20 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// A line for the operator: every alert starts `housewright-server:
+/// ALERT:` so one journal filter finds them all (GO-LIVE monthly checks).
+pub(crate) fn alert(msg: &str) {
+    eprintln!("housewright-server: ALERT: {msg}");
+}
+
+/// [`alert`], at most `per_day` times a UTC day for `key` (so junk cannot
+/// flood the journal).
+pub(crate) fn alert_daily(conn: &Connection, key: &str, now: u64, per_day: u32, msg: &str) {
+    if plans::bump_if_under(conn, &format!("alert:{key}"), now, per_day).unwrap_or(false) {
+        alert(msg);
+    }
+}
+
 /// SHA-256 of a secret, hex: what the accounts database keeps instead.
 pub(crate) fn hash(s: &str) -> String {
     housewright_crypto::encoding::hex(&housewright_crypto::primitives::sha256(s.as_bytes()))
@@ -221,7 +243,7 @@ pub(crate) fn date_words(ms: u64) -> String {
 /// The hosted routes (merged into the main router only when hosted).
 pub(crate) fn routes() -> axum::Router<AppState> {
     use axum::extract::DefaultBodyLimit;
-    use axum::routing::{delete, get, post, put};
+    use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/account/signin", post(accounts::signin_start))
         .route("/v1/account/signin/look", post(accounts::signin_look))
@@ -242,33 +264,7 @@ pub(crate) fn routes() -> axum::Router<AppState> {
             "/v1/billing/webhook",
             post(accounts::webhook).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
-        .route("/v1/s/{space}/hosting", get(extras::hosting_view))
-        .route("/v1/s/{space}/archive", post(archive::ticket))
         .route("/v1/archive/{ticket}", get(archive::download))
-        .route(
-            "/v1/s/{space}/extras/destinations",
-            get(extras::list_destinations).post(extras::add_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}",
-            delete(extras::remove_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}/verify",
-            post(extras::verify_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}/reminders",
-            put(extras::put_reminders),
-        )
-        .route(
-            "/v1/s/{space}/extras/labels",
-            post(extras::read_label).layer(DefaultBodyLimit::max(extras::LABEL_BODY)),
-        )
-        .route(
-            "/v1/s/{space}/extras/{extra}",
-            put(extras::extra_on).delete(extras::extra_off),
-        )
         .route("/a", get(accounts::page_redirect))
         .route("/a/", get(accounts::page_html))
         .route("/a/signin.js", get(accounts::page_js))
@@ -327,6 +323,42 @@ impl Hosted {
     }
 }
 
+/// The hosted routes of one household (`/v1/s/{space}/...`), signed by
+/// its devices. The main router puts them behind the same check as the
+/// core household routes (review SV-3, HO-8): signature headers, clock and
+/// device are checked before the body is read.
+pub(crate) fn household_routes() -> axum::Router<AppState> {
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::{delete, get, post, put};
+    axum::Router::new()
+        .route("/v1/s/{space}/hosting", get(extras::hosting_view))
+        .route("/v1/s/{space}/archive", post(archive::ticket))
+        .route(
+            "/v1/s/{space}/extras/destinations",
+            get(extras::list_destinations).post(extras::add_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}",
+            delete(extras::remove_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/verify",
+            post(extras::verify_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/reminders",
+            put(extras::put_reminders),
+        )
+        .route(
+            "/v1/s/{space}/extras/labels",
+            post(extras::read_label).layer(DefaultBodyLimit::max(extras::LABEL_BODY)),
+        )
+        .route(
+            "/v1/s/{space}/extras/{extra}",
+            put(extras::extra_on).delete(extras::extra_off),
+        )
+}
+
 /// Run the timed work: lapses, warnings, deletions, reminders. Called
 /// once a minute by the server, and directly by tests.
 pub fn tick(state: &AppState) {
@@ -334,5 +366,6 @@ pub fn tick(state: &AppState) {
         return;
     }
     plans::tick(state);
+    accounts::reconcile(state);
     extras::send_due(state);
 }

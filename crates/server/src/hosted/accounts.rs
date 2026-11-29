@@ -817,6 +817,13 @@ pub async fn delete_account(
 /// Checked in this order: signature and its age (forgery, replay), then
 /// the event id (idempotency: a resent event changes nothing), then the
 /// event's time against the newest already applied (order).
+///
+/// The signature is checked before anything else (review HO-1): a signed
+/// delivery is never rate-limited, so junk from any number of addresses
+/// cannot make the payment service's deliveries fail. Only requests that
+/// fail the check spend a budget (`webhook-bad`, per address, with no
+/// server-wide ceiling to use up), and each refusal logs an ALERT (at most
+/// 50 a day).
 pub async fn webhook(
     State(s): State<AppState>,
     ip: ClientIp,
@@ -825,188 +832,394 @@ pub async fn webhook(
 ) -> R<StatusCode> {
     blocking(move || {
         let h = hosted(&s)?;
-        s.limit("webhook", &ip.0)?;
         let now = s.now();
         let sig = headers.get("paddle-signature").and_then(|v| v.to_str().ok());
-        let ev = h.providers.billing.webhook(sig, &body, now).map_err(|e| match e {
-            WebhookError::Signature => ApiErr::new(StatusCode::UNAUTHORIZED, "bad_signature", "signature did not verify"),
-            WebhookError::Stale => ApiErr::new(StatusCode::UNAUTHORIZED, "stale", "signed too long ago"),
-            WebhookError::Malformed(m) => ApiErr::bad(m),
-        })?;
-        let mut mail = None;
-        let mut to_cancel: Option<String> = None;
-        {
-            let mut conn = h.db();
-            let tx = conn.transaction()?;
-            let fresh = tx.execute(
-                "INSERT OR IGNORE INTO webhook_events (id, received_ms) VALUES (?1, ?2)",
-                params![ev.id, now as i64],
-            )?;
-            if fresh == 0 {
-                return Ok(StatusCode::OK);
+        let ev = match h.providers.billing.webhook(sig, &body, now) {
+            Ok(ev) => ev,
+            Err(WebhookError::Malformed(m)) => {
+                // Signed by the payment service, but not understood.
+                super::alert(&format!("a signed billing webhook could not be read ({m}); nothing was applied"));
+                return Err(ApiErr::bad(m));
             }
-            match &ev.kind {
-                BillingKind::Subscription {
-                    household: hint,
-                    subscription,
-                    transaction,
-                    customer,
-                    status,
-                    period,
-                    blocks,
-                    ends_ms,
-                } => {
-                    // Which household: the one that already has this
-                    // subscription, else the one the server's own checkout
-                    // record names. The event's custom data is only a hint
-                    // and never decides (review M2).
-                    let known = tx
-                        .query_row(
-                            "SELECT ref FROM households WHERE subscription = ?1",
-                            [subscription],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    let from_checkout = match transaction {
-                        Some(t) => tx
-                            .query_row(
-                                "SELECT household FROM checkouts WHERE id = ?1 AND what IN ('month', 'year')",
-                                [t],
-                                |r| r.get::<_, String>(0),
-                            )
-                            .optional()?,
-                        None => None,
-                    };
-                    let target = known.clone().or(from_checkout.clone());
-                    if let (Some(t), Some(hint)) = (&target, hint)
-                        && t != hint
-                    {
-                        flag(&tx, now, Some(subscription), "custom data names another household; the server's record was used")?;
-                    }
-                    match (target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten()), period) {
-                        (None, _) if from_checkout.is_some() && status != "ended" => {
-                            // Our checkout, but the account was deleted
-                            // meanwhile: never keep billing it (review L3).
-                            flag(&tx, now, Some(subscription), "subscription for a deleted account; cancelled")?;
-                            to_cancel = Some(subscription.clone());
-                        }
-                        (None, _) => {
-                            flag(&tx, now, Some(subscription), "subscription for no checkout this server made; ignored")?;
-                        }
-                        (Some(_), None) => {
-                            flag(&tx, now, Some(subscription), "subscription without exactly one plan price; ignored")?;
-                        }
-                        (Some(_), Some(_)) if status == "trialing" => {
-                            flag(&tx, now, Some(subscription), "Paddle trial; not treated as paid")?;
-                        }
-                        (Some(p), Some(_))
-                            if known.is_none()
-                                && status != "ended"
-                                && p.subscription.is_some()
-                                && matches!(p.state.as_str(), "active" | "past_due") =>
-                        {
-                            // A second payment for a household that is
-                            // already paid: cancel it at once (review L3).
-                            // A household whose server copy was deleted is
-                            // not this case: paying again restores it as a
-                            // fresh, empty space (review pass 2, P1; D-209).
-                            flag(&tx, now, Some(subscription), "duplicate subscription; cancelled")?;
-                            to_cancel = Some(subscription.clone());
-                        }
-                        (Some(p), Some(period)) => {
-                            if ev.occurred_ms >= p.last_event_ms {
-                                let household = &p.r#ref;
-                                tx.execute(
-                                    "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
-                                         period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
-                                     WHERE ref = ?1",
-                                    params![
-                                        household,
-                                        subscription,
-                                        customer,
-                                        period,
-                                        *blocks as i64,
-                                        ends_ms.map(|v| v as i64),
-                                        ev.occurred_ms as i64
-                                    ],
-                                )?;
-                                match status.as_str() {
-                                    "active" | "past_due" => {
-                                        // Paid (again): out of trial or read-only.
-                                        tx.execute(
-                                            "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
-                                                 read_only_since_ms = NULL, delete_at_ms = NULL,
-                                                 warned1_ms = NULL, warned2_ms = NULL
-                                             WHERE ref = ?1",
-                                            params![household, status],
-                                        )?;
-                                    }
-                                    _ => {
-                                        mail = plans::lapse(&tx, &h.cfg, household, now)?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                BillingKind::Purchase {
-                    transaction,
-                    what,
-                    quantity,
-                } => {
-                    // Top-ups only for a checkout this server made, for the
-                    // same thing (review M2).
-                    let rec = tx
-                        .query_row(
-                            "SELECT household FROM checkouts WHERE id = ?1 AND what = ?2",
-                            params![transaction, what],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    match rec {
-                        Some(household) => {
-                            let each = if what == "texts" {
-                                h.cfg.caps.texts_topup
-                            } else {
-                                h.cfg.caps.labels_topup
-                            };
-                            tx.execute(
-                                "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
-                                 ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
-                                params![household, what, (each as i64) * (*quantity as i64)],
-                            )?;
-                        }
-                        None => flag(&tx, now, None, "top-up for no checkout this server made; ignored")?,
-                    }
-                }
-                BillingKind::Ignored => {}
+            Err(e) => {
+                s.limit("webhook-bad", &ip.0)?;
+                super::alert_daily(
+                    &h.db(),
+                    "webhook_refused",
+                    now,
+                    50,
+                    "a billing webhook was refused (signature missing, wrong or too old); if Paddle's own deliveries fail, check the webhook secret",
+                );
+                return Err(match e {
+                    WebhookError::Stale => ApiErr::new(StatusCode::UNAUTHORIZED, "stale", "signed too long ago"),
+                    _ => ApiErr::new(StatusCode::UNAUTHORIZED, "bad_signature", "signature did not verify"),
+                });
             }
-            tx.commit()?;
-        }
-        if let Some(sub) = to_cancel
-            && let Err(e) = h.providers.billing.cancel(&sub, true)
-        {
-            eprintln!("housewright-server: cancelling an orphaned subscription failed: {e}");
-        }
-        if let Some(m) = mail
-            && let Err(e) = h.providers.mailer.send(&m)
-        {
-            eprintln!("housewright-server: warning e-mail failed: {e}");
-        }
+        };
+        let more = transactions_to_try(h, &ev);
+        apply_event(h, &ev, now, &more)?;
         Ok(StatusCode::OK)
     })
     .await
 }
 
+/// For a subscription the server has no record of, and whose event names
+/// no checkout of ours (Paddle names the transaction only on
+/// `subscription.created`, so if that delivery was lost every later event
+/// is a stranger): ask the payment service which transactions were billed
+/// on it, so one of them can match a checkout (review HO-1). Asked before
+/// the database is locked; a failure is logged and the event is then
+/// handled as before (flagged).
+fn transactions_to_try(h: &Hosted, ev: &super::providers::BillingEvent) -> Vec<String> {
+    let BillingKind::Subscription {
+        subscription,
+        transaction,
+        ..
+    } = &ev.kind
+    else {
+        return vec![];
+    };
+    let known = {
+        let conn = h.db();
+        let has_sub: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE subscription = ?1)",
+                [subscription],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        let has_checkout: bool = match transaction {
+            Some(t) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM checkouts WHERE id = ?1)",
+                    [t],
+                    |r| r.get(0),
+                )
+                .unwrap_or(true),
+            None => false,
+        };
+        has_sub || has_checkout
+    };
+    if known {
+        return vec![];
+    }
+    match h.providers.billing.lookup_subscription(subscription) {
+        Ok(Some((_, txns))) => txns,
+        Ok(None) => vec![],
+        Err(e) => {
+            eprintln!(
+                "housewright-server: looking up a subscription at the payment service failed: {e}"
+            );
+            vec![]
+        }
+    }
+}
+
+/// Apply one verified billing event (a webhook, or the payment service's
+/// own record found by [`reconcile`]). `more_transactions` are other
+/// transactions of the event's subscription to match against the
+/// server's checkouts.
+pub(crate) fn apply_event(
+    h: &Hosted,
+    ev: &super::providers::BillingEvent,
+    now: u64,
+    more_transactions: &[String],
+) -> R<()> {
+    let mut mail = None;
+    let mut to_cancel: Option<String> = None;
+    {
+        let mut conn = h.db();
+        let tx = conn.transaction()?;
+        let fresh = tx.execute(
+            "INSERT OR IGNORE INTO webhook_events (id, received_ms) VALUES (?1, ?2)",
+            params![ev.id, now as i64],
+        )?;
+        if fresh == 0 {
+            return Ok(());
+        }
+        match &ev.kind {
+            BillingKind::Subscription {
+                household: hint,
+                subscription,
+                transaction,
+                customer,
+                status,
+                period,
+                blocks,
+                ends_ms,
+            } => {
+                // Which household: the one that already has this
+                // subscription, else the one the server's own checkout
+                // record names. The event's custom data is only a hint
+                // and never decides (review M2).
+                let known = tx
+                    .query_row(
+                        "SELECT ref FROM households WHERE subscription = ?1",
+                        [subscription],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                let mut from_checkout = None;
+                for t in transaction.iter().chain(more_transactions) {
+                    from_checkout = tx
+                        .query_row(
+                            "SELECT household FROM checkouts WHERE id = ?1 AND what IN ('month', 'year')",
+                            [t],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    if from_checkout.is_some() {
+                        break;
+                    }
+                }
+                let target = known.clone().or(from_checkout.clone());
+                if let (Some(t), Some(hint)) = (&target, hint)
+                    && t != hint
+                {
+                    flag(
+                        &tx,
+                        now,
+                        Some(subscription),
+                        "custom data names another household; the server's record was used",
+                    )?;
+                }
+                match (
+                    target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten()),
+                    period,
+                ) {
+                    (None, _) if from_checkout.is_some() && status != "ended" => {
+                        // Our checkout, but the account was deleted
+                        // meanwhile: never keep billing it (review L3).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription for a deleted account; cancelled",
+                        )?;
+                        to_cancel = Some(subscription.clone());
+                    }
+                    (None, _) => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription for no checkout this server made; ignored",
+                        )?;
+                    }
+                    (Some(_), None) => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription without exactly one plan price; ignored",
+                        )?;
+                    }
+                    (Some(_), Some(_)) if status == "trialing" => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "Paddle trial; not treated as paid",
+                        )?;
+                    }
+                    (Some(p), Some(_))
+                        if known.is_none()
+                            && status != "ended"
+                            && p.subscription.is_some()
+                            && matches!(p.state.as_str(), "active" | "past_due") =>
+                    {
+                        // A second payment for a household that is
+                        // already paid: cancel it at once (review L3).
+                        // A household whose server copy was deleted is
+                        // not this case: paying again restores it as a
+                        // fresh, empty space (review pass 2, P1; D-209).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "duplicate subscription; cancelled",
+                        )?;
+                        to_cancel = Some(subscription.clone());
+                    }
+                    (Some(p), Some(period)) => {
+                        if ev.occurred_ms >= p.last_event_ms {
+                            let household = &p.r#ref;
+                            tx.execute(
+                                "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
+                                     period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
+                                 WHERE ref = ?1",
+                                params![
+                                    household,
+                                    subscription,
+                                    customer,
+                                    period,
+                                    *blocks as i64,
+                                    ends_ms.map(|v| v as i64),
+                                    ev.occurred_ms as i64
+                                ],
+                            )?;
+                            match status.as_str() {
+                                "active" | "past_due" => {
+                                    // Paid (again): out of trial or read-only.
+                                    tx.execute(
+                                        "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
+                                             read_only_since_ms = NULL, delete_at_ms = NULL,
+                                             warned1_ms = NULL, warned2_ms = NULL
+                                         WHERE ref = ?1",
+                                        params![household, status],
+                                    )?;
+                                }
+                                _ => {
+                                    mail = plans::lapse(&tx, &h.cfg, household, now)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            BillingKind::Purchase {
+                transaction,
+                what,
+                quantity,
+            } => {
+                // Top-ups only for a checkout this server made, for the
+                // same thing (review M2).
+                let rec = tx
+                    .query_row(
+                        "SELECT household FROM checkouts WHERE id = ?1 AND what = ?2",
+                        params![transaction, what],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                match rec {
+                    Some(household) => {
+                        let each = if what == "texts" {
+                            h.cfg.caps.texts_topup
+                        } else {
+                            h.cfg.caps.labels_topup
+                        };
+                        tx.execute(
+                            "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
+                            params![household, what, (each as i64) * (*quantity as i64)],
+                        )?;
+                    }
+                    None => flag(
+                        &tx,
+                        now,
+                        None,
+                        "top-up for no checkout this server made; ignored",
+                    )?,
+                }
+            }
+            BillingKind::Ignored => {}
+        }
+        tx.commit()?;
+    }
+    if let Some(sub) = to_cancel
+        && let Err(e) = h.providers.billing.cancel(&sub, true)
+    {
+        super::alert(&format!("cancelling an orphaned subscription failed: {e}"));
+    }
+    if let Some(m) = mail
+        && let Err(e) = h.providers.mailer.send(&m)
+    {
+        eprintln!("housewright-server: warning e-mail failed: {e}");
+    }
+    Ok(())
+}
+
+/// Checkouts for a plan that are this young are checked once a day (review
+/// HO-1): a payment whose webhook never arrived still becomes the plan.
+const RECONCILE_MS: u64 = 7 * 86_400_000;
+/// At most so many checkouts are asked about in one day's check.
+const RECONCILE_MAX: i64 = 200;
+
+/// Once a UTC day (from the minute tick): for each plan checkout of the
+/// last seven days whose household still has no subscription, ask the
+/// payment service whether it became one, and if so apply the payment
+/// service's own record of it exactly as a webhook would be applied. A
+/// payment found this way logs an ALERT: a webhook was lost.
+pub(crate) fn reconcile(s: &AppState) {
+    let Some(h) = s.hosted() else { return };
+    let now = s.now();
+    let checkouts: Vec<String> = {
+        let conn = h.db();
+        if !plans::bump_if_under(&conn, "job:reconcile", now, 1).unwrap_or(false) {
+            return;
+        }
+        conn.prepare(
+            "SELECT c.id FROM checkouts c JOIN households hh ON hh.ref = c.household
+             WHERE c.what IN ('month', 'year') AND c.created_ms > ?1
+               AND hh.subscription IS NULL AND hh.state != 'deleting'
+             ORDER BY c.created_ms DESC LIMIT ?2",
+        )
+        .and_then(|mut st| {
+            st.query_map(
+                params![now.saturating_sub(RECONCILE_MS) as i64, RECONCILE_MAX],
+                |r| r.get(0),
+            )?
+            .collect()
+        })
+        .unwrap_or_default()
+    };
+    for txn in checkouts {
+        let found = h
+            .providers
+            .billing
+            .subscription_of(&txn)
+            .and_then(|sub| match sub {
+                Some(sub) => h.providers.billing.lookup_subscription(&sub),
+                None => Ok(None),
+            });
+        let (mut ev, mut txns) = match found {
+            Ok(Some(x)) => x,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!(
+                    "housewright-server: the daily payment check could not ask the payment service: {e}"
+                );
+                continue;
+            }
+        };
+        let BillingKind::Subscription { subscription, .. } = &ev.kind else {
+            continue;
+        };
+        let sub = subscription.clone();
+        // One application per subscription and day; a real webhook later
+        // is still applied (its own id), in order of time.
+        ev.id = format!("reconcile:{sub}:{}", plans::day_of(now));
+        txns.push(txn);
+        if let Err(e) = apply_event(h, &ev, now, &txns) {
+            eprintln!("housewright-server: the daily payment check failed: {e:?}");
+            continue;
+        }
+        let now_known: bool = h
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE subscription = ?1)",
+                [&sub],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if now_known {
+            super::alert(&format!(
+                "a payment had not reached the server (subscription {sub}); it was applied from the payment service's own record. Check the webhook deliveries in Paddle."
+            ));
+        }
+    }
+}
+
 /// Something about billing the operator should look at (review L3). The
-/// server logs one line too; `billing_flags` keeps the detail.
+/// server logs an ALERT line too (review HO-1); `billing_flags` keeps the
+/// detail.
 fn flag(
     conn: &rusqlite::Connection,
     now: u64,
     subscription: Option<&String>,
     note: &str,
 ) -> rusqlite::Result<()> {
-    eprintln!("housewright-server: billing needs a look: {note}");
+    super::alert(&format!("billing needs a look: {note}"));
     conn.execute(
         "INSERT INTO billing_flags (at_ms, subscription, note) VALUES (?1, ?2, ?3)",
         params![now as i64, subscription, note],

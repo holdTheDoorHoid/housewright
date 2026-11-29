@@ -141,6 +141,23 @@ pub struct LimitsConfig {
     /// Sign-in e-mails by the whole service in a UTC day; reaching it
     /// logs an alert. High enough that a few networks cannot use it up.
     pub daily_signin_mail: u32,
+    /// Reminders sent to one destination in a UTC day; past it the rest of
+    /// that day's are dropped (review HO-3). A home's own schedule never
+    /// comes near it.
+    pub reminders_per_destination_day: u32,
+    /// Reminders sent for one household in a UTC day, all destinations.
+    pub reminders_per_household_day: u32,
+    /// Reminder e-mails (fallbacks from texts included) by the whole
+    /// service in a UTC day; reaching it logs an ALERT and reminders wait.
+    pub daily_reminder_mail: u32,
+    /// Web pushes by the whole service in a UTC day (the same).
+    pub daily_push: u32,
+    /// "Download everything" streams at once, service-wide; each
+    /// household has at most one (review HO-2). More are told "busy".
+    pub archive_streams: u32,
+    /// A download whose reader takes nothing for this long is ended, and
+    /// its thread and slot are freed (review HO-2).
+    pub archive_stall_seconds: u64,
 }
 
 impl Default for LimitsConfig {
@@ -156,6 +173,12 @@ impl Default for LimitsConfig {
             signin_mail_per_mailbox_hour: 10,
             signin_mail_per_mailbox_day: 30,
             daily_signin_mail: 50_000,
+            reminders_per_destination_day: 50,
+            reminders_per_household_day: 200,
+            daily_reminder_mail: 20_000,
+            daily_push: 100_000,
+            archive_streams: 4,
+            archive_stall_seconds: 60,
         }
     }
 }

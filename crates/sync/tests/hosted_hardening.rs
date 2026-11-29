@@ -1,0 +1,496 @@
+//! Regression tests for the 2026-11-29 review of the hosted service
+//! (HO-1 to HO-16): the real hosted server, in process, with every
+//! outside provider faked and the clock under the test's control. Tests
+//! that need real sockets are in `hosted_hardening_net.rs`.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use common::*;
+use housewright_core::store::WallClock as _;
+use housewright_server::hosted::providers::{OutboxItem, paddle_sign};
+use housewright_sync::{HttpRequest, HttpResponse, Transport};
+use serde_json::{Value, json};
+
+const DAY: u64 = 86_400_000;
+const MIN: u64 = 60_000;
+
+fn raw(lab: &Lab, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> HttpResponse {
+    let mut t = lab.transport(Arc::new(AtomicBool::new(true)));
+    let mut h = vec![("content-type".to_string(), "application/json".to_string())];
+    h.extend(headers.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    t.send(HttpRequest {
+        method: method.into(),
+        url: format!("{URL}{path}"),
+        headers: h,
+        body: body.to_vec(),
+    })
+    .unwrap()
+}
+
+/// A request with exactly these headers (no default content type).
+fn bare(
+    lab: &Lab,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> HttpResponse {
+    let mut t = lab.transport(Arc::new(AtomicBool::new(true)));
+    t.send(HttpRequest {
+        method: method.into(),
+        url: format!("{URL}{path}"),
+        headers: headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: body.to_vec(),
+    })
+    .unwrap()
+}
+
+fn post(lab: &Lab, path: &str, v: Value) -> HttpResponse {
+    raw(lab, "POST", path, &[], v.to_string().as_bytes())
+}
+
+fn post_from(lab: &Lab, ip: &str, path: &str, v: Value) -> HttpResponse {
+    raw(
+        lab,
+        "POST",
+        path,
+        &[("x-forwarded-for", ip)],
+        v.to_string().as_bytes(),
+    )
+}
+
+fn j(r: &HttpResponse) -> Value {
+    serde_json::from_slice(&r.body).unwrap_or(Value::Null)
+}
+
+fn code(r: &HttpResponse) -> String {
+    j(r)["error"]["code"].as_str().unwrap_or("").to_string()
+}
+
+fn emails_to(lab: &Lab, to: &str) -> Vec<OutboxItem> {
+    lab.outbox()
+        .items()
+        .into_iter()
+        .filter(|i| i.kind == "email" && i.to == to)
+        .collect()
+}
+
+fn link_token(lab: &Lab, to: &str) -> String {
+    let m = emails_to(lab, to).pop().expect("a sign-in e-mail");
+    let at = m.text.find("#t=").unwrap() + 3;
+    m.text[at..].split_whitespace().next().unwrap().to_string()
+}
+
+/// Sign in by the e-mailed link; returns the session.
+fn sign_in(lab: &Lab, d: &mut Device, email: &str) -> String {
+    let s = d.client.signin_start(URL, email).unwrap();
+    let t = link_token(lab, email);
+    assert_eq!(
+        post(
+            lab,
+            "/v1/account/signin/confirm",
+            json!({"token": t, "match_number": s.match_number})
+        )
+        .status,
+        200
+    );
+    let st = d
+        .client
+        .signin_poll(URL, &s.signin, &s.poll_secret, None)
+        .unwrap();
+    assert_eq!(st.state, "done");
+    st.session.unwrap()
+}
+
+/// A device whose household is on hosting (trial). Returns its session.
+fn hosted_household(lab: &Lab, name: &str, email: &str) -> (Device, String) {
+    let mut d = lab.device(name);
+    d.init(name);
+    let session = sign_in(lab, &mut d, email);
+    let claim = d.client.household_claim(URL, &session).unwrap();
+    d.client
+        .setup(&mut d.store, URL, &format!("{name}'s phone"), Some(&claim))
+        .unwrap();
+    (d, session)
+}
+
+fn accounts_db(lab: &Lab) -> rusqlite::Connection {
+    rusqlite::Connection::open(lab.dir.join("accounts.db")).unwrap()
+}
+
+fn household_ref(lab: &Lab, email: &str) -> String {
+    accounts_db(lab)
+        .query_row(
+            "SELECT h.ref FROM households h JOIN accounts a ON a.id = h.account WHERE a.email = ?1",
+            [email],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn plan_state(lab: &Lab, email: &str) -> String {
+    accounts_db(lab)
+        .query_row(
+            "SELECT h.state FROM households h JOIN accounts a ON a.id = h.account WHERE a.email = ?1",
+            [email],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn signed(lab: &Lab, body: &Value) -> String {
+    paddle_sign(
+        WEBHOOK_SECRET.as_bytes(),
+        lab.clock.now_ms() / 1000,
+        body.to_string().as_bytes(),
+    )
+}
+
+fn webhook_from(lab: &Lab, ip: &str, body: &Value) -> HttpResponse {
+    let sig = signed(lab, body);
+    raw(
+        lab,
+        "POST",
+        "/v1/billing/webhook",
+        &[("paddle-signature", &sig), ("x-forwarded-for", ip)],
+        body.to_string().as_bytes(),
+    )
+}
+
+fn webhook(lab: &Lab, body: &Value) -> HttpResponse {
+    webhook_from(lab, "203.0.113.200", body)
+}
+
+/// Paddle's `data` for a monthly subscription.
+fn sub_data(sub: &str, txn: Option<&str>, customer: &str, status: &str, updated: &str) -> Value {
+    json!({"id": sub, "status": status, "customer_id": customer, "transaction_id": txn,
+           "updated_at": updated,
+           "billing_cycle": {"interval": "month", "frequency": 1},
+           "items": [{"price": {"id": "pri_test_month"}, "quantity": 1}]})
+}
+
+fn sub_event(id: &str, kind: &str, data: Value, occurred: &str) -> Value {
+    json!({"event_id": id, "event_type": kind, "occurred_at": occurred, "data": data})
+}
+
+/// Open a checkout from the app and return the server's reference for it.
+fn checkout_ref(lab: &Lab, d: &mut Device, session: &str, plan: &str) -> String {
+    d.client.checkout(URL, session, plan).unwrap();
+    lab.outbox()
+        .items()
+        .into_iter()
+        .rev()
+        .find(|i| i.kind == "billing" && i.subject == "checkout")
+        .unwrap()
+        .reference
+}
+
+fn book(lab: &Lab) -> housewright_server::hosted::providers::FakeBook {
+    lab.hosted
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .providers
+        .book
+        .clone()
+}
+
+fn behind_proxy(lab: &Lab) {
+    lab.behind_proxy.store(true, Ordering::SeqCst);
+    lab.restart();
+}
+
+// -- HO-1 ----------------------------------------------------------------------
+
+/// Junk from four addresses cannot block the payment service's deliveries.
+#[test]
+fn ho1_junk_webhooks_do_not_block_signed_ones() {
+    let lab = Lab::hosted("ho1-junk", |_| {});
+    behind_proxy(&lab);
+    let (mut d, session) = hosted_household(&lab, "Pat", "pat@example.org");
+    let txn = checkout_ref(&lab, &mut d, &session, "month");
+    // 2400 unsigned deliveries from four addresses in one minute.
+    let mut refused = 0;
+    for i in 0..2400 {
+        let ip = format!("198.51.100.{}", i % 4 + 1);
+        let r = raw(
+            &lab,
+            "POST",
+            "/v1/billing/webhook",
+            &[("x-forwarded-for", &ip), ("paddle-signature", "ts=1;h1=00")],
+            b"{}",
+        );
+        assert!(r.status == 401 || r.status == 429, "{}", r.status);
+        refused += 1;
+    }
+    assert_eq!(refused, 2400);
+    // Paddle's own delivery, from a fifth address, still lands.
+    let e = sub_event(
+        "evt_ho1_created",
+        "subscription.created",
+        sub_data(
+            "sub_ho1",
+            Some(&txn),
+            "ctm_x",
+            "active",
+            "2027-01-15T10:00:00Z",
+        ),
+        "2027-01-15T10:00:00Z",
+    );
+    let r = webhook_from(&lab, "203.0.113.50", &e);
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(plan_state(&lab, "pat@example.org"), "active");
+    // And a signed delivery from one of the junk addresses too.
+    let e = sub_event(
+        "evt_ho1_updated",
+        "subscription.updated",
+        sub_data("sub_ho1", None, "ctm_x", "active", "2027-01-16T10:00:00Z"),
+        "2027-01-16T10:00:00Z",
+    );
+    assert_eq!(webhook_from(&lab, "198.51.100.1", &e).status, 200);
+}
+
+/// A lost `subscription.created`: the next event names an unknown
+/// subscription without a transaction. The payment service is asked.
+#[test]
+fn ho1_a_lost_created_event_is_recovered_from_the_next_one() {
+    let lab = Lab::hosted("ho1-lost", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Pat", "pat@example.org");
+    let txn = checkout_ref(&lab, &mut d, &session, "month");
+    let data = sub_data(
+        "sub_lost",
+        Some(&txn),
+        "ctm_x",
+        "active",
+        "2027-01-15T10:00:00Z",
+    );
+    book(&lab).set_subscription(data, vec![txn.clone()]);
+    // `subscription.created` never arrives; an update does, without the
+    // transaction (as Paddle sends it).
+    let e = sub_event(
+        "evt_ho1_upd",
+        "subscription.updated",
+        sub_data("sub_lost", None, "ctm_x", "active", "2027-01-20T10:00:00Z"),
+        "2027-01-20T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(plan_state(&lab, "pat@example.org"), "active");
+    // A stranger's subscription (the payment service knows nothing of it
+    // for our checkouts) is still ignored.
+    let (_v, _) = hosted_household(&lab, "Vic", "vic@example.org");
+    let e = sub_event(
+        "evt_ho1_stranger",
+        "subscription.updated",
+        sub_data(
+            "sub_stranger",
+            None,
+            "ctm_s",
+            "active",
+            "2027-01-20T10:00:00Z",
+        ),
+        "2027-01-20T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(plan_state(&lab, "vic@example.org"), "trial");
+}
+
+/// No webhook at all: the daily check finds the payment.
+#[test]
+fn ho1_the_daily_check_finds_a_payment_whose_webhooks_were_all_lost() {
+    let lab = Lab::hosted("ho1-daily", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Pat", "pat@example.org");
+    let txn = checkout_ref(&lab, &mut d, &session, "month");
+    lab.tick();
+    assert_eq!(plan_state(&lab, "pat@example.org"), "trial");
+    book(&lab).set_subscription(
+        sub_data(
+            "sub_quiet",
+            Some(&txn),
+            "ctm_x",
+            "active",
+            "2027-01-15T10:00:00Z",
+        ),
+        vec![txn.clone()],
+    );
+    // Once a day: the same day's tick has already looked.
+    lab.tick();
+    assert_eq!(plan_state(&lab, "pat@example.org"), "trial");
+    lab.clock.advance(DAY);
+    lab.tick();
+    assert_eq!(plan_state(&lab, "pat@example.org"), "active");
+    let sub: String = accounts_db(&lab)
+        .query_row(
+            "SELECT subscription FROM households WHERE ref = ?1",
+            [household_ref(&lab, "pat@example.org")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sub, "sub_quiet");
+}
+
+// -- HO-3 ----------------------------------------------------------------------
+
+use housewright_crypto::wire::{
+    NewDestination, PushSubscription, ReminderSchedule, SharedReminder,
+};
+
+fn push_destination(d: &mut Device, n: u8) -> String {
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    let ua = p256::SecretKey::from_slice(&[3u8; 32]).unwrap();
+    let p256dh = housewright_crypto::encoding::b64(ua.public_key().to_sec1_point(false).as_bytes());
+    let auth = housewright_crypto::encoding::b64(&[5u8; 16]);
+    d.client
+        .add_destination(
+            &d.store,
+            &NewDestination {
+                channel: "push".into(),
+                address: None,
+                push: Some(PushSubscription {
+                    endpoint: format!("https://fcm.googleapis.com/fcm/send/a{n}"),
+                    p256dh,
+                    auth,
+                }),
+                include_title: false,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn email_destination(lab: &Lab, d: &mut Device, address: &str) -> String {
+    let dest = d
+        .client
+        .add_destination(
+            &d.store,
+            &NewDestination {
+                channel: "email".into(),
+                address: Some(address.into()),
+                push: None,
+                include_title: false,
+            },
+        )
+        .unwrap();
+    let c: String = emails_to(lab, address)
+        .pop()
+        .unwrap()
+        .subject
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    d.client.verify_destination(&d.store, &dest.id, &c).unwrap();
+    dest.id
+}
+
+fn schedule(dues: impl IntoIterator<Item = u64>) -> ReminderSchedule {
+    ReminderSchedule {
+        reminders: dues
+            .into_iter()
+            .map(|due_ms| SharedReminder {
+                due_ms,
+                title: None,
+            })
+            .collect(),
+    }
+}
+
+fn reminder_mail(lab: &Lab, to: &str) -> usize {
+    emails_to(lab, to)
+        .iter()
+        .filter(|m| m.subject.starts_with("You have something due"))
+        .count()
+}
+
+/// One household's queue cannot starve another's reminders.
+#[test]
+fn ho3_one_household_cannot_starve_the_others() {
+    let lab = Lab::hosted("ho3-fair", |_| {});
+    let (mut a, _) = hosted_household(&lab, "Mal", "mal@example.org");
+    a.sync();
+    a.client.extra_on(&a.store, "push_reminders", 1).unwrap();
+    let now = lab.clock.now_ms();
+    let dests: Vec<String> = (0..5).map(|n| push_destination(&mut a, n)).collect();
+    // Back-dated far into the past: refused.
+    assert!(
+        a.client
+            .put_reminders(&a.store, &dests[0], &schedule([now - 6 * 3_600_000]))
+            .is_err()
+    );
+    for id in &dests {
+        a.client
+            .put_reminders(&a.store, id, &schedule((0..400).map(|_| now - 9 * MIN)))
+            .unwrap();
+    }
+    let (mut b, _) = hosted_household(&lab, "Bea", "bea@example.org");
+    b.sync();
+    b.client.extra_on(&b.store, "email_reminders", 1).unwrap();
+    let dest = email_destination(&lab, &mut b, "bea@example.org");
+    b.client
+        .put_reminders(&b.store, &dest, &schedule([lab.clock.now_ms() + 1000]))
+        .unwrap();
+    lab.clock.advance(2000);
+    lab.tick();
+    assert_eq!(
+        reminder_mail(&lab, "bea@example.org"),
+        1,
+        "sent in the first round"
+    );
+}
+
+/// Daily caps per destination and household, and the service's ceiling.
+#[test]
+fn ho3_daily_send_caps_hold() {
+    let lab = Lab::hosted("ho3-caps", |c| {
+        c.limits.reminders_per_destination_day = 4;
+        c.limits.reminders_per_household_day = 6;
+        c.limits.daily_reminder_mail = 1;
+    });
+    let (mut a, _) = hosted_household(&lab, "Mal", "mal@example.org");
+    a.sync();
+    a.client.extra_on(&a.store, "push_reminders", 1).unwrap();
+    let now = lab.clock.now_ms();
+    for n in 0..3 {
+        let id = push_destination(&mut a, n);
+        a.client
+            .put_reminders(&a.store, &id, &schedule((0..10).map(|i| now + i)))
+            .unwrap();
+    }
+    lab.clock.advance(MIN);
+    for _ in 0..5 {
+        lab.tick();
+    }
+    let pushes = lab
+        .outbox()
+        .items()
+        .iter()
+        .filter(|i| i.kind == "push")
+        .count();
+    assert_eq!(pushes, 6, "the household's day");
+    // The service's e-mail ceiling (1 here): the second waits, unsent,
+    // and goes the next day.
+    let (mut b, _) = hosted_household(&lab, "Bea", "bea@example.org");
+    b.sync();
+    b.client.extra_on(&b.store, "email_reminders", 1).unwrap();
+    let dest = email_destination(&lab, &mut b, "bea@example.org");
+    let t = lab.clock.now_ms();
+    b.client
+        .put_reminders(&b.store, &dest, &schedule([t + 1000, t + 2000]))
+        .unwrap();
+    lab.clock.advance(3000);
+    lab.tick();
+    assert_eq!(reminder_mail(&lab, "bea@example.org"), 1);
+    let waiting: i64 = accounts_db(&lab)
+        .query_row(
+            "SELECT COUNT(*) FROM reminders WHERE destination = ?1 AND sent_ms IS NULL",
+            [&dest],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(waiting, 1, "waiting, not marked sent");
+}

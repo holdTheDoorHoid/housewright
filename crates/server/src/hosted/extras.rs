@@ -33,7 +33,6 @@ use serde::de::DeserializeOwned;
 use super::plans::{self, Plan};
 use super::providers::{Email, PushMessage, PushOutcome};
 use super::{Hosted, hash, random_hex};
-use crate::handlers::ClientIp;
 use crate::{ApiErr, AppState, Authed, device_of};
 
 type R<T> = Result<T, ApiErr>;
@@ -62,6 +61,18 @@ const CODE_MS: u64 = 15 * 60 * 1000;
 /// A reminder more than this late is dropped, not sent (the device's own
 /// notification has long since covered it).
 const STALE_MS: u64 = 6 * 3600 * 1000;
+/// How far in the past a shared due time may be (review HO-3). The app
+/// shares only reminders still to come by its own clock, and a signed
+/// request's clock is within five minutes of the server's, so ten
+/// minutes refuses nothing an honest app sends; anything older is a
+/// queue filled to be sent at once.
+const PAST_MS: u64 = 10 * 60 * 1000;
+/// Reminders of one household taken in each minute's round before any
+/// household gets more (review HO-3): one household's queue can only
+/// delay its own reminders.
+const PER_HOUSEHOLD_ROUND: i64 = 5;
+/// Reminders sent in one minute's round, in all.
+const ROUND: i64 = 500;
 
 fn extra_for(channel: &str) -> Option<&'static str> {
     match channel {
@@ -303,7 +314,6 @@ fn new_code() -> R<String> {
 pub async fn add_destination(
     State(s): State<AppState>,
     Path(space): Path<String>,
-    ip: ClientIp,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -320,7 +330,8 @@ pub async fn add_destination(
         if req.channel == "sms" && !paid(&p) {
             return Err(paid_only());
         }
-        s.limit("destination", &ip.0)?;
+        // Per household, after the signature (review HO-8).
+        s.limit("destination", &format!("hh:{}", p.r#ref))?;
         let now = s.now();
         let (address, push) = match req.channel.as_str() {
             "email" => {
@@ -648,9 +659,12 @@ pub async fn put_reminders(
         if !verified {
             return Err(ApiErr::conflict("Confirm this address with its code first."));
         }
+        // Per destination (review HO-3): the app sends a schedule only when
+        // it changed, after a sync.
+        s.limit("reminders-put", &format!("dest:{id}"))?;
         let mut rows = Vec::with_capacity(req.reminders.len());
         for r in &req.reminders {
-            if r.due_ms + STALE_MS < now || r.due_ms > now + HORIZON_MS {
+            if r.due_ms + PAST_MS < now || r.due_ms > now + HORIZON_MS {
                 return Err(ApiErr::bad("a reminder's time is out of range"));
             }
             let title = match &r.title {
@@ -692,7 +706,6 @@ pub async fn put_reminders(
 pub async fn read_label(
     State(s): State<AppState>,
     Path(space): Path<String>,
-    ip: ClientIp,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -707,7 +720,7 @@ pub async fn read_label(
         if !paid(&p) {
             return Err(paid_only());
         }
-        s.limit("labels", &ip.0)?;
+        s.limit("labels", &format!("hh:{}", p.r#ref))?;
         let req: LabelPhoto = json(&body)?;
         if !matches!(req.media_type.as_str(), "image/jpeg" | "image/png" | "image/webp") {
             return Err(ApiErr::bad("Send a JPEG, PNG or WebP photo."));
@@ -771,7 +784,64 @@ struct Due {
     title: Option<String>,
 }
 
+/// What may be sent now (review HO-3).
+enum Gate {
+    Send,
+    /// This destination or household has had its day's share: dropped
+    /// (its own queue, nobody else's).
+    Drop,
+    /// The service's daily ceiling for the channel is reached: wait.
+    Wait,
+}
+
+/// The service-wide daily counter for e-mail or push reminders.
+fn channel_ceiling(h: &Hosted, channel: &str) -> Option<(&'static str, u32)> {
+    match channel {
+        "email" => Some(("svc:reminder_mail", h.cfg.limits.daily_reminder_mail)),
+        "push" => Some(("svc:push", h.cfg.limits.daily_push)),
+        _ => None,
+    }
+}
+
+/// Spend one of the destination's, the household's and (for e-mail and
+/// push) the service's daily reminder sends. Texts have their own
+/// ceiling ([`plans::spend`]).
+fn gate(conn: &Connection, h: &Hosted, d: &Due, now: u64) -> rusqlite::Result<Gate> {
+    let lim = &h.cfg.limits;
+    let dest = format!("sent:dest:{}", d.destination);
+    if !plans::bump_if_under(conn, &dest, now, lim.reminders_per_destination_day)? {
+        return Ok(Gate::Drop);
+    }
+    let hh = format!("sent:hh:{}", d.household);
+    if !plans::bump_if_under(conn, &hh, now, lim.reminders_per_household_day)? {
+        plans::unbump(conn, &dest, now)?;
+        return Ok(Gate::Drop);
+    }
+    if let Some((key, limit)) = channel_ceiling(h, &d.channel)
+        && !plans::bump_if_under(conn, key, now, limit)?
+    {
+        plans::unbump(conn, &dest, now)?;
+        plans::unbump(conn, &hh, now)?;
+        super::alert_daily(
+            conn,
+            key,
+            now,
+            1,
+            &format!(
+                "the daily {} reminder ceiling ({limit}) is reached; reminders wait (devices still notify on their own)",
+                d.channel
+            ),
+        );
+        return Ok(Gate::Wait);
+    }
+    Ok(Gate::Send)
+}
+
 /// Send the reminders that are due (once a minute).
+///
+/// Fair by household (review HO-3): each round takes at most five due
+/// reminders per household, earliest first, and only then orders by due
+/// time, so a household that queues thousands delays only its own.
 pub(crate) fn send_due(state: &AppState) {
     let Some(h) = state.hosted() else { return };
     let now = state.now();
@@ -782,17 +852,22 @@ pub(crate) fn send_due(state: &AppState) {
             params![now as i64, now as i64 - STALE_MS as i64],
         );
         let r = conn.prepare(
-            "SELECT r.id, d.id, d.household, d.device, d.channel, d.address, d.endpoint, d.p256dh, d.auth, r.title
-             FROM reminders r JOIN destinations d ON d.id = r.destination
-             JOIN households hh ON hh.ref = d.household
-             WHERE r.sent_ms IS NULL AND r.due_ms <= ?1 AND d.verified = 1
-               AND hh.state IN ('trial', 'active', 'past_due')
-               AND EXISTS(SELECT 1 FROM extras e WHERE e.household = d.household AND e.extra =
-                   CASE d.channel WHEN 'email' THEN 'email_reminders' WHEN 'push' THEN 'push_reminders' ELSE 'text_reminders' END)
-             ORDER BY r.due_ms LIMIT 500",
+            "SELECT id, dest, household, device, channel, address, endpoint, p256dh, auth, title FROM (
+                 SELECT r.id AS id, d.id AS dest, d.household AS household, d.device AS device,
+                        d.channel AS channel, d.address AS address, d.endpoint AS endpoint,
+                        d.p256dh AS p256dh, d.auth AS auth, r.title AS title, r.due_ms AS due_ms,
+                        ROW_NUMBER() OVER (PARTITION BY d.household ORDER BY r.due_ms, r.id) AS n
+                 FROM reminders r JOIN destinations d ON d.id = r.destination
+                 JOIN households hh ON hh.ref = d.household
+                 WHERE r.sent_ms IS NULL AND r.due_ms <= ?1 AND d.verified = 1
+                   AND hh.state IN ('trial', 'active', 'past_due')
+                   AND EXISTS(SELECT 1 FROM extras e WHERE e.household = d.household AND e.extra =
+                       CASE d.channel WHEN 'email' THEN 'email_reminders' WHEN 'push' THEN 'push_reminders' ELSE 'text_reminders' END))
+             WHERE n <= ?2
+             ORDER BY n, due_ms, id LIMIT ?3",
         );
         match r.and_then(|mut s| {
-            s.query_map([now as i64], |r| {
+            s.query_map(params![now as i64, PER_HOUSEHOLD_ROUND, ROUND], |r| {
                 Ok(Due {
                     id: r.get(0)?,
                     destination: r.get(1)?,
@@ -815,7 +890,34 @@ pub(crate) fn send_due(state: &AppState) {
             }
         }
     };
+    if due.len() as i64 >= ROUND {
+        // More is due than one round sends: reminders are queuing, and
+        // ones six hours late are dropped. The operator should know.
+        super::alert_daily(
+            &h.db(),
+            "reminder_backlog",
+            now,
+            1,
+            "more reminders are due than one minute's round sends; some may be late",
+        );
+    }
     for d in due {
+        let g = gate(&h.db(), h, &d, now);
+        match g {
+            Ok(Gate::Send) => {}
+            Ok(Gate::Drop) => {
+                let _ = h.db().execute(
+                    "UPDATE reminders SET sent_ms = ?2 WHERE id = ?1",
+                    params![d.id, now as i64],
+                );
+                continue;
+            }
+            Ok(Gate::Wait) => continue,
+            Err(e) => {
+                eprintln!("housewright-server: reminder counters failed: {e}");
+                continue;
+            }
+        }
         let result = send_one(state, h, &d, now);
         let conn = h.db();
         match result {
@@ -987,6 +1089,12 @@ fn fall_back(_state: &AppState, h: &Hosted, d: &Due, now: u64) -> Result<(), Str
     let Some((id, channel, address, endpoint, p256dh, auth, titles)) = other else {
         return Ok(());
     };
+    // The fallback counts against its own channel's daily ceiling (HO-3).
+    if let Some((key, limit)) = channel_ceiling(h, &channel)
+        && !plans::bump_if_under(&h.db(), key, now, limit).map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
     // The other destination's own choice about titles wins.
     let title = if titles { d.title.as_deref() } else { None };
     if channel == "email" {

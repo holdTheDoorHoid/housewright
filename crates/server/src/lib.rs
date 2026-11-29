@@ -821,6 +821,11 @@ pub fn router(state: AppState) -> Router {
     // Every household route: the device is checked before its body is
     // read (SV-3).
     let household = Router::new()
+        .merge(if state.hosted().is_some() {
+            hosted::household_routes()
+        } else {
+            Router::new()
+        })
         .route("/v1/s/{space}/roster", get(get_roster).post(update_roster))
         .route("/v1/s/{space}/keys", get(get_keys))
         .route("/v1/s/{space}/ops", get(pull_ops).post(push_ops))
