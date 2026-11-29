@@ -46,7 +46,7 @@
 </script>
 
 <section aria-labelledby="i-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="i-h">Inventory for insurance</h1>
   {#if error}
     <p role="alert">{error}</p>

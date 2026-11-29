@@ -60,7 +60,7 @@
 </script>
 
 <section aria-labelledby="labels-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/things">← House</a></p>
   <h1 id="labels-h">Print stickers</h1>
   <p class="muted small">
     Stick one on each appliance. Scanning it with the phone's camera opens the thing in Housewright
