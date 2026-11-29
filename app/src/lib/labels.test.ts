@@ -13,7 +13,7 @@ describe('belongings categories', () => {
   });
 
   it('have labels', () => {
-    expect(categoryLabel('jewellery')).toBe('Jewellery and watches');
+    expect(categoryLabel('jewellery')).toBe('Jewelry and watches');
     expect(categoryLabel('plumbing')).toBe('Plumbing and water');
   });
 });

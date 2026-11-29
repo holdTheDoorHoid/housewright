@@ -106,8 +106,8 @@ test('contractors, warranties, recalls and the insurance inventory', async ({ pa
   await form.getByLabel('What they do').fill('plumbing, water heaters');
   await form.getByLabel('Phone').fill('(215) 555-0101');
   await form.getByLabel('Email').fill('ana@ruiz.example');
-  await form.getByLabel('Licence number').fill('PL-4411');
-  await form.getByLabel('Licence ends').fill(isoIn(20));
+  await form.getByLabel('License number').fill('PL-4411');
+  await form.getByLabel('License ends').fill(isoIn(20));
   await form.getByLabel('Your rating').selectOption('5');
   await form.getByLabel('Would you hire them again?').selectOption('yes');
   await form.getByLabel('A note for your household (optional)').fill('Fair prices, call before 8');

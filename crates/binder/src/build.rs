@@ -244,7 +244,7 @@ fn emergency_section(c: &Ctx<'_>) -> Section {
         Action {
             title: "No power".into(),
             steps: vec![
-                "Are the neighbours dark too? Then report the outage to the electric company.".into(),
+                "Are the neighbors dark too? Then report the outage to the electric company.".into(),
                 format!(
                     "Only your home? Check the panel for a switch that is off or in the middle: push it fully off, then on.{panel}"
                 ),
@@ -380,7 +380,7 @@ fn house_section(c: &Ctx<'_>) -> Section {
 fn facts_section(c: &Ctx<'_>) -> Section {
     let mut s = Section::new("facts", "Facts", "Home facts");
     s.push(Block::Note {
-        text: "Quick answers: shutoffs, sizes, paint colours and the like.".into(),
+        text: "Quick answers: shutoffs, sizes, paint colors and the like.".into(),
     });
     let mut any = false;
     for (key, label, _) in housewright_core::facts::GROUPS {
@@ -866,7 +866,7 @@ fn contacts_section(c: &Ctx<'_>) -> Section {
         if let Some(e) = &k.email {
             rows.push(("Email".into(), e.clone()));
         }
-        for (label, cred) in [("Licence", &k.licence), ("Insurance", &k.insurance)] {
+        for (label, cred) in [("License", &k.licence), ("Insurance", &k.insurance)] {
             if let Some(x) = cred {
                 let mut v = x.number.value.clone();
                 if let Some(d) = x.expires {
@@ -1178,7 +1178,7 @@ pub fn sealed_volume(d: &HouseData, edition: Edition, opts: Options) -> Option<D
         {
             krows.push((format!("{}: notes", k.name), n.value.clone()));
         }
-        for (label, cred) in [("licence", &k.licence), ("insurance", &k.insurance)] {
+        for (label, cred) in [("license", &k.licence), ("insurance", &k.insurance)] {
             if let Some(x) = cred
                 && sens(x.number.sensitivity)
             {

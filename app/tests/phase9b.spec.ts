@@ -129,7 +129,7 @@ test('master inventory: belongings, the insurance flag and the export that follo
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await firstRun(page);
-  await belonging(page, 'Engagement ring', 'Jewellery and watches', { value: '4200' });
+  await belonging(page, 'Engagement ring', 'Jewelry and watches', { value: '4200' });
   await belonging(page, 'Road bike', 'Bikes and sports gear');
   // A system with no value: in the master inventory, not insured by default.
   await goHash(page, '#/add');

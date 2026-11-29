@@ -178,7 +178,7 @@
     {/if}
     {#if today.suggested_count > 0}
       <p class="muted small suggest">
-        {today.suggested_count} more suggested tasks are switched off.
+        {today.suggested_count === 1 ? 'One more suggested task is' : `${today.suggested_count} more suggested tasks are`} switched off.
         <a href="#/suggested">See everything we suggested</a>
       </p>
     {/if}
