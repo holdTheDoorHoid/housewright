@@ -14,7 +14,7 @@ test('WE-2: the web app refuses a sync server on its own address', async ({ page
 
 test('WE-3: inside a frame the app says so and starts no worker', async ({ page, context }) => {
   const workers: string[] = [];
-  context.on('worker', (w) => workers.push(w.url()));
+  page.on('worker', (w) => workers.push(w.url()));
   await context.route('http://parent.test/', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<iframe id="f" src="http://localhost:4173/"></iframe>' }),
   );
