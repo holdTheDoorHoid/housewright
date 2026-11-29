@@ -234,8 +234,35 @@ folder, set in `NativeCore.protectDataFolder`.
 
 ## 7. What was checked, and what was not
 
-See the final report on the branch for the commands and their results
-(tests listed below).
+Run here (all passed):
+- `cargo test -p housewright-sync --test device_keys --test sync` (7 + 11),
+  `cargo test -p housewright-sync --lib` (6),
+  `cargo test -p housewright-api --test device_keys --test sync` (4 + 5),
+  `cargo test -p housewright-core --test store` (9).
+- The project's "fails with the protection off" check: with sealing
+  switched off in `seal_value`, 5 of the 7 sync tests fail (the two that
+  pass test "stop syncing" and the no-key bridge path, which do not depend
+  on sealing); with only the write-ahead-log scrub removed from the
+  migration, the migration test fails ("the old plain device secret is
+  still in the file").
+- `the_native_key_argument_is_strict` caught a real mismatch: Kotlin and
+  Swift write standard base64 with padding, the crypto crate's helper
+  reads URL-safe without; the API now reads standard base64.
+- `cargo clippy -p housewright-sync -p housewright-api -p housewright-core
+  -- -D warnings` (without `--all-targets`, to save disk; the new sync
+  test file was also linted with `--test device_keys`), `cargo fmt --check`
+  (both workspaces).
+- The shell: `cargo clippy --offline --target x86_64-linux-android
+  --all-targets -- -D warnings` with the NDK's clang, clean. Not
+  `--locked`: the shell's `Cargo.lock` on the integration branch is already
+  stale (it lacks `zeroize`, `rfc6979`, `digest`, `sha2` entries for the
+  RustCrypto crates another stream updated), unrelated to this change; the
+  lock file was left as it was. This checks `android.rs` and the mobile
+  branch of `core.rs`; `ios.rs` and the desktop branch of `core.rs` were
+  not compiled (the desktop key file helper itself is tested in the API
+  tests).
+- Interface: `npx vitest run` (150 passed, two new in `Sync.test.ts`),
+  `npm run check` (only the three expected `web/pkg` errors).
 
 Rust tests (new):
 - `crates/sync/tests/device_keys.rs`:
