@@ -79,6 +79,14 @@
   let winStart = $state(prefs.maintenance_window?.start.slice(0, 5) ?? '10:00');
   let winEnd = $state(prefs.maintenance_window?.end.slice(0, 5) ?? '12:00');
   let digestOn = $state(prefs.weekly_digest !== false);
+  let calMine = $state(false);
+  async function downloadCalendar() {
+    try {
+      await saveFile('calendar_ics', { months: 12, mine: calMine }, 'housewright-next-12-months.ics', 'text/calendar');
+    } catch (err) {
+      toast({ text: errorText(err) });
+    }
+  }
   let permission = $state<Permission>('unsupported');
   let planned = $state<number | null>(null);
 
@@ -203,6 +211,15 @@
     </p>
     <button class="primary" type="submit">Save reminder times</button>
   </form>
+
+  <h2>Calendar</h2>
+  <p class="muted small">
+    Put your house jobs in Google, Apple or Outlook Calendar: download the next 12 months and open the file.
+    It is a copy, so download it again when your plan changes; the jobs already in your calendar are updated,
+    not doubled. Any single task can also go in your calendar from its page, or when you move it.
+  </p>
+  <label class="check"><input type="checkbox" bind:checked={calMine} data-testid="calendar-mine" /> Only the jobs that are mine</label>
+  <p><button onclick={downloadCalendar} data-testid="calendar-download">Download the next 12 months</button></p>
 
   <h2>Sync</h2>
   {#if sync && !sync.available}

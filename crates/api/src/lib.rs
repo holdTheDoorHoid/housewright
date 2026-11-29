@@ -11,6 +11,7 @@
 
 mod alerts;
 mod binder;
+mod calendar;
 mod contractors;
 mod dto;
 mod hosting;

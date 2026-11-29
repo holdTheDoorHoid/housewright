@@ -281,6 +281,68 @@ fn a_weekly_digest_follows_up_once_a_tasks_own_reminders_run_out() {
 }
 
 #[test]
+fn calendar_files_for_one_task_and_the_year_ahead() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let task = call(&mut a, "today", Value::Null)["tasks"][0].clone();
+    let id = task["id"].as_str().unwrap();
+
+    // One task, on the day and time picked when rescheduling (P6).
+    let one = String::from_utf8(
+        a.call_download(
+            "task_ics",
+            json!({"id": id, "date": "2026-12-05", "time": "10:00"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(one.matches("BEGIN:VEVENT").count(), 1);
+    assert!(one.contains("DTSTART:20261205T150000Z"), "{one}");
+    assert!(one.contains(&format!("SUMMARY:{}", task["title"].as_str().unwrap())));
+
+    // The year ahead: a monthly test gives about twelve all-day events,
+    // each with an id that stays the same next time.
+    let year = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    // This task's own events: one a month, give or take the edges.
+    let n = year.matches(&format!("UID:{id}-")).count();
+    let every = task["schedule_text"].as_str().unwrap_or("").to_string();
+    assert!(n >= 1, "{n} events for '{every}'");
+    if every.contains("month") {
+        assert!((11..=14).contains(&n), "{n} events for '{every}'");
+    }
+    assert!(year.contains("DTSTART;VALUE=DATE:"));
+    assert!(year.contains(&format!("UID:{id}-")));
+    let again = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    let uids = |s: &str| {
+        s.lines()
+            .filter(|l| l.starts_with("UID:"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(uids(&year), uids(&again));
+
+    // A thing marked private is not named in a file that leaves the app.
+    let item = added["item_id"].as_str().unwrap();
+    let name = call(&mut a, "item", json!({"id": item}))["row"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(year.contains(&name));
+    call(
+        &mut a,
+        "update_item",
+        json!({"id": item, "sensitive": true}),
+    );
+    let private = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(!private.contains(&name), "{private}");
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(
