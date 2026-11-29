@@ -571,14 +571,16 @@ impl Api {
 }
 
 /// The key the phone's own code hands over through the native bridge
-/// (`{"key": "<base64 of 32 bytes>"}`; `{"key": null}` when the key store
-/// could not give it now). Anything malformed counts as "not now", which
-/// changes nothing (SH-1).
+/// (`{"key": "<standard base64, with padding, of 32 bytes>"}`, as Android's
+/// `Base64.NO_WRAP` and Swift's `base64EncodedString()` write it;
+/// `{"key": null}` when the key store could not give it now). Anything
+/// malformed counts as "not now", which changes nothing (SH-1).
 pub fn device_key_from_native(a: &Value) -> DeviceKey {
+    use base64::Engine as _;
     let Some(text) = a.get("key").and_then(Value::as_str) else {
         return DeviceKey::NotNow;
     };
-    let Ok(bytes) = housewright_crypto::encoding::unb64(text) else {
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) else {
         return DeviceKey::NotNow;
     };
     let bytes = zeroizing_vec(bytes);
