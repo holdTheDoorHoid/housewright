@@ -39,6 +39,8 @@ const STOP_SENT: &str = "link_stop_sent:";
 /// Device-local: how many times this device has tried an inbox item.
 const ATTEMPTS: &str = "link_attempts:";
 const MAX_ATTEMPTS: u32 = 2;
+/// Device-local: acknowledgements the server has not taken yet (JSON).
+const PENDING_ACKS: &str = "link_pending_acks";
 
 /// Commands in this module.
 pub const LANDLORD_COMMANDS: &[&str] = &[
@@ -55,6 +57,7 @@ pub const LANDLORD_COMMANDS: &[&str] = &[
     "revoke_link",
     "extend_link",
     "links_check",
+    "links_status",
     "reports",
     "report",
     "report_status",
@@ -172,6 +175,12 @@ pub struct CostReportOut {
 
 #[derive(Serialize)]
 pub struct LinkOut {
+    /// For a stopped link: `done` (the server has stopped it), `pending`
+    /// (stopped here, the server is told at the next check) or
+    /// `other_server` (on a server this household no longer uses).
+    pub stop_on_server: Option<String>,
+    /// The sync server the link lives on.
+    pub server: String,
     pub id: String,
     pub kind: LinkKind,
     pub label: String,
@@ -272,6 +281,14 @@ pub struct LinksCheckOut {
     pub refused: usize,
     pub replies_sent: usize,
     pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct LinksStatusOut {
+    /// Why the last check did not bring everything in, in plain words.
+    pub last_error: Option<String>,
+    /// Submissions refused on this device so far (forged, damaged, wrong).
+    pub refused: usize,
 }
 
 #[derive(Deserialize, Default)]
@@ -507,6 +524,17 @@ impl Api {
                 ok(self.extend_link(a)?)
             }
             "links_check" => ok(self.links_check()),
+            "links_status" => {
+                self.need_writer()?;
+                ok(LinksStatusOut {
+                    last_error: self.store.meta(LINKS_ERROR)?.filter(|e| !e.is_empty()),
+                    refused: self
+                        .store
+                        .meta(LINKS_REFUSED)?
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0),
+                })
+            }
             "reports" => {
                 let a: ReportsArgs = args(a)?;
                 ok(self.reports(a)?)
@@ -906,6 +934,24 @@ impl Api {
             created_at: l.created_at,
             expires: l.expires,
             revoked_at: l.revoked_at,
+            stop_on_server: match l.revoked_at {
+                None => None,
+                Some(_) => Some(
+                    if !same_server(
+                        &l.server,
+                        &SyncClient::link_server(&self.store).unwrap_or_default(),
+                    ) {
+                        "other_server".to_string()
+                    } else if self.store.meta(&format!("{STOP_SENT}{}", l.id))?.as_deref()
+                        == Some("1")
+                    {
+                        "done".to_string()
+                    } else {
+                        "pending".to_string()
+                    },
+                ),
+            },
+            server: l.server.clone(),
             active: l.active(now),
             reports: reports.len(),
             open_reports: reports.iter().filter(|r| r.status.open()).count(),
@@ -1300,7 +1346,7 @@ impl Api {
             return;
         };
         let current = SyncClient::link_server(&self.store).unwrap_or_default();
-        let same = |a: &str| a.trim_end_matches('/') == current.trim_end_matches('/');
+        let same = |a: &str| same_server(a, &current);
         for l in links.iter().filter(|l| l.revoked_at.is_some()) {
             // A link made on another sync server (the household moved) can
             // be stopped only there; this device cannot reach it, so it is
@@ -1454,20 +1500,32 @@ impl Api {
         self.retry_revokes();
         out.replies_sent = self.post_replies();
         match self.fetch_inbox(&links) {
-            Ok((n, refused)) => {
+            Ok((n, refused, notice)) => {
                 out.new_reports = n;
                 out.refused = refused;
-                let _ = self.store.set_meta(LINKS_ERROR, "");
+                let _ = self
+                    .store
+                    .set_meta(LINKS_ERROR, notice.as_deref().unwrap_or(""));
+                out.error = notice;
             }
             Err(e) => {
-                let _ = self.store.set_meta(LINKS_ERROR, &e.message);
-                out.error = Some(e.message);
+                let msg = format!(
+                    "Some reports could not be brought in on this device ({}). It tries again at the next check.",
+                    e.message.trim_end_matches('.')
+                );
+                let _ = self.store.set_meta(LINKS_ERROR, &msg);
+                out.error = Some(msg);
             }
         }
         out
     }
 
-    fn fetch_inbox(&mut self, links: &[ShareLink]) -> Result<(usize, usize), ApiError> {
+    /// What came in, what was refused, and a notice when a link's reports
+    /// cannot be opened on this device.
+    fn fetch_inbox(
+        &mut self,
+        links: &[ShareLink],
+    ) -> Result<(usize, usize, Option<String>), ApiError> {
         let mut after: u64 = self
             .store
             .meta(INBOX_AFTER)?
@@ -1475,6 +1533,8 @@ impl Api {
             .unwrap_or(0);
         let (mut new, mut refused) = (0, 0);
         let mut stopped_early: Option<ApiError> = None;
+        let mut bad_links: Vec<String> = Vec::new();
+        self.retry_acks();
         'pages: for _page in 0..20 {
             let store = &self.store;
             let inbox = self
@@ -1525,11 +1585,13 @@ impl Api {
                 // synced stop, or refused for what it is (tag, decryption,
                 // format, kind, size). A report for a link this device does
                 // not know yet is left for another device.
+                if outcome == Outcome::BadLink && !bad_links.contains(&item.link_id) {
+                    bad_links.push(item.link_id.clone());
+                }
                 if outcome.acknowledge() {
-                    let store = &self.store;
-                    if let Some(c) = self.sync.as_mut() {
-                        let _ = c.link_ack(store, &item.link_id, &item.report_id);
-                    }
+                    // A failed acknowledgement is kept and sent again at
+                    // the next check (review Q3).
+                    self.ack_or_keep(&item.link_id, &item.report_id);
                 }
                 after = after.max(item.seq);
                 self.store.set_meta(INBOX_AFTER, &after.to_string())?;
@@ -1550,7 +1612,77 @@ impl Api {
         if let Some(e) = stopped_early {
             return Err(e);
         }
-        Ok((new, refused))
+        let notice = (!bad_links.is_empty()).then(|| {
+            let names: Vec<String> = links
+                .iter()
+                .filter(|l| bad_links.contains(&l.server_id))
+                .map(|l| l.label.clone())
+                .collect();
+            format!(
+                "Reports through {} cannot be opened on this device: the link's saved key is damaged. Other links still work. Stop that link and make a new one.",
+                names.join(", ")
+            )
+        });
+        Ok((new, refused, notice))
+    }
+
+    /// Acknowledge a report to the server, or keep it to send again.
+    fn ack_or_keep(&mut self, link: &str, report: &str) {
+        let store = &self.store;
+        let sent = match self.sync.as_mut() {
+            Some(_) if self.link_ack_fault => false,
+            Some(c) => c.link_ack(store, link, report).is_ok(),
+            None => false,
+        };
+        if !sent {
+            let mut pending = self.pending_acks();
+            let pair = (link.to_string(), report.to_string());
+            if !pending.contains(&pair) {
+                pending.push(pair);
+            }
+            self.save_pending_acks(&pending);
+        }
+    }
+
+    fn pending_acks(&self) -> Vec<(String, String)> {
+        self.store
+            .meta(PENDING_ACKS)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_pending_acks(&mut self, v: &[(String, String)]) {
+        let _ = self.store.set_meta(
+            PENDING_ACKS,
+            &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()),
+        );
+    }
+
+    /// Send acknowledgements that failed before (review Q3).
+    fn retry_acks(&mut self) {
+        let pending = self.pending_acks();
+        if pending.is_empty() {
+            return;
+        }
+        let mut left = Vec::new();
+        for (link, report) in pending {
+            let store = &self.store;
+            let ok = match self.sync.as_mut() {
+                Some(c) => match c.link_ack(store, &link, &report) {
+                    Ok(()) => true,
+                    // The link is gone from the server: nothing to drop.
+                    Err(housewright_sync::SyncError::Server { status: 404, .. }) => true,
+                    Err(_) => false,
+                },
+                None => false,
+            };
+            if !ok {
+                left.push((link, report));
+            }
+        }
+        self.save_pending_acks(&left);
     }
 
     /// One inbox item. `Err` is a transient failure on this device
@@ -1568,12 +1700,17 @@ impl Api {
             return Ok(Outcome::Refused);
         };
         // A stop the household made wins over whatever the server says
-        // (D-180). Expiry is the server's to enforce (it refuses reports
-        // after the expiry the household set); a device's own copy may be
-        // older than an "Extend" that has not synced yet, so it is not
-        // checked here (review P1).
+        // (D-180).
         if l.revoked_at.is_some_and(|r| received > r) {
             return Ok(Outcome::AfterStop);
+        }
+        // Expiry is the server's to enforce, but a server that ignored it
+        // (a bug, an old build) is caught here too. This device's copy may
+        // predate an "Extend" that has not synced yet, so the item is only
+        // passed over here, never acknowledged: a device with the newer
+        // record imports it (review P1, Q4).
+        if received > l.expires {
+            return Ok(Outcome::Deferred);
         }
         let rid = ll::report_id_for(l.id, &item.report_id);
         if self
@@ -1583,8 +1720,15 @@ impl Api {
         {
             return Ok(Outcome::Present);
         }
-        let secret = LinkSecret::from_token(&l.secret.value)?;
-        let key = LinkKey::from_b64(&l.private_key.value)?;
+        // A link record whose secret or key does not open is a problem
+        // with that one link: its items are passed over (not acknowledged)
+        // and the others still come in (review Q1).
+        let (Ok(secret), Ok(key)) = (
+            LinkSecret::from_token(&l.secret.value),
+            LinkKey::from_b64(&l.private_key.value),
+        ) else {
+            return Ok(Outcome::BadLink);
+        };
         // From here, a failure is about the item itself, and every device
         // would refuse it the same way.
         let checked = match open_item(&secret, &key, l, item) {
@@ -2291,11 +2435,18 @@ enum Outcome {
     Refused,
     /// For a link this device does not know yet.
     UnknownLink,
+    /// After this device's copy of the expiry (which may be out of date).
+    Deferred,
+    /// The household's own link record cannot be opened on this device.
+    BadLink,
 }
 
 impl Outcome {
     fn acknowledge(self) -> bool {
-        !matches!(self, Outcome::UnknownLink)
+        !matches!(
+            self,
+            Outcome::UnknownLink | Outcome::Deferred | Outcome::BadLink
+        )
     }
 }
 
@@ -2339,6 +2490,46 @@ fn seal_reply(l: &ShareLink, report: &LinkReport, r: &LinkReply) -> Result<Strin
     Ok(b64(&ct))
 }
 
+/// A server address in one form, so the same server written differently
+/// compares equal (review Q2): scheme and host lowercased, the default port
+/// dropped, the path without a trailing slash.
+pub(crate) fn normal_server(url: &str) -> String {
+    let u = url.trim();
+    let (scheme, rest) = match u.split_once("://") {
+        Some((s, r)) => (s.to_ascii_lowercase(), r),
+        None => ("https".to_string(), u),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let authority = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let default = if scheme == "https" {
+        ":443"
+    } else if scheme == "http" {
+        ":80"
+    } else {
+        ""
+    };
+    let authority = match authority.strip_suffix(default) {
+        Some(a) if !default.is_empty() => a.to_string(),
+        _ => authority,
+    };
+    let mut path = path.trim_end_matches('/').to_string();
+    while path.contains("//") {
+        path = path.replace("//", "/");
+    }
+    format!("{scheme}://{authority}{path}")
+}
+
+pub(crate) fn same_server(a: &str, b: &str) -> bool {
+    normal_server(a) == normal_server(b)
+}
+
 fn digits(s: &str) -> usize {
     s.chars().filter(|c| c.is_ascii_digit()).count()
 }
@@ -2351,5 +2542,40 @@ fn uuid_string() -> String {
 impl From<housewright_crypto::CryptoError> for ApiError {
     fn from(e: housewright_crypto::CryptoError) -> Self {
         ApiError::invalid(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_addresses_compare_in_one_form() {
+        assert!(same_server(
+            "https://hw.example.org",
+            "HTTPS://HW.Example.org:443/"
+        ));
+        assert!(same_server(
+            "http://127.0.0.1:8787/",
+            "http://127.0.0.1:8787"
+        ));
+        assert!(same_server(
+            "https://example.org/housewright/",
+            "https://example.org/housewright"
+        ));
+        assert!(same_server(
+            "http://example.org:80//base//",
+            "http://example.org/base"
+        ));
+        assert!(!same_server("https://example.org", "http://example.org"));
+        assert!(!same_server(
+            "https://example.org",
+            "https://example.org:8443"
+        ));
+        assert!(!same_server(
+            "https://example.org/a",
+            "https://example.org/b"
+        ));
+        assert!(!same_server("https://old.example", "https://new.example"));
     }
 }

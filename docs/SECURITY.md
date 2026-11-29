@@ -904,9 +904,15 @@ already here, sent after a (synced) stop, or refused for what it is (tag,
 decryption, format, version, kind, size). It never acknowledges after a
 storage or other local failure (the item stays, and this device tries it
 again at the next check), for a report on a link it does not know yet, or
-for an item it skipped after two unfinished attempts. Expiry is left to the
-server, which refuses reports after the expiry the household set; a
-device's own copy may predate an "Extend" (review pass 2, P1). The server forgets a link and everything sent to it 90
+for an item it skipped after two unfinished attempts. Expiry is enforced by
+the server, which refuses reports after the expiry the household set; a
+device also passes over (without acknowledging) a report received after
+its own copy of the expiry, which may predate an "Extend", so a device with
+the newer record imports it (review pass 2 P1, pass 3 Q4). A link whose
+saved secret or key cannot be opened on a device is passed over the same
+way, the other links' reports still come in, and the Reports and Links
+screens say which link is affected (Q1). An acknowledgement the server did
+not take is kept and sent again at the next check (Q3). The server forgets a link and everything sent to it 90
 days after it was stopped or expired. Stopping a link is carried out on
 the server by whichever household device is online first: the stop syncs,
 and each device sends it until the server has confirmed it to that device
@@ -1007,11 +1013,15 @@ survive.
   leaked link at its daily limit can fill it, and every other link then
   gets "cannot take more" until a device checks. Bounded, and it no longer
   touches sync; a per-link share of the quota would remove it.
-- *Links stay on the server they were made on* (P6). Stops and inbox
-  fetches go to the household's current sync server. After the household
-  moves to another server, links made on the old one cannot be stopped or
-  read from the app (a device does not mark them stopped); stop links
-  before moving, or let them expire.
+- *Links stay on the server they were made on* (P6, Q2). Stops and inbox
+  fetches go to the household's current sync server, compared in one form
+  (scheme and host lowercased, default port dropped, path without a
+  trailing slash), so the same server written differently still gets the
+  stop. After the household moves to another server, links made on the old
+  one cannot be stopped or read from the app: the Links screen shows them
+  as "Stopped here, not on the server" with the old address. A stop not yet
+  confirmed by the server shows as "Stopped here, not yet on the server".
+  Stop links before moving, or let them expire.
 - *Two devices confirming the same job while both offline* each record a
   completion; both are kept and attributed (append-only). On one device a
   second confirmation through the same link asks first (N11).

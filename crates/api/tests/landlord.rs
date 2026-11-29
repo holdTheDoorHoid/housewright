@@ -1005,9 +1005,10 @@ fn a_failed_import_acknowledges_nothing_and_another_device_imports_the_report() 
 }
 
 #[test]
-fn a_device_with_an_old_expiry_still_imports() {
-    // Pass 2, P1: the server enforces expiry; a device whose copy of the
-    // link predates an "Extend" must not drop (and acknowledge) reports.
+fn a_device_with_an_old_expiry_leaves_the_report_for_a_device_with_the_new_one() {
+    // Pass 2 P1 and pass 3 Q4: a device whose copy of the link predates an
+    // "Extend" neither imports nor acknowledges a report sent after its
+    // old expiry; a device with the newer record imports it.
     let (url, dir) = server();
     let mut a = api();
     init(&mut a);
@@ -1017,14 +1018,146 @@ fn a_device_with_an_old_expiry_still_imports() {
         .unwrap()
         .to_string();
     let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    let real_expiry = l.expires;
     l.expires = jiff::Timestamp::from_second(1_000_000_000).unwrap();
     a.store_mut().put(&l).unwrap();
-    let (s, _, _) = t.send(
+    let (s, rid, _) = t.send(
         &m,
         json!({"v": 1, "kind": "report", "text": "Sent after the old expiry"}),
     );
     assert_eq!(s, 201);
     let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 0, "{out}");
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let acked: i64 = db
+        .query_row(
+            "SELECT acked FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked, 0, "left on the server");
+    // A device with the newer record (here: this one once the Extend has
+    // synced, reading the inbox from the start as a new device does).
+    l.expires = real_expiry;
+    a.store_mut().put(&l).unwrap();
+    a.store().set_meta("links_inbox_after", "0").unwrap();
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_damaged_link_record_stops_only_its_own_reports_and_says_so() {
+    // Pass 3, Q1.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let bad = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "label": "Apartment 1"}),
+    );
+    let good = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "label": "Apartment 2"}),
+    );
+    let (mut tb, mb) = Tenant::open(bad["url"].as_str().unwrap());
+    let (mut tg, mg) = Tenant::open(good["url"].as_str().unwrap());
+    // The bad one's report arrives first on the server.
+    let (_, bad_rid, _) = tb.send(
+        &mb,
+        json!({"v": 1, "kind": "report", "text": "first, through the damaged link"}),
+    );
+    tg.send(
+        &mg,
+        json!({"v": 1, "kind": "report", "text": "second, through the good link"}),
+    );
+    let mut l: housewright_core::landlord::ShareLink =
+        a.store().fetch(bad["id"].as_str().unwrap()).unwrap();
+    l.secret.value = "not a link secret".into();
+    a.store_mut().put(&l).unwrap();
+    let out = call(&mut a, "links_check", Value::Null);
     assert_eq!(out["new_reports"], 1, "{out}");
+    let reports = call(&mut a, "reports", json!({}));
+    assert_eq!(reports[0]["text"], "second, through the good link");
+    // A calm notice, kept for the Reports and Links screens.
+    let st = call(&mut a, "links_status", Value::Null);
+    let notice = st["last_error"].as_str().unwrap();
+    assert!(
+        notice.contains("Apartment 1") && notice.contains("Other links still work"),
+        "{notice}"
+    );
+    // The damaged link's report stays on the server for a device that can open it.
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let acked: i64 = db
+        .query_row(
+            "SELECT acked FROM link_reports WHERE report_id = ?1",
+            [&bad_rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_same_server_written_differently_still_gets_the_stop() {
+    // Pass 3, Q2.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, _) = link_setup(&mut a, &url);
+    let id = call(&mut a, "share_links", Value::Null)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    let port = url.rsplit(':').next().unwrap();
+    l.server = format!("HTTP://127.0.0.1:{port}/");
+    a.store_mut().put(&l).unwrap();
+    let out = call(&mut a, "revoke_link", json!({"id": id}));
+    assert_eq!(out["stop_on_server"], "done", "{out}");
+    assert_eq!(t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]).0, 410);
+    // A link on another server is shown as not stopped there.
+    let mut other = l.clone();
+    other.id = housewright_core::ids::ShareLinkId::new();
+    other.server = "https://old-server.example".into();
+    other.revoked_at = None;
+    a.store_mut().put(&other).unwrap();
+    let out = call(&mut a, "revoke_link", json!({"id": other.id.to_string()}));
+    assert_eq!(out["stop_on_server"], "other_server", "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_acknowledgement_is_sent_again_at_the_next_check() {
+    // Pass 3, Q3.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, m) = link_setup(&mut a, &url);
+    let (_, rid, _) = t.send(&m, json!({"v": 1, "kind": "report", "text": "leaking"}));
+    a.set_link_ack_fault(true);
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 1);
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let acked = |db: &rusqlite::Connection| -> i64 {
+        db.query_row(
+            "SELECT acked FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(acked(&db), 0);
+    a.set_link_ack_fault(false);
+    call(&mut a, "links_check", Value::Null);
+    assert_eq!(acked(&db), 1);
     let _ = std::fs::remove_dir_all(dir);
 }

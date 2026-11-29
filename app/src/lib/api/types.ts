@@ -1188,6 +1188,7 @@ export interface Commands {
   revoke_link: [{ id: string }, LinkInfo];
   extend_link: [{ id: string; days: number }, LinkInfo];
   links_check: [None, LinksCheck];
+  links_status: [None, { last_error: string | null; refused: number }];
   reports: [{ open_only?: boolean; link_id?: string }, ReportRow[]];
   report: [{ id: string }, ReportDetail];
   report_status: [{ id: string; status: ReportStatus; text?: string }, ReportDetail];
@@ -1620,6 +1621,10 @@ export type Urgency = 'emergency' | 'soon' | 'whenever';
 export type ReportStatus = 'new' | 'seen' | 'scheduled' | 'done' | 'closed';
 
 export interface LinkInfo {
+  /** For a stopped link: whether the server has stopped it too. */
+  stop_on_server: 'done' | 'pending' | 'other_server' | null;
+  /** The sync server the link lives on. */
+  server: string;
   id: string;
   kind: LinkKind;
   label: string;
@@ -1955,6 +1960,7 @@ export const COMMANDS: Command[] = [
   'revoke_link',
   'extend_link',
   'links_check',
+  'links_status',
   'reports',
   'report',
   'report_status',

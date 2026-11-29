@@ -353,3 +353,106 @@ P2, P3 and P4 should follow soon. P5 to P7 can be documentation or later work.
 | **P7** stopped link shown a 429 page | A matching token on a stopped or expired link (410) spends the holder's `link` budget, not `link-bad`. | `one_link_has_its_own_ceiling_on_reads_and_a_stopped_link_never_sees_junk_limits` (after 400 junk requests from 400 addresses, the stopped link's holder gets 410). |
 
 Correction to the pass-1 table: the M3 row's claim that the household path refused the bomb "because 392 MB is over the 256 MB ceiling" was wrong (P3). It is true now, through the header check above.
+
+## Verification (pass 3)
+
+Commit `8bbc86d` (on top of `dab33ed`), reviewed 2026-11-28. I checked the "Fixes after pass 2" table above against the code; nothing in the worktree was changed except this file.
+
+Tests run, all passing:
+
+- `cargo test -p housewright-media photo`: 7
+- `cargo test -p housewright-sync --test links`: 9
+- `cargo test -p housewright-api --test landlord`: 12
+
+I re-ran the real 381 KB 16-bit PNG bomb against a verbatim copy of the new `decode_limited` (`bomb2/` in the scratchpad):
+
+| Input | Path | Result | Time | Peak memory |
+|---|---|---|---|---|
+| 381 KB PNG bomb | Household | `7000x7000 at 8 bytes each: over budget` | 47 µs | 3 MB |
+| 381 KB PNG bomb | Link | `only JPEG` | — | — |
+| 2048 px JPEG | Link | Decodes | 0.6 s | 86 MB |
+
+### Status of P1 to P7
+
+| Item | Status | Notes |
+|---|---|---|
+| P1 | **Fixed** | Details below. Two residual notes: Q1 and Q3. |
+| P2 | **Fixed** | Page loads and reply reads with a valid token now spend a per-link bucket of 120 a minute (`links.rs:533`, `limit.rs:47`), keyed by link id with no server-wide part. The test shows exactly 120 of 130 loads from 130 /64s succeed, and another link is unaffected. Sending stays bounded by the per-link daily and total quotas. |
+| P3 | **Fixed** | The pixel budget comes from the header's width, height and bytes per pixel, checked before `from_decoder`, at 256 MB of pixels. The new test builds a complete bomb. The largest image that still passes is about 5600 x 5600 at 16-bit RGBA, which peaks near 470 MB. That only happens on the household's own photo path, which is acceptable. |
+| P4 | **Fixed as designed** | Warn, do not block (D-193). For a sensitive thing:<br>• the parts list is left out at the API;<br>• the steps start unticked;<br>• the screen quotes the task title and says plainly what still goes out;<br>• photos attached to a sensitive Fact are refused too.<br>The API still accepts `include_steps: true`, as the warn-don't-block rule intends. |
+| P5 | **Documented** | SECURITY.md, "The links' quota can fill while nobody checks". |
+| P6 | **Fixed, but silent** | See Q2. |
+| P7 | **Fixed** | A 410 whose token matched spends the holder's `link` budget, not `link-bad`. Confirmed by reading the code; there is also a test. |
+
+**P1 in detail** (`crates/api/src/landlord.rs:1470-1560`):
+
+- **Nothing is acknowledged after a local failure.** `Err` from `import_item` now means only local failures: the store, the blob writes, or the device's own link record. On `Err` the loop clears the attempt count, stops the pass (`break 'pages`) without acknowledging, and leaves the cursor before the item.
+- **Every acknowledged outcome is one every device would reach:**
+  - `Imported`;
+  - `Present` (tombstones count, so a report deleted as spam is still acknowledged);
+  - `AfterStop` (judged against the synced `revoked_at`);
+  - `Refused`, which comes only from `open_item` or a bad timestamp. Those depend only on the item and the synced link record.
+
+  `UnknownLink` is not acknowledged.
+- **Poison items are skipped on this device only.** After two unfinished imports (crashes), the item is skipped here without acknowledging, so another device can still try it.
+- **One small residue.** The result of `link_ack` is ignored, but the cursor still advances. If the acknowledgement request fails after an import, this device never retries it. Another device's later fetch gets `Present` and acknowledges, but a household with a single device leaves that ciphertext on the server until the 90-day purge. It counts against the links' quota in the meantime; see Q3.
+
+### Answers to the coordinator's questions
+
+1. **Can any path still acknowledge after a local failure?** No.
+2. **Can a report be retried forever, or stall the cursor?**
+   - Yes, for a persistent local error. That is intended for a full disk, but it has two weaknesses, covered in Q1: one bad link record stops every link's reports, and the error is barely visible.
+   - A crash loop is bounded at two attempts.
+   - No outside input can cause a persistent `Err`. Every failure that depends on the item is turned into `Refused` before the storage step, and photos that fail to decode are dropped while the report is kept.
+3. **Is relying on the server's expiry acceptable?** Yes, under the stated threat model. A lying server could already defeat the old local check by backdating `received_ms`, which SECURITY.md already lists. What is lost is protection against a server that ignores expiry but does not backdate (a buggy or older build), which would let a leaked link outlive its expiry on the household side. Q4 suggests a cheap way to keep that.
+4. **Does P6 make stops fail in a way the user can't see?** Yes. See Q2.
+
+### New findings
+
+#### Q1 (Low). One persistent local error stalls the whole inbox, and the error is barely visible. **Confirmed** (code reading)
+
+- **What is wrong.** `import_item` calls `LinkSecret::from_token(&l.secret.value)?` and `LinkKey::from_b64(...)?` (`landlord.rs:1586`). A `share_link` record whose secret or key does not parse makes every item for that link return `Err`. Such a record could come from a bug, an import, or a member's device.
+  - Each `Err` stops the whole pass (`break 'pages`), and the attempt count is cleared every time.
+  - So reports for *every* link that arrive after the first bad item are never imported, on every device, with no escape.
+- **Visibility.** `fetch_inbox`'s error is stored in `links_last_error` (`landlord.rs:1463`), but nothing reads that key. The user sees the error only as a toast after pressing "Check for new reports"; checks run after a background sync are silent.
+- **Fix.**
+  - Treat a link record that cannot be opened as a per-link problem: skip that link's items without acknowledging them, and carry on with the rest.
+  - Or, only for errors that are not storage errors, count `Err`s per item with a higher cap and skip locally once it is reached.
+  - Show `links_last_error`, or a "reports are not coming in" notice, on the Reports and Links screens.
+
+#### Q2 (Low). Stops for links on a server the device does not recognise are skipped silently. **Confirmed** (code reading)
+
+- **Where.** `retry_revokes` (`landlord.rs:1302`) skips links whose `server` differs from the current sync server. `same` compares the two strings with only a trailing `/` trimmed.
+- **What is wrong.**
+  1. **After a real move to another server**, an old link shows as "stopped" in the app, but the old server keeps serving it and accepting reports. Nothing tells the household. Tenants holding old links keep sending reports the household will never fetch. That is documented, but it is not shown in the app.
+  2. **The same server written differently.** If the household re-enters the address in another form (case, `:443`, a base path), the same server stops matching. Stops are then skipped forever, though they would have worked; the inbox keeps working, because it uses the current address.
+- **Fix.**
+  - Compare normalised URLs (scheme, lowercase host, default port, path).
+  - In `link_out`, mark links that are on another server or whose stop is unconfirmed. Show "Not stopped on the server yet" or "On your old server: stop it there".
+
+#### Q3 (Note). A failed acknowledgement is never retried by the device that made it.
+
+`let _ = c.link_ack(...)`, then the cursor advances. For a household with one device, the ciphertext stays until the 90-day purge and counts against the links' quota (see P5).
+
+Fix: record failed acknowledgements in device meta and retry them at the next check, as `retry_revokes` does for stops.
+
+#### Q4 (Note). The household side no longer enforces a link's expiry.
+
+This is acceptable, as answered above.
+
+Cheap hardening: keep the check against the device's own copy of the expiry, but have it neither acknowledge nor advance past the item; leave the item for a device with a newer record. Or accept the report if *any* synced version of the link's expiry covers it. Mention the change under "The server's clock is trusted for expiry" in SECURITY.md.
+
+### Verdict (pass 3)
+
+**Ship.** Every Medium and Low finding from pass 1 and pass 2 is fixed, fixed as designed, or documented. I re-ran the original attacks (the junk flood in pass 2, the photo bomb here) and they no longer work.
+
+Q1 and Q2 are availability and visibility problems, not ways for an outsider to read or forge anything. They are worth fixing in the next change, ideally before tenants rely on links for emergencies. Q3 and Q4 are optional hardening.
+
+## Fixes after pass 3 (2026-11-28)
+
+| Finding | Fix | Test |
+|---|---|---|
+| **Q1** one bad link record stalls the inbox | A link whose saved secret or key does not open gives `Outcome::BadLink`. Its items are passed over without being acknowledged, the other links' reports keep coming in, and the check ends with a calm notice naming the link, stored in `links_last_error`. Transient errors are now stored as "Some reports could not be brought in on this device (…). It tries again at the next check." A new `links_status` command feeds a notice on the Reports and Links screens. D-194. | `crates/api/tests/landlord.rs::a_damaged_link_record_stops_only_its_own_reports_and_says_so` (the damaged link's report arrives first; the good link's is still imported; the notice names the damaged link; its report stays unacknowledged on the server). |
+| **Q2** silent skipped stops, string comparison | `normal_server`/`same_server` compare scheme and host lowercased, the default port dropped, and the path without a trailing slash or doubled slashes. `LinkOut.stop_on_server` is `done`, `pending` or `other_server`. The Links screen shows "Stopped here, not yet on the server" or "Stopped here, not on the server" with the old address and a plain explanation. D-194. | `the_same_server_written_differently_still_gets_the_stop` (a link saved as `HTTP://127.0.0.1:PORT/` is stopped on the server and the tenant gets 410; a link on another server shows `other_server`); unit test `landlord::tests::server_addresses_compare_in_one_form`. |
+| **Q3** failed acknowledgements never retried | A failed acknowledgement is kept in device meta (`link_pending_acks`) and sent again at the start of the next check; a 404 counts as done. | `a_failed_acknowledgement_is_sent_again_at_the_next_check` (acknowledgement fails, the row stays; the next check acknowledges it). |
+| **Q4** no household-side expiry | Taken: a report received after this device's copy of the expiry is passed over without acknowledging (`Outcome::Deferred`), so a device with a newer record (after an Extend) imports it. SECURITY.md updated. | `a_device_with_an_old_expiry_leaves_the_report_for_a_device_with_the_new_one` (replaces the pass-2 test: not imported and not acknowledged on the stale device; imported once the newer record is there). |

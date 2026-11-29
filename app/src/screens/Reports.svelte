@@ -10,12 +10,16 @@
   let error = $state<string | null>(null);
   let openOnly = $state(true);
   let checking = $state(false);
+  let notice = $state<string | null>(null);
 
   $effect(() => {
     void app.tick;
     call('reports', { open_only: openOnly })
       .then((r) => (rows = r))
       .catch((e) => (error = errorText(e)));
+    call('links_status')
+      .then((s) => (notice = s.last_error))
+      .catch(() => (notice = null));
   });
 
   async function check() {
@@ -41,6 +45,9 @@
     <label class="check inline"><input type="checkbox" bind:checked={openOnly} /> Only open ones</label>
     <a href="#/links">Report and job links</a>
   </p>
+  {#if notice}
+    <p class="card notice small" data-testid="reports-notice">{notice}</p>
+  {/if}
   {#if error}
     <p role="alert">{error}</p>
   {:else if !rows}
@@ -81,6 +88,9 @@
     gap: 0.25rem;
     color: inherit;
     text-decoration: none;
+  }
+  .notice {
+    border-left: 4px solid var(--attention);
   }
   .row-link.urgent {
     border-left: 4px solid var(--attention);

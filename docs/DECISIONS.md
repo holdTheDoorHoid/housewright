@@ -1964,6 +1964,18 @@ own words, that the task's title (and the steps, if ticked) still go out as
 written, and suggests renaming the task first. Refines D-192. Photos
 attached to a sensitive home fact are refused like a sensitive thing's.
 
+**D-194 Links that cannot be read, stops not yet on the server (Proposed;
+review pass 3, Q1 to Q4).** A link whose saved secret or key cannot be
+opened stops only its own reports, not everyone's; the Reports and Links
+screens show a calm notice naming it ("Other links still work. Stop that
+link and make a new one."). Server addresses are compared in one form. A
+stopped link shows "Stopped here, not yet on the server" until the server
+confirms, or "Stopped here, not on the server" with the old address when it
+lives on a server the household no longer uses. Acknowledgements the server
+did not take are sent again at the next check. A device passes over,
+without acknowledging, a report received after its own copy of the link's
+expiry, leaving it for a device with a newer record.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

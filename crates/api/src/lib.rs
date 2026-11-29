@@ -203,6 +203,7 @@ pub const COMMANDS: &[&str] = &[
     "revoke_link",
     "extend_link",
     "links_check",
+    "links_status",
     "reports",
     "report",
     "report_status",
@@ -247,6 +248,8 @@ pub struct Api {
     appliances: std::cell::OnceCell<library::Appliances>,
     /// Tests only: make importing a link report fail as storage would.
     link_import_fault: bool,
+    /// Tests only: make acknowledging a link report fail as the network would.
+    link_ack_fault: bool,
 }
 
 fn args<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -283,6 +286,7 @@ impl Api {
             sync: None,
             appliances: std::cell::OnceCell::new(),
             link_import_fault: false,
+            link_ack_fault: false,
         })
     }
 
@@ -315,6 +319,12 @@ impl Api {
     #[doc(hidden)]
     pub fn set_link_import_fault(&mut self, on: bool) {
         self.link_import_fault = on;
+    }
+
+    /// Tests only: make acknowledgements to the server fail.
+    #[doc(hidden)]
+    pub fn set_link_ack_fault(&mut self, on: bool) {
+        self.link_ack_fault = on;
     }
 
     /// The attachment bytes, for tests and tools.

@@ -24,6 +24,8 @@
   let days = $state(365);
   let made = $state<LinkInfo | null>(null);
   let checking = $state(false);
+  // Why reports are not all coming in, when they are not (review Q1).
+  let notice = $state<string | null>(null);
 
   $effect(() => {
     void app.tick;
@@ -31,6 +33,9 @@
     call('share_links')
       .then((l) => (links = l))
       .catch((e) => (error = errorText(e)));
+    call('links_status')
+      .then((s) => (notice = s.last_error))
+      .catch(() => (notice = null));
   });
 
   async function start() {
@@ -139,6 +144,10 @@
     <a href="#/reports">Problem reports</a>
   </p>
 
+  {#if notice}
+    <p class="card notice small" data-testid="links-notice">{notice}</p>
+  {/if}
+
   {#if made?.url}
     <div class="card made" data-testid="link-made">
       <h2>Your link is ready</h2>
@@ -215,6 +224,18 @@
             · {l.active ? `works until ${shortDate(l.expires.slice(0, 10))}` : l.revoked_at ? 'stopped' : 'expired'}
             · {l.reports} {l.reports === 1 ? 'report' : 'reports'}
           </p>
+          {#if l.stop_on_server === 'pending'}
+            <p class="small notice" data-testid="stop-pending">
+              Stopped here, not yet on the server. Until the server hears, the link still opens there; this device
+              tells it at the next check, and so does any other device in your household.
+            </p>
+          {:else if l.stop_on_server === 'other_server'}
+            <p class="small notice" data-testid="stop-other-server">
+              Stopped here, not on the server. This link lives on {l.server}, which this household no longer syncs
+              with, so the app cannot stop it there. It keeps working there until it expires; ask whoever runs that
+              server to remove it, or tell the tenant it is no longer used.
+            </p>
+          {/if}
           {#if l.active && l.url}
             <details>
               <summary>Show the link and code</summary>
@@ -253,6 +274,9 @@
   }
   legend {
     font-weight: 550;
+  }
+  .notice {
+    border-left: 4px solid var(--attention);
   }
   .qr {
     max-width: 14rem;
