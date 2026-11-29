@@ -70,6 +70,25 @@ housewright-server --listen 0.0.0.0:8443 --data-dir /var/lib/housewright \
 
 ## 4. Or with Docker
 
+From the first tagged release on, every release publishes a ready-made image
+(D-315). Use an exact version, not `latest`, so an update is your choice:
+
+```sh
+docker pull ghcr.io/holdthedoorhoid/housewright-server:1.0.0
+docker run -d --name housewright --ulimit nofile=65536:65536 \
+  -p 127.0.0.1:8787:8787 -v hw-data:/data ghcr.io/holdthedoorhoid/housewright-server:1.0.0
+```
+
+Each image carries a build provenance attestation: proof that GitHub built it
+from this repository's tagged source. To check it (needs the `gh` command):
+
+```sh
+gh attestation verify oci://ghcr.io/holdthedoorhoid/housewright-server:1.0.0 \
+  --owner holdTheDoorHoid
+```
+
+Or build the image yourself from the source:
+
 ```sh
 docker build -f crates/server/deploy/Dockerfile -t housewright-server .
 docker run -d --name housewright --ulimit nofile=65536:65536 \
