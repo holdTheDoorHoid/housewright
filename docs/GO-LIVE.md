@@ -139,62 +139,109 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
 
 ## 9. Hetzner and Backblaze (D-202, D-219)
 
-- [ ] **Backups, and a copy the server can never reach** (D-230; review
-  L5, pass 2 P5, pass 3 Q2). Two Backblaze accounts:
+- [ ] **Backups, and a copy the server can never reach** (D-230, D-232;
+  review L5, pass 2 P5, pass 3 Q2, pass 4 R2 and R3). Two Backblaze
+  accounts:
   - **Account 1, the working bucket** `{{B2_BUCKET}}` (US region
-    `{{B2_REGION}}`). The server's key (`{{B2_KEY_ID}}`,
-    `{{B2_APPLICATION_KEY}}`, in `/etc/housewright/backup.env`) is limited
-    to this bucket with normal read, write and delete rights: restic needs
-    to delete its lock files and the server prunes old snapshots itself.
-    Someone who takes over the server can destroy *this* bucket. That is
-    expected; it is why account 2 exists.
+    `{{B2_REGION}}`), with a lifecycle rule "delete hidden versions after
+    1 day" (so pruning frees space).
+  - **The server's key** (`{{B2_KEY_ID}}`, `{{B2_APPLICATION_KEY}}`, in
+    `/etc/housewright/backup.env`): restricted to that one bucket, with
+    exactly these capabilities and no others:
+    `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles`.
+    It must **not** have `writeBuckets`, `writeBucketReplications`,
+    `writeBucketRetentions`, `writeBucketEncryption`,
+    `writeFileRetentions`, `writeFileLegalHolds`, `bypassGovernance` or any
+    key-management right, so it cannot change or switch off replication,
+    lifecycle or retention. restic needs `deleteFiles` for its lock files,
+    and the server prunes this bucket itself. Someone who takes over the
+    server can destroy or overwrite *this* bucket; that is expected, and
+    is why account 2 exists.
   - **Account 2, the owner's copy**: a separate Backblaze account, signed
-    up with a different e-mail address and its own password and
-    two-factor login, which only the owner uses. One bucket
-    `{{B2_COPY_BUCKET}}` with **Object Lock on, default retention 30 days
-    (compliance)**, and a lifecycle rule "keep all versions". **No key
-    for account 2 ever goes on the server.**
+    up with a different e-mail address, its own password and two-factor
+    login, which only the owner uses. One bucket `{{B2_COPY_BUCKET}}`
+    with **Object Lock on, default retention 30 days (compliance)**, and a
+    lifecycle rule **"delete hidden versions 270 days after they are
+    hidden"** (never "delete current versions"). The owner keeps one
+    account 2 key offline for restores, with `listBuckets`, `listFiles`,
+    `readFiles` and `deleteFiles` (needed to unhide). **No account 2 key
+    ever goes on the server.**
   - **Cross-account replication** from account 1's bucket into account 2's
     bucket, set up once in the Backblaze web console (Replication rules;
-    it asks for an account 2 application key, which stays inside
-    Backblaze). Every file restic writes is copied across within minutes.
-    Deleting a file version in account 1 does not delete anything in
-    account 2. Nothing has to run anywhere after setup, which is why this
-    is chosen over the alternatives below.
-  - Account 2 is never pruned, so it keeps every pack restic ever wrote
-    (encrypted). It grows by roughly the daily change; once a year the
-    owner can start a fresh copy bucket and delete the old one after the
-    new one has a month of history.
-  - **Alternatives** (if replication is not available or fails the check
-    below): (a) the owner's own computer runs `restic copy` from account 1
-    into account 2 every week (`restic -r <copy repo> copy --from-repo
-    <working repo>`), or (b) `rest-server --append-only` on a second
-    machine the server cannot log into, as the server's only backup
+    the replication's own account 2 key stays inside Backblaze). Every file
+    restic writes is copied across within minutes. Deleting a file version
+    in account 1 does not delete anything in account 2. When restic prunes,
+    account 1 *hides* the pack (an S3 delete); the hide is copied across, so
+    account 2 then hides it too, and its lifecycle deletes it 270 days
+    later. So account 2 follows the working repository, about 9 months
+    behind, without anyone running anything (this is what bounds the
+    privacy policy's retention, R3).
+  - **Alternatives** (if replication is not available, or fails a
+    rehearsal below): (a) the owner's own computer runs `restic copy` from
+    account 1 into account 2 every week (`restic -r <copy repo> copy
+    --from-repo <working repo>`), or (b) `rest-server --append-only` on a
+    second machine the server cannot log into, as the server's only backup
     target. Record which in D-230.
-  - **A real run is required before go-live** (it was not possible during
-    the build):
-    1. `systemctl start housewright-backup`; `journalctl -u
-       housewright-backup` shows the snapshot saved and no lock error.
-    2. Wait until the account 2 bucket shows the same files (the
-       replication status in the console).
-    3. Act as an attacker who owns the server: with the **server's** key,
-       permanently delete file versions in account 1, including the
-       repository `config`, everything under `keys/`, and a pack file
-       uploaded **more than 30 days earlier** (older than the retention
-       window; run this check after the service has been backing up for a
-       month, or on a test repository you back-date). Use the B2 console's
-       "delete version" with the server's key, or `b2 delete-file-version`.
-       Confirm account 1's repository no longer opens.
-    4. On the owner's machine, with **account 2's** key only:
-       `restic -r s3:https://s3.{{B2_REGION}}.backblazeb2.com/{{B2_COPY_BUCKET}} snapshots`
-       and `restic restore latest --target /tmp/restore-check`, then bring
-       the restored files up on a scratch server as in step 12. This must
-       work.
-    5. Confirm in account 2's console that the deletions in step 3 did not
-       remove anything there. If replication carried "hide" markers across,
-       files show as hidden: their versions are still there and locked;
-       unhide them (show versions, restore) before step 4. Write down which
-       happened.
+  - **Rehearsals required before go-live** (none was possible during the
+    build; each must pass, and the results go in D-230). Do them on a test
+    repository with the real keys and buckets, after at least one month of
+    daily backups (or with a repository whose oldest files are back-dated
+    past 30 days). The owner's computer needs `restic` and `rclone`
+    (installed from their official packages; no code of ours).
+    1. **A normal backup.** `systemctl start housewright-backup`;
+       `journalctl -u housewright-backup` shows the snapshot saved, the
+       prune finished and no lock error. Wait until account 2 shows the same
+       files (replication status in the console).
+    2. **Retention on a replicated file.** In account 2's console, open a
+       replicated pack under `data/`: its file info must show Object Lock
+       "compliance, retain until <its upload + 30 days>". If it shows no
+       retention, replication does not apply the default: stop and use an
+       alternative.
+    3. **A deletion attack.** With the **server's** key, permanently
+       delete file versions in account 1: the repository `config`,
+       everything under `keys/`, and a pack uploaded more than 30 days
+       earlier (`b2 delete-file-version`, or the console signed in as that
+       key). Confirm account 1's repository no longer opens. Confirm in
+       account 2 nothing was removed.
+    4. **An overwrite attack.** With the server's key, upload garbage new
+       versions of `config`, every file in `keys/` and a few packs into
+       account 1. Wait for replication. In account 2 those garbage files are
+       now the *current* versions, locked for 30 days: a plain `restic -r
+       s3:...{{B2_COPY_BUCKET}} snapshots` fails. Restore **from a point in
+       time before the attack** instead, on the owner's computer with the
+       account 2 key:
+       ```sh
+       rclone copy --b2-version-at "<time before the attack, e.g. 2027-01-15T00:00:00Z>" \
+         b2copy:{{B2_COPY_BUCKET}} /restore-repo
+       restic -r /restore-repo snapshots
+       restic -r /restore-repo restore latest --target /restore
+       ```
+       (`b2copy:` is an rclone remote for account 2 made with `rclone
+       config`; check the flag name against `rclone help backend b2` for
+       the installed version.) Bring `/restore` up on a scratch server as in
+       step 12. This must work.
+    5. **A hide attack, then unhide.** With the server's key, hide every
+       file in account 1 (an S3 `DeleteObject` without a version id, or
+       `b2 hide-file`). Wait for replication: account 2 shows them hidden,
+       and `restic ... snapshots` against account 2 sees an empty
+       repository. Unhide in account 2 with the owner's key: delete the hide
+       markers (console: "show versions", delete the hide marker; or
+       `b2 delete-file-version` on each marker), or simply restore with the
+       point-in-time `rclone copy` of step 4. Then `restic snapshots` and a
+       restore must work.
+    6. **The server key's limits.** Signed in with the server's key, try to
+       edit or delete the replication rule, the lifecycle rules and the
+       bucket's Object Lock settings in account 1. All must be refused.
+  - **A staleness alert** (R2): the owner must hear if replication stops.
+    No code and no machine of ours: in account 2's bucket settings, add an
+    **Event Notification** for "object created" that sends to a webhook
+    URL from a dead-man's-switch service (for example Healthchecks.io's
+    free tier: one "check" with period 1 day and grace 1 day, alerting by
+    e-mail). Every replicated file pings it; if nothing arrives for 2 days,
+    the service e-mails the owner. Rehearse it once: pause the backup timer
+    for 3 days on a test bucket and confirm the e-mail arrives. If B2 event
+    notifications are not available on the account, fall back to a monthly
+    calendar reminder to look at account 2's newest file date.
 - [ ] A restic repository password (long, random) as
   `secrets/restic-password`, **and a copy kept offline**: without it the
   backups cannot be read.
@@ -210,13 +257,18 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   `/etc/housewright/hosted.toml`, the secrets into
   `/etc/housewright/secrets/` (root, 0600).
 
-### Pruning backups
+### Pruning backups, and how long a copy lives
 
 The server prunes the working bucket after each backup (7 daily, 4
-weekly, 3 monthly copies). The owner's copy in account 2 is not pruned
-(see above). A deleted household's ciphertext is gone from the working
-bucket within about 4 months; it stays in the owner's copy until that
-copy is replaced (yearly), which the privacy policy states (Q-48).
+weekly, 3 monthly copies); account 1's lifecycle removes the hidden
+versions a day later. Account 2 follows by replication and deletes what
+was hidden there 270 days later. So a deleted household's ciphertext (and
+an account's e-mail address in the database snapshots) is gone from the
+working bucket within about 4 months, and from the owner's copy within
+about 13 months, which the privacy draft states (Q-48). If rehearsal 5
+shows hide markers are **not** replicated, the lifecycle never fires:
+then the owner replaces account 2's bucket once a year instead (see
+"Recurring tasks").
 
 ## 10. The tenant page release key (D-216, Q-51)
 
@@ -291,7 +343,21 @@ snapshot: a new one would stop every browser's push reminders.
 - [ ] App store listings name the business as publisher (D-203).
 - [ ] Monitoring: an uptime check on `/v1/health`, and an e-mail alert
   if `housewright-backup.service` fails (`OnFailure=` to a mail unit, or
-  the Hetzner console).
+  the Hetzner console), and the account 2 staleness alert from step 9.
+
+### Recurring tasks (put them in a calendar)
+
+- **Monthly:** glance at account 2's newest file date and the
+  Healthchecks.io dashboard; read the server's `ALERT` log lines
+  (`journalctl -u housewright-hosted | grep ALERT`) and the
+  `billing_flags` table.
+- **Every three months:** the restore drill of step 12, from account 2
+  (rehearsal 4's point-in-time method).
+- **Yearly, only if hide markers are not replicated (step 9, rehearsal
+  5):** make a fresh account 2 bucket with the same settings, point
+  replication at it, and delete the old bucket once the new one has a
+  month of history and has passed a restore. Otherwise nothing yearly is
+  needed: the lifecycle rule bounds what account 2 keeps.
 
 ## Every secret, in one list
 
@@ -304,7 +370,8 @@ snapshot: a new one would stop every browser's push reminders.
 | Anthropic API key | `/etc/housewright/secrets/anthropic-api-key` | 8 |
 | B2 application key | `/etc/housewright/backup.env` | 9 |
 | restic repository password | `/etc/housewright/secrets/restic-password`, **and offline** (needed to restore and to prune) | 9 |
-| Backblaze account 2 login (with two-factor) and its keys | the owner only, never the server | 9 |
+| Backblaze account 2 login (with two-factor) and its restore key | the owner only, never the server | 9 |
+| Healthchecks.io (or similar) login for the staleness alert | the owner | 9 |
 | Tenant page release key | offline only | 10 |
 | VAPID key | made by the server in `/var/lib/housewright/vapid-key`; in backups | 11 |
 | SSH key | the owner's machine | 9 |

@@ -1032,3 +1032,137 @@ The backup unit and `backup.env.example` are updated, and the privacy draft now 
 
 - `crates/api/src/hosting.rs`: `trusting_a_page_again_never_goes_below_the_apps_own_release`.
 - `app/src/screens/Extras.test.ts`, "Tenant page rollback": the numbers and the warning in the confirmation.
+
+---
+
+## Verification (pass 4)
+
+I checked HEAD `be17d04` against the "Fixes (pass 3)" section on 2026-11-29. Nothing in the worktree was changed except this section.
+
+**Probes.** These are in `p11/probe/tests/probe4.rs`. The build folder is removed.
+
+- **q4b, re-run:** 2,000 /64s from one /48, 5 starts each. All 10,000 starts were answered, and the victim got **4** e-mails (it was 8,000 in pass 3).
+- **r1, new:** a lockout test.
+  - Right after midnight UTC, the attacker spends the victim's hourly cap of 10.
+  - For each of the next three hours, 3 /24s × 4 starts get in before the victim's own try.
+  - The victim then tries once an hour for 19 hours, and gets **0** e-mails.
+
+### Status of each item
+
+| Item | Status |
+|---|---|
+| Q1 | **Fixed as a flood.** The per-/48 and per-/24 counter, the per-mailbox hourly and daily totals, and the service ceiling with its alert are all in `accounts.rs`, and every counter taken is given back on refusal. **The trade-off is real, though; see R1.** |
+| Q2 | **Fixed in design; the verification step is incomplete.** See R2 and R3. |
+| Q3 | **Fixed.** The account's own e-mail address is exempt from `rcptall` for that account's own household. Strangers' addresses still have the accepted, documented day-long limit (D-231). |
+| Q4 | **Fixed.** The confirmation shows both release numbers and the "support will never ask" warning. `trust_again_min` refuses anything that is not rolled back, refuses anything below the app's own `PAGE_RELEASE`, and lowers the minimum only to the release being served. Its unit test covers each case. |
+
+### New findings
+
+**R1 (Low, accepted trade-off; better design suggested). The per-mailbox totals let anyone deny a person sign-in mail, for a whole UTC day, every day.**
+
+Where: `accounts.rs`, the `mailh:` and `maild:` keys (10 an hour, 30 a day).
+
+What goes wrong:
+
+- Probe r1 shows that about 42 starts spread over four hours from three or more networks are enough. The victim then gets no sign-in e-mail until midnight UTC.
+- Repeating that daily denies mail indefinitely.
+- What still works: existing 90-day sessions, Paddle's own portal (Paddle sends its own e-mail), and devices syncing.
+- What is lost: signing in on a new device, account deletion and the server-copy download from a device without a session, and first-time sign-up for that address.
+
+Is the trade-off acceptable? For launch, yes. It is documented, it denies no data and costs no money, and the alternative is the Q1 flood. But it is a standing harassment tool, so I suggest the following.
+
+**Better design.** This keeps M5 and Q1 closed.
+
+- When a sign-in finishes, also give the device a long-lived "returning device" key: 32 random bytes, stored hashed in `accounts.db` against the account, valid for a year, revoked on sign-out-everywhere or account deletion.
+- A start that presents a valid key for that mailbox gets its own small budget: 3 e-mails an hour and 6 a day *per key*. That budget is outside the shared `mailh` and `maild` totals.
+- The rest stays as now, with per-network and service caps still applying.
+- An attacker cannot get a key without a completed sign-in to that mailbox, so they cannot reach this budget (M5 stays closed). The budget is bounded per key, and keys exist only for real devices, so it cannot be used to flood (Q1 stays closed).
+- A person who has lost every device falls back to support, as now.
+
+**R2 (Medium, deployment). The GO-LIVE step 9 check proves that deletions do not propagate. It does not prove that account 2 can restore after an attacker *overwrites* or *hides* files.**
+
+The coordinator asked four questions about B2 cross-account replication. My reasoning is from how B2 is documented to behave, with no real account used. Each answer below should be confirmed in the real run.
+
+1. **Are deletions or hide markers copied?**
+   - Deleting a specific file version in the source is not replicated.
+   - Hide markers (what an S3 `DeleteObject` without a version id makes) *are* replicated. In account 2 the file then shows as hidden, and restic's S3 listing will not see it.
+   - Unhiding means deleting the hide marker in account 2. A hide marker has no retention of its own, so the owner's key should be able to delete it even in a compliance-locked bucket.
+   - Step 5 says to unhide, but does not make "restore after hiding everything" a required pass.
+2. **Can the source account's key affect the destination?**
+   - Not directly. The replication rule uses an account 2 key that Backblaze holds, and the server's key belongs to account 1.
+   - But the server *can* write: every file it uploads to account 1 is replicated. An attacker can upload new versions of `config`, `keys/*`, `index/*` and packs full of garbage.
+   - In account 2 those become the *current* versions, locked for 30 days in compliance mode. The owner cannot delete them, and restic reads the current version. So the copy is "unopenable" for 30 days unless the owner restores *from older versions*.
+   - The good versions are still there (all versions are kept), so nothing is destroyed, but the documented restore (`restic -r s3:… restore latest`) does not work.
+   - **Fix:** document and rehearse a point-in-time restore. For example, `rclone copy --b2-versions-at <time before the break-in> b2copy:{{B2_COPY_BUCKET}} /restore-repo`, then run restic on that local copy. Add "attacker overwrites `config` and `keys/` with garbage" as step 3b of the check.
+   - Separately, the server's key must lack `writeBuckets`, `writeBucketReplications`, `writeBucketRetentions`, `writeBucketEncryption` and `writeFileRetentions`. Otherwise the server could switch replication off, silently, for all future backups. GO-LIVE says only "normal read, write and delete rights", so list the exact capabilities (`listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles`).
+3. **Does Object Lock on the destination hold for replicated files?**
+   - A replicated file is a new upload into account 2, and should get account 2's default retention (30 days, compliance) when the source file has none.
+   - This is exactly the kind of thing to confirm, not assume.
+   - **Fix:** in step 5, open a replicated pack's file info in account 2 and confirm it shows retention "compliance, until <upload + 30 days>".
+4. **Does the step 9 check prove the property?**
+   - Partly. It proves deletion of versions does not reach account 2, and that a normal restore from account 2 works.
+   - It does not prove:
+     - (a) restore after overwrite (above);
+     - (b) restore after hide markers;
+     - (c) that replicated files are really locked;
+     - (d) that the server's key cannot change the replication rule;
+     - (e) that the owner would *notice* replication stopping.
+   - **Fix:** for (e), add a check that alerts when account 2's newest file is more than 2 days old. The uptime monitor in GO-LIVE §13 could do it with an account 2 read-only key, kept off the server.
+
+**R3 (Low). The privacy draft's "at most about 13 months" depends on the owner remembering to rotate account 2 every year.**
+
+Account 2 is never pruned, so a deleted household's ciphertext and the account's e-mail address in `accounts.db` snapshots stay there until the yearly rotation. That matches the draft only if the rotation happens.
+
+Fix: add the rotation to the GO-LIVE recurring-tasks list, with a calendar reminder. Or set the copy bucket's lifecycle to delete versions about 13 months after they are hidden, which keeps Object Lock's 30 days and bounds retention automatically.
+
+### Verdict (pass 4)
+
+**Ship, once the go-live backup check is extended (R2).**
+
+All code findings from passes 1–3 are fixed:
+
+- H1, H2, M1–M5, L1–L6
+- the notes
+- P1–P6
+- Q1, Q3, Q4
+
+Each fix was checked in code, and the probed ones by probes.
+
+What remains:
+
+- **R2:** a deployment check to extend before go-live. Add overwrite and hide restores, confirm retention on replicated files, list the server key's capabilities exactly, and add a replication freshness alert.
+- **R1:** a documented trade-off, with a better design suggested for later.
+- **R3:** an operational reminder.
+
+None of these blocks merging the branch. R2 blocks taking real customers.
+
+## Fixes (pass 4, documentation)
+
+**R1.** Recorded in SECURITY.md as an accepted trade-off. The record covers what still works, what waits, and that support can help. The returning-device key is proposed as owner question **Q-55**.
+
+**R2.** GO-LIVE step 9 has been rewritten (D-232).
+
+The server's key now has exactly `listBuckets`, `listFiles`, `readFiles`, `writeFiles` and `deleteFiles`. The section lists the rights the key must not have: the bucket, replication, lifecycle, retention, legal-hold and key-management capabilities.
+
+Six rehearsals are now required before go-live:
+
+1. A normal backup.
+2. Object Lock retention shows on a replicated pack.
+3. A deletion attack, including versions older than the retention window.
+4. An overwrite attack with garbage `config`, `keys/` and packs, followed by a point-in-time restore from account 2 using `rclone copy --b2-version-at` and then restic on the local copy.
+5. A hide attack followed by an unhide, by deleting the hide markers or with a point-in-time copy.
+6. The server key's limits: it cannot change replication, lifecycle or Object Lock.
+
+The rclone flag must be checked against the installed version.
+
+There is also a staleness alert: a B2 event notification on account 2 calls a dead-man's-switch service (Healthchecks.io's free tier), which e-mails the owner after 2 days without a new file. It needs no code of ours and is rehearsed once. If event notifications are not available, the fallback is a monthly calendar reminder.
+
+**R3.**
+
+- Account 1 deletes hidden versions after 1 day.
+- Account 2's lifecycle deletes versions 270 days after they are hidden, and never deletes current versions, so it stays compatible with the 30-day Object Lock.
+- Pruning hides packs in account 1, and the hides are replicated, so account 2 follows about 9 months behind. A deleted household is gone from every copy within about 13 months. The privacy draft now says exactly that.
+
+If rehearsal 5 shows that hides are not replicated, a yearly bucket replacement is listed under "Recurring tasks" instead.
+
+**Also.** GO-LIVE now has a "Recurring tasks" list: monthly checks, a quarterly restore drill from account 2, and the conditional yearly task.

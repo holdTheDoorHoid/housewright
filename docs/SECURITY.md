@@ -1291,6 +1291,22 @@ by design or for later:
   replication and locked, is out of its reach. A household's own sign-in
   address cannot be used up by other households' codes. "Trust again" is
   bounded and explained.
+- **Accepted trade-off: sign-in mail can be withheld from a person
+  (review pass 4, R1).** The per-mailbox e-mail totals that stop floods
+  (D-231) also let a stranger who starts about 40 sign-ins a day from a few
+  networks keep a person from getting *new* sign-in e-mails until midnight
+  UTC, every day. Nothing is lost or charged: existing sessions, syncing,
+  devices and Paddle's own portal (Paddle sends its own mail) keep working.
+  What waits is signing in on a new device, first sign-up, and account
+  deletion or the server-copy download from a device without a session;
+  support can help meanwhile. A "returning device" key with its own small
+  budget would end this (proposed, owner question Q-55).
+- **Backups (review pass 4, R2, R3; D-232).** A break-in can destroy or
+  overwrite the working bucket. The owner's copy in account 2 keeps every
+  version, locked for 30 days, so it can be restored from a point in time
+  before the attack (rehearsed with `rclone --b2-version-at`). What was
+  hidden there is deleted 270 days later, bounding how long anything
+  lives. The rehearsals and a staleness alert are go-live requirements.
 - **Plain-http links** from data (a manufacturer page without https) are
   no longer opened by the app (D-226).
 

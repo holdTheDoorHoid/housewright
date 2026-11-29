@@ -97,7 +97,7 @@ data. Backups include our account records (e-mail addresses and plan
 details). A second copy is kept in a separate account the server cannot
 reach, so that a break-in cannot destroy the backups. A deleted household
 and account disappear from the working backups within about 120 days, and
-from that second copy when it is replaced, at most about 13 months later.
+from that second copy within about 13 months of being deleted.
 
 ## When you stop paying
 

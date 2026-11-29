@@ -2343,6 +2343,24 @@ seen, says that Housewright support will never ask for it, resets only
 down to the release being served, and is refused below the app's own
 release.
 
+**D-232 How long the owner's copy keeps things, and proving it works
+(Proposed, 2026-11-29; review pass 4, R2 and R3).** Refines D-230.
+Account 1 deletes hidden versions after a day; account 2's lifecycle
+deletes versions 270 days after they are hidden, never current ones.
+Because restic's pruning hides packs in account 1 and replication carries
+the hide across, account 2 forgets what the working repository forgot,
+about 9 months later, so a deleted household is gone from every copy
+within about 13 months without anyone remembering a yearly task (if
+rehearsal shows hides are not replicated, a yearly bucket replacement
+takes its place). The server's key has exactly `listBuckets`,
+`listFiles`, `readFiles`, `writeFiles`, `deleteFiles`, so it cannot touch
+replication, lifecycle or retention. Before go-live six rehearsals must
+pass (a backup; Object Lock on a replicated file; a deletion attack; an
+overwrite attack followed by a point-in-time restore from account 2 with
+`rclone --b2-version-at`; a hide attack and unhide; the key's limits), and
+a staleness alert (a B2 event notification to a dead-man's-switch service)
+must e-mail the owner when account 2 receives nothing for 2 days.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -2545,3 +2563,13 @@ release.
   be able to pay for more than one household?
 - **Q-54** Opt-in research data (Q-11): now that hosting exists, send it
   to the hosted server, or keep it off hosting entirely?
+- **Q-55** Sign-in mail and harassment (review pass 4, R1; D-231): the
+  per-mailbox e-mail totals (10 an hour, 30 a day) let a determined
+  stranger keep a person from receiving sign-in e-mails, day after day;
+  their sessions, syncing and Paddle's portal keep working, but a new
+  device, sign-up, deletion or the server-copy download from a device
+  without a session waits. Proposed follow-up: a "returning device" key
+  given at each completed sign-in (32 random bytes, stored hashed, a year,
+  revoked by "sign out everywhere" or deletion) with its own small budget
+  (3 e-mails an hour, 6 a day per key) outside the shared totals. Build it
+  before launch, after launch, or not at all?
