@@ -301,7 +301,12 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS checkouts_household ON checkouts(household, created_ms);
          -- One free trial per mailbox, remembered after the account is
          -- deleted (review HO-5): only a keyed hash of the mailbox.
-         CREATE TABLE IF NOT EXISTS trials (mailbox TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS trials (mailbox TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);
+         -- What each top-up transaction credited, to take back on a refund
+         -- or chargeback (review HO-13).
+         CREATE TABLE IF NOT EXISTS topup_credits (
+             txn TEXT PRIMARY KEY, household TEXT NOT NULL, kind TEXT NOT NULL,
+             amount INTEGER NOT NULL, at_ms INTEGER NOT NULL);",
     )?;
     // The checkout's address, to offer an open one again (review HO-10).
     let _ = conn.execute("ALTER TABLE checkouts ADD COLUMN url TEXT", []);

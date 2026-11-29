@@ -112,6 +112,17 @@ pub enum BillingKind {
         what: String,
         quantity: u32,
     },
+    /// A refund, credit or chargeback on a transaction (review HO-13).
+    Adjustment {
+        transaction: String,
+        /// `refund`, `credit`, `chargeback`, `chargeback_reverse`, ...
+        action: String,
+        /// `approved`, `pending_approval`, `rejected`, `reversed`.
+        status: String,
+    },
+    /// Signed and understood, but not applied: written to
+    /// `billing_flags` for the operator (review HO-13).
+    Refused(String),
     Ignored,
 }
 
@@ -643,6 +654,32 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
             period,
             blocks,
             ends_ms,
+        }
+    } else if kind == "transaction.completed"
+        && items.len() != 1
+        && items
+            .iter()
+            .any(|(p, _)| !p.is_empty() && (*p == prices.texts || *p == prices.labels))
+    {
+        // A top-up must be a transaction of its own: one item, one kind
+        // (review HO-13). The server's checkouts always are.
+        BillingKind::Refused(format!(
+            "a top-up transaction ({}) with {} items; nothing was credited",
+            d["id"].as_str().unwrap_or("?"),
+            items.len()
+        ))
+    } else if kind.starts_with("adjustment.") {
+        match (
+            d["transaction_id"].as_str(),
+            d["action"].as_str(),
+            d["status"].as_str(),
+        ) {
+            (Some(t), Some(a), Some(st)) => BillingKind::Adjustment {
+                transaction: t.to_string(),
+                action: a.to_string(),
+                status: st.to_string(),
+            },
+            _ => BillingKind::Ignored,
         }
     } else if kind == "transaction.completed" {
         let mut what = None;

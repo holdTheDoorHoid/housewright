@@ -1261,6 +1261,34 @@ pub(crate) fn apply_event(
                             "subscription for no checkout this server made; ignored",
                         )?;
                     }
+                    (Some(p), None) if known.is_some() && status != "trialing" => {
+                        // A subscription we already apply whose items
+                        // changed into something that is not one plan
+                        // price: its status still counts (a cancellation
+                        // must never be lost); its period and blocks do
+                        // not (review HO-14).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription items are not exactly one plan price; its status was applied, its period and blocks were not",
+                        )?;
+                        if ev.occurred_ms >= p.last_event_ms {
+                            tx.execute(
+                                "UPDATE households SET ends_ms = ?2, last_event_ms = ?3 WHERE ref = ?1",
+                                params![p.r#ref, ends_ms.map(|v| v as i64), ev.occurred_ms as i64],
+                            )?;
+                            match status.as_str() {
+                                "active" | "past_due" => {
+                                    tx.execute(
+                                        "UPDATE households SET state = ?2 WHERE ref = ?1 AND state IN ('active', 'past_due')",
+                                        params![p.r#ref, status],
+                                    )?;
+                                }
+                                _ => mail = plans::lapse(&tx, &h.cfg, &p.r#ref, now)?,
+                            }
+                        }
+                    }
                     (Some(_), None) => {
                         flag(
                             &tx,
@@ -1355,10 +1383,17 @@ pub(crate) fn apply_event(
                         } else {
                             h.cfg.caps.labels_topup
                         };
+                        let amount = (each as i64) * (*quantity as i64);
                         tx.execute(
                             "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
                              ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
-                            params![household, what, (each as i64) * (*quantity as i64)],
+                            params![household, what, amount],
+                        )?;
+                        // Remembered, so a refund or chargeback can take it
+                        // back (review HO-13).
+                        tx.execute(
+                            "INSERT OR REPLACE INTO topup_credits (txn, household, kind, amount, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![transaction, household, what, amount, now as i64],
                         )?;
                     }
                     None => flag(
@@ -1367,6 +1402,59 @@ pub(crate) fn apply_event(
                         None,
                         "top-up for no checkout this server made; ignored",
                     )?,
+                }
+            }
+            BillingKind::Refused(note) => flag(&tx, now, None, note)?,
+            BillingKind::Adjustment {
+                transaction,
+                action,
+                status,
+            } => {
+                // Refunds and chargebacks (review HO-13). A top-up's units
+                // are taken back (what is left of them); anything else is
+                // for the operator to look at.
+                let money_back = matches!(action.as_str(), "refund" | "chargeback");
+                let done = if action == "refund" {
+                    "refunded"
+                } else {
+                    "charged back"
+                };
+                let credit: Option<(String, String, i64)> = tx
+                    .query_row(
+                        "SELECT household, kind, amount FROM topup_credits WHERE txn = ?1",
+                        [transaction],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                match (money_back && status == "approved", credit) {
+                    (true, Some((household, kind, amount))) => {
+                        tx.execute(
+                            "UPDATE topups SET remaining = MAX(0, remaining - ?3) WHERE household = ?1 AND kind = ?2",
+                            params![household, kind, amount],
+                        )?;
+                        tx.execute("DELETE FROM topup_credits WHERE txn = ?1", [transaction])?;
+                        flag(
+                            &tx,
+                            now,
+                            None,
+                            &format!("a {kind} top-up was {done}; its units were taken back"),
+                        )?;
+                    }
+                    (true, None) => flag(
+                        &tx,
+                        now,
+                        None,
+                        &format!(
+                            "a payment ({transaction}) was {done}; check the subscription at the payment service"
+                        ),
+                    )?,
+                    (false, _) if action.starts_with("chargeback") => flag(
+                        &tx,
+                        now,
+                        None,
+                        &format!("a chargeback event ({action}, {status}) for {transaction}"),
+                    )?,
+                    (false, _) => {}
                 }
             }
             BillingKind::Ignored => {}

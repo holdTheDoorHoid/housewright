@@ -380,6 +380,12 @@ pub(crate) fn tick(state: &AppState) {
             "DELETE FROM checkouts WHERE created_ms < ?1",
             [now as i64 - 90 * 86_400_000],
         );
+        // A chargeback can come months later; card networks allow about
+        // 120 days, so top-up credits are kept 400 (review HO-13).
+        let _ = conn.execute(
+            "DELETE FROM topup_credits WHERE at_ms < ?1",
+            [now as i64 - 400 * 86_400_000],
+        );
         // Retention as documented (review L2): sent reminders (and their
         // titles) a week, monthly counts 13 months, daily counters 2 days.
         let _ = conn.execute(
@@ -476,6 +482,7 @@ pub(crate) fn delete_household(state: &AppState, r: &str) -> Result<(), ApiErr> 
     forget_extras(&tx, r, None)?;
     tx.execute("DELETE FROM usage WHERE household = ?1", [r])?;
     tx.execute("DELETE FROM topups WHERE household = ?1", [r])?;
+    tx.execute("DELETE FROM topup_credits WHERE household = ?1", [r])?;
     tx.execute(
         "UPDATE households SET state = 'deleted', space = NULL, claim_hash = NULL, period = NULL,
              trial_ends_ms = NULL, ends_ms = NULL, read_only_since_ms = NULL, delete_at_ms = NULL,

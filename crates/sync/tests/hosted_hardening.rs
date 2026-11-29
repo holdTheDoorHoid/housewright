@@ -1053,3 +1053,78 @@ fn ho11_wrong_codes_are_capped_per_mailbox() {
     );
     assert_eq!(r.status, 200);
 }
+
+// -- HO-13 and HO-14 -------------------------------------------------------------
+
+fn pay_month(lab: &Lab, d: &mut Device, s: &str, sub: &str) -> String {
+    let txn = checkout_ref(lab, d, s, "month");
+    let e = sub_event(
+        &format!("evt_pay_{sub}"),
+        "subscription.created",
+        sub_data(sub, Some(&txn), "ctm_x", "active", "2027-01-15T10:00:00Z"),
+        "2027-01-15T10:00:00Z",
+    );
+    assert_eq!(webhook(lab, &e).status, 200);
+    txn
+}
+
+fn topups_left(lab: &Lab, r: &str, kind: &str) -> i64 {
+    accounts_db(lab)
+        .query_row(
+            "SELECT COALESCE(SUM(remaining), 0) FROM topups WHERE household = ?1 AND kind = ?2",
+            [r, kind],
+            |x| x.get(0),
+        )
+        .unwrap()
+}
+
+/// A refunded top-up is taken back; a mixed top-up credits nothing.
+#[test]
+fn ho13_refunds_take_top_ups_back_and_mixed_ones_credit_nothing() {
+    let lab = Lab::hosted("ho13", |_| {});
+    let (mut d, s) = hosted_household(&lab, "Pat", "pat@example.org");
+    pay_month(&lab, &mut d, &s, "sub_pat");
+    let r = household_ref(&lab, "pat@example.org");
+    let t1 = checkout_ref(&lab, &mut d, &s, "texts");
+    let done = |id: &str, t: &str, items: Value| {
+        json!({"event_id": id, "event_type": "transaction.completed",
+               "occurred_at": "2027-01-16T10:00:00Z",
+               "data": {"id": t, "items": items}})
+    };
+    let one = json!([{"price": {"id": "pri_test_texts"}, "quantity": 1}]);
+    assert_eq!(webhook(&lab, &done("evt_t1", &t1, one)).status, 200);
+    assert_eq!(topups_left(&lab, &r, "texts"), 100);
+    let refund = json!({"event_id": "evt_adj", "event_type": "adjustment.updated",
+        "occurred_at": "2027-01-17T10:00:00Z",
+        "data": {"id": "adj_1", "action": "refund", "status": "approved", "transaction_id": t1}});
+    assert_eq!(webhook(&lab, &refund).status, 200);
+    assert_eq!(topups_left(&lab, &r, "texts"), 0);
+    // A top-up bundled with something else: nothing credited, flagged.
+    let t2 = checkout_ref(&lab, &mut d, &s, "texts");
+    let mixed = json!([
+        {"price": {"id": "pri_test_texts"}, "quantity": 1},
+        {"price": {"id": "pri_test_labels"}, "quantity": 1}
+    ]);
+    assert_eq!(webhook(&lab, &done("evt_t2", &t2, mixed)).status, 200);
+    assert_eq!(topups_left(&lab, &r, "texts"), 0);
+    assert_eq!(topups_left(&lab, &r, "labels"), 0);
+}
+
+/// A known subscription whose items changed still has its cancellation
+/// applied.
+#[test]
+fn ho14_a_cancellation_counts_even_when_the_items_changed() {
+    let lab = Lab::hosted("ho14", |_| {});
+    let (mut d, s) = hosted_household(&lab, "Pat", "pat@example.org");
+    pay_month(&lab, &mut d, &s, "sub_pat");
+    let mut data = sub_data("sub_pat", None, "ctm_x", "canceled", "2027-02-15T10:00:00Z");
+    data["items"] = json!([{"price": {"id": "pri_unknown"}, "quantity": 1}]);
+    let e = sub_event(
+        "evt_ho14",
+        "subscription.canceled",
+        data,
+        "2027-02-15T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(plan_state(&lab, "pat@example.org"), "read_only");
+}
