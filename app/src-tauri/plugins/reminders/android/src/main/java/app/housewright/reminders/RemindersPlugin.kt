@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import java.io.File
 import app.tauri.annotation.Command
@@ -29,7 +32,8 @@ class LinkArgs {
 
 @InvokeArg
 class FileArgs {
-    lateinit var path: String
+    /** A file NAME in the cache's `shared` folder (from `save_for_viewer`), never a path. */
+    lateinit var name: String
     var mime: String = "application/octet-stream"
     var title: String = ""
 }
@@ -56,6 +60,29 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
         NativeCore.setDbPath(NativeCore.dbPath(activity))
         Scheduler.ensureChannel(activity)
         capture(activity.intent)
+        // Nothing shared in an earlier run stays behind (SH-4).
+        sweepShared(0L)
+    }
+
+    /**
+     * Back in the app: what was shown or shared is cleared (SH-4). An app
+     * the file was just handed to may still be reading it, so a file is
+     * kept for a short grace after it was written, and swept again once
+     * that has passed.
+     */
+    override fun onResume(activity: AppCompatActivity) {
+        sweepShared(SHARE_GRACE_MS)
+        Handler(Looper.getMainLooper()).postDelayed({ sweepShared(SHARE_GRACE_MS) }, SHARE_GRACE_MS + 1000L)
+    }
+
+    private fun sharedFolder() = SharedFiles.folder(activity.cacheDir)
+
+    private fun sweepShared(graceMs: Long) {
+        val folder = sharedFolder()
+        thread(name = "housewright-sweep") {
+            val n = SharedFiles.sweep(folder, System.currentTimeMillis(), graceMs)
+            if (n > 0) Log.i(Scheduler.TAG, "cleared $n shared file(s)")
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,16 +144,28 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(out)
     }
 
-    private fun fileUri(path: String) = FileProvider.getUriForFile(
-        activity, activity.packageName + ".fileprovider", File(path)
+    /**
+     * The shared file called [name], or null (SH-2, SH-5): only a file
+     * directly in the cache's `shared` folder, found by name, is ever
+     * handed to another app.
+     */
+    private fun sharedFile(name: String): File? = SharedFiles.resolve(sharedFolder(), name)
+
+    private fun fileUri(file: File) = FileProvider.getUriForFile(
+        activity, activity.packageName + ".fileprovider", file
     )
 
     @Command
     fun viewFile(invoke: Invoke) {
         val args = invoke.parseArgs(FileArgs::class.java)
+        val file = sharedFile(args.name)
+        if (file == null || !SharedFiles.viewable(file.name, args.mime)) {
+            invoke.reject("That file cannot be opened.")
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(fileUri(args.path), args.mime)
+                .setDataAndType(fileUri(file), args.mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             activity.startActivity(Intent.createChooser(intent, args.title.ifEmpty { null }))
             invoke.resolve()
@@ -140,10 +179,15 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun shareFile(invoke: Invoke) {
         val args = invoke.parseArgs(FileArgs::class.java)
+        val file = sharedFile(args.name)
+        if (file == null || !SharedFiles.shareable(args.mime)) {
+            invoke.reject("That file cannot be shared.")
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_SEND)
                 .setType(args.mime)
-                .putExtra(Intent.EXTRA_STREAM, fileUri(args.path))
+                .putExtra(Intent.EXTRA_STREAM, fileUri(file))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             activity.startActivity(Intent.createChooser(intent, args.title.ifEmpty { null }))
             invoke.resolve()
@@ -155,11 +199,17 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
     /**
      * Phase 9: hand a link to the phone. Only three kinds are accepted: a
      * phone number (opens the dialer with it filled in; nothing is dialled),
-     * an email address (opens the mail app), and an https page.
+     * an email address (opens the mail app), and an https page (plain http
+     * only to this phone itself), never with a user name or password in it:
+     * the interface's safeHref rule, checked again here (SH-6).
      */
     @Command
     fun openLink(invoke: Invoke) {
         val args = invoke.parseArgs(LinkArgs::class.java)
+        if (!ExternalLinks.allowed(args.url)) {
+            invoke.reject("That kind of link cannot be opened.")
+            return
+        }
         val uri = android.net.Uri.parse(args.url)
         val intent = when (uri.scheme?.lowercase()) {
             "tel" -> Intent(Intent.ACTION_DIAL, uri)
@@ -181,5 +231,8 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
         const val EXTRA_ACTION = "housewright_action"
         const val EXTRA_TASK = "housewright_task"
+
+        /** How long a shared file is left for the app it was handed to. */
+        const val SHARE_GRACE_MS = 120_000L
     }
 }

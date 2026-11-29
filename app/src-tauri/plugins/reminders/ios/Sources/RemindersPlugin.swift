@@ -28,17 +28,22 @@ struct LinkArgs: Decodable {
 }
 
 struct FileArgs: Decodable {
-    let path: String
+    /// A file NAME in the cache's `shared` folder (from `save_for_viewer`), never a path.
+    let name: String
     let mime: String?
     let title: String?
 }
 
-class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewControllerDataSource {
+class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewControllerDataSource,
+    QLPreviewControllerDelegate
+{
     private let stateLock = NSLock()
     private var pendingAction: String?
     private var pendingTask: String?
     private weak var webview: WKWebView?
     private var previewItem: NSURL?
+    /// The share sheet is open (its file must not be cleared yet).
+    private var sharing = false
 
     override init() {
         super.init()
@@ -60,6 +65,32 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
             name: UIApplication.significantTimeChangeNotification, object: nil)
         nc.addObserver(
             self, selector: #selector(refill), name: .NSSystemTimeZoneDidChange, object: nil)
+        // Shared files do not stay behind (SH-4): cleared now, on return to
+        // the app, and when Quick Look or the share sheet closes.
+        Self.clearShared()
+        nc.addObserver(
+            self, selector: #selector(enteredForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    /// `<Caches>/<bundle id>/shared`, where the Rust shell's
+    /// `save_for_viewer` writes (Tauri's app cache folder).
+    private static var sharedFolder: URL {
+        let caches =
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return SharedFiles.folder(
+            caches: caches, bundleId: Bundle.main.bundleIdentifier ?? "app.housewright")
+    }
+
+    private static func clearShared() {
+        let n = SharedFiles.clear(sharedFolder)
+        if n > 0 { hwLog.info("cleared \(n, privacy: .public) shared file(s)") }
+    }
+
+    @objc private func enteredForeground() {
+        // Not while Quick Look or the share sheet still shows the file.
+        if previewItem == nil && !sharing { Self.clearShared() }
     }
 
     override func load(webview: WKWebView) {
@@ -154,7 +185,15 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
             invoke.reject("could not open the file")
             return
         }
-        let url = NSURL(fileURLWithPath: args.path)
+        // Only a file in the shared folder, of an openable type whose name
+        // carries that type's extension (SH-2).
+        guard let file = SharedFiles.resolve(name: args.name, in: Self.sharedFolder),
+            SharedFiles.viewable(name: file.lastPathComponent, mime: args.mime ?? "")
+        else {
+            invoke.reject("That file cannot be opened.")
+            return
+        }
+        let url = file as NSURL
         DispatchQueue.main.async {
             guard QLPreviewController.canPreview(url), let top = self.topViewController() else {
                 invoke.reject("No app on this phone can open this kind of file.")
@@ -163,6 +202,7 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
             self.previewItem = url
             let ql = QLPreviewController()
             ql.dataSource = self
+            ql.delegate = self
             // Quick Look has its own share button, so a binder can be
             // printed or sent from here too.
             top.present(ql, animated: true)
@@ -181,18 +221,34 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
         previewItem ?? NSURL(fileURLWithPath: "/")
     }
 
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        previewItem = nil
+        Self.clearShared()
+    }
+
     @objc public func shareFile(_ invoke: Invoke) {
         guard let args = try? invoke.parseArgs(FileArgs.self) else {
             invoke.reject("could not share the file")
             return
         }
-        let url = URL(fileURLWithPath: args.path)
+        guard let url = SharedFiles.resolve(name: args.name, in: Self.sharedFolder),
+            SharedFiles.shareable(args.mime ?? "application/octet-stream")
+        else {
+            invoke.reject("That file cannot be shared.")
+            return
+        }
         DispatchQueue.main.async {
             guard let top = self.topViewController() else {
                 invoke.reject("could not share the file")
                 return
             }
             let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            // Called when the sheet closes, whether something was done or not.
+            vc.completionWithItemsHandler = { _, _, _, _ in
+                self.sharing = false
+                Self.clearShared()
+            }
+            self.sharing = true
             // On an iPad the share sheet is a popover and needs an anchor.
             vc.popoverPresentationController?.sourceView = top.view
             UIUtils.centerPopover(rootViewController: top, popoverController: vc)

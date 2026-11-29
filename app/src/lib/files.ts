@@ -64,8 +64,10 @@ async function native<C extends keyof DownloadCommands>(
   title: string,
 ): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
-  const path = await invoke<string>('save_for_viewer', { cmd, args: args ?? {}, filename });
-  await invoke(`plugin:reminders|${how}`, { path, mime, title });
+  // Only a file NAME comes back: the phone's side looks for it in the app's
+  // own shared folder and nowhere else (security review SH-2).
+  const name = await invoke<string>('save_for_viewer', { cmd, args: args ?? {}, filename, mime });
+  await invoke(`plugin:reminders|${how}`, { name, mime, title });
 }
 
 /** Open a file with whatever shows it best: a new tab on the web, the
