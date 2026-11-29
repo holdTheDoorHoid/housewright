@@ -1,7 +1,9 @@
 // Reminders: one interface, three implementations.
-// - Android (Tauri): the `reminders` mobile plugin schedules alarms that post
+// - Android and iOS (Tauri): the `reminders` mobile plugin schedules
 //   notifications with Done and Reschedule buttons, and records Done through
 //   the core without opening the app (see app/src-tauri/plugins/reminders).
+//   iOS holds at most 64 pending notifications, so the plugin keeps the
+//   nearest ones and tops them up whenever the app runs (D-234).
 // - Web: the Notifications API, only while the page is open (honest limit:
 //   no background reminders on the web without a server; that is Phase 11).
 // - Tests: nothing.
@@ -91,12 +93,15 @@ class WebReminders implements ReminderService {
   }
 }
 
-class AndroidReminders implements ReminderService {
+class NativeReminders implements ReminderService {
+  constructor(private platform: 'android' | 'ios') {}
   private async core() {
     return import('@tauri-apps/api/core');
   }
   describe() {
-    return 'Reminders arrive as notifications with Done and Reschedule buttons, even when the app is closed. If you force-stop the app, Android cancels them until you open it again.';
+    return this.platform === 'ios'
+      ? 'Reminders arrive as notifications with Done and Reschedule buttons, even when the app is closed. Your iPhone holds the next few weeks of reminders at a time; opening Housewright now and then tops them up.'
+      : 'Reminders arrive as notifications with Done and Reschedule buttons, even when the app is closed. If you force-stop the app, Android cancels them until you open it again.';
   }
   async permission(): Promise<Permission> {
     try {
@@ -147,13 +152,22 @@ function norm(s: string | undefined): Permission {
   return 'unsupported';
 }
 
+/** Which phone the Tauri app runs on, from the WebView's user agent. An
+ * iPad asks for desktop pages, so it says "Macintosh" but has touch. */
+export function phonePlatform(ua: string, touchPoints: number): 'android' | 'ios' | null {
+  if (/android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touchPoints > 1)) return 'ios';
+  return null;
+}
+
 let service: ReminderService | null = null;
 
 export function reminders(): ReminderService {
   if (service) return service;
   const b = currentBackend();
+  const phone = phonePlatform(navigator.userAgent, navigator.maxTouchPoints ?? 0);
   if (b?.kind === 'wasm') service = new WebReminders();
-  else if (b?.kind === 'tauri' && /android/i.test(navigator.userAgent)) service = new AndroidReminders();
+  else if (b?.kind === 'tauri' && phone) service = new NativeReminders(phone);
   else service = new NoReminders();
   return service;
 }

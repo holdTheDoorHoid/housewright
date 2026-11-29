@@ -1,0 +1,161 @@
+// The iOS smoke test (D-239). Drives the installed app, by bundle id, in
+// the Simulator: first run, the home questions, the starting plan, Today,
+// Settings, notification permission, the plan handed to iOS, a test
+// reminder with its buttons, and a sticker link. Screenshots go to
+// $SHOT_DIR (set through TEST_RUNNER_SHOT_DIR) and into the result bundle.
+
+import XCTest
+
+final class SmokeTests: XCTestCase {
+    let app = XCUIApplication(bundleIdentifier: "app.housewright")
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    var shotDir: URL? {
+        ProcessInfo.processInfo.environment["SHOT_DIR"].map { URL(fileURLWithPath: $0) }
+    }
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func shot(_ name: String) {
+        let screen = XCUIScreen.main.screenshot()
+        let a = XCTAttachment(screenshot: screen)
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+        if let d = shotDir {
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            try? screen.pngRepresentation.write(to: d.appendingPathComponent("\(name).png"))
+        }
+    }
+
+    /// A line in smoke.txt beside the screenshots, for things that are
+    /// checked but depend on the Simulator's timing (banners).
+    func note(_ s: String) {
+        print("SMOKE: \(s)")
+        guard let d = shotDir else { return }
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let f = d.appendingPathComponent("smoke.txt")
+        let line = Data((s + "\n").utf8)
+        if let h = try? FileHandle(forWritingTo: f) {
+            h.seekToEndOfFile()
+            h.write(line)
+            try? h.close()
+        } else {
+            try? line.write(to: f)
+        }
+    }
+
+    func containing(_ text: String, in a: XCUIApplication? = nil) -> XCUIElement {
+        (a ?? app).descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    func waitFor(_ e: XCUIElement, _ what: String, _ timeout: TimeInterval = 30) {
+        if !e.waitForExistence(timeout: timeout) {
+            shot("failed-waiting-for-\(what.replacingOccurrences(of: " ", with: "-"))")
+            XCTFail("waited \(Int(timeout)) s for \(what)")
+        }
+    }
+
+    func test01FirstRunToAScheduledReminder() throws {
+        app.launch()
+        waitFor(containing("Welcome to Housewright"), "the first-run screen", 120)
+        shot("01-first-run")
+
+        let name = app.textFields.firstMatch
+        waitFor(name, "the name field")
+        name.tap()
+        name.typeText("Alex")
+        app.buttons["Next: the home questions"].firstMatch.tap()
+
+        // Every question has "Not sure"; skipping all ten still gives a plan.
+        for i in 1...10 {
+            waitFor(containing("Question \(i) of 10"), "question \(i)")
+            if i == 1 { shot("02-question-1") }
+            app.buttons["Not sure"].firstMatch.tap()
+        }
+        waitFor(containing("Your starting plan"), "the starting plan", 90)
+        shot("03-starting-plan")
+
+        app.links["Go to Today"].firstMatch.tap()
+        let settings = app.links["Settings"].firstMatch
+        waitFor(settings, "the tab bar")
+        shot("04-today")
+
+        // Permission is asked here, when reminders are set up, not at launch.
+        settings.tap()
+        let allow = app.buttons["Allow reminders"].firstMatch
+        waitFor(allow, "Allow reminders")
+        shot("05-settings-before-permission")
+        allow.tap()
+        let sysAllow = springboard.alerts.buttons["Allow"].firstMatch
+        waitFor(sysAllow, "the system's notification prompt", 20)
+        shot("06-permission-prompt")
+        sysAllow.tap()
+
+        // "N reminders planned": the plugin reads N back from iOS's pending
+        // notification requests after scheduling the core's plan.
+        let planned = containing("reminders planned")
+        waitFor(planned, "reminders planned")
+        let label = planned.label
+        let n = label.split(separator: " ").compactMap { Int($0) }.first ?? 0
+        note("settings says: \(label)")
+        XCTAssertGreaterThan(n, 0, "no reminders were handed to iOS")
+        XCTAssertLessThanOrEqual(n, 62, "more than iOS's limit minus the reserve")
+        shot("07-settings-reminders-planned")
+
+        app.buttons["Try a reminder now"].firstMatch.tap()
+        waitFor(containing("will arrive in about 30 seconds"), "the test reminder's message")
+        shot("08-test-reminder-scheduled")
+
+        // Close the app: the reminder must arrive anyway, with its buttons.
+        XCUIDevice.shared.press(.home)
+        let banner = containing("Test:", in: springboard)
+        if banner.waitForExistence(timeout: 90) {
+            shot("09-test-reminder-banner")
+            note("test reminder banner shown: \(banner.label)")
+            banner.press(forDuration: 1.5)
+            let done = springboard.buttons["Done"].firstMatch
+            if done.waitForExistence(timeout: 10) {
+                XCTAssertTrue(springboard.buttons["Reschedule"].firstMatch.exists)
+                shot("10-test-reminder-buttons")
+                done.tap()
+                note("Done and Reschedule shown; tapped Done on the test reminder")
+            } else {
+                shot("10-no-buttons")
+                note("the reminder's buttons did not show")
+            }
+        } else {
+            shot("09-no-banner")
+            note("no banner seen within 90 s")
+        }
+    }
+
+    func test02StickerLinkOpensTheApp() throws {
+        guard #available(iOS 16.4, *) else { throw XCTSkip("needs iOS 16.4") }
+        let link = URL(string: "housewright://item/01a21fbc-5607-72ea-b419-dc88b45dcfbf")!
+        // From cold: the app is not running.
+        app.terminate()
+        XCUIDevice.shared.system.open(link)
+        let open = springboard.buttons["Open"].firstMatch
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let cold = app.wait(for: .runningForeground, timeout: 60)
+        note("sticker link from cold: app in front = \(cold)")
+        XCTAssertTrue(cold, "the sticker link did not open the app")
+        sleep(8)
+        shot("11-sticker-link-cold")
+        // From the background.
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        XCUIDevice.shared.system.open(link)
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        sleep(4)
+        shot("12-sticker-link-warm")
+        // No thing has this id, so the thing's screen says so.
+        let texts = app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label)
+        note("after the link the screen shows: \(texts.joined(separator: " | "))")
+    }
+}

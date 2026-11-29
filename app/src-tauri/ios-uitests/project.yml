@@ -1,0 +1,31 @@
+# The iOS smoke test (D-239): an XCUITest bundle that drives the installed
+# Housewright app in the Simulator, by bundle id, from outside. It is its
+# own small project so the Tauri-generated one in ../gen/apple stays as
+# generated. CI runs `xcodegen generate` here, then `xcodebuild test`.
+name: HousewrightUITests
+options:
+  deploymentTarget:
+    iOS: "16.4"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # Simulator only; nothing here is ever signed (no Apple account yet).
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+targets:
+  HousewrightUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [HousewrightUITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.housewright.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  HousewrightUITests:
+    build:
+      targets:
+        HousewrightUITests: [test]
+    test:
+      targets: [HousewrightUITests]

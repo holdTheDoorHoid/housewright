@@ -1,7 +1,8 @@
 //! The Tauri shell: one `api` command over `housewright_api::Api`, plus the
 //! reminders plugin. On Android the same core is also reachable from Kotlin
-//! through JNI (`android.rs`), so a notification's Done button records the
-//! completion through exactly the same code, even when no window is open.
+//! through JNI (`android.rs`), and on iOS from Swift through a C bridge
+//! (`ios.rs`), so a notification's Done button records the completion
+//! through exactly the same code, even when no window is open.
 //!
 //! Licensed AGPL-3.0-only.
 
@@ -9,6 +10,8 @@ mod core;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -72,7 +75,8 @@ async fn api_download(app: tauri::AppHandle, cmd: String, args: Value) -> Result
 
 /// Write a command's bytes to a file in the app's cache folder and return
 /// its path, so the phone's own viewer or share sheet can open it (a PDF
-/// manual, a sticker sheet, a backup).
+/// manual, a sticker sheet, a backup). On iOS that is Quick Look and the
+/// share sheet.
 #[tauri::command]
 async fn save_for_viewer(
     app: tauri::AppHandle,
@@ -183,6 +187,10 @@ pub fn run() {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("housewright"),
     );
+    // Before the plugin starts: it plans reminders, and may record a Done
+    // the system woke the app for, before any window exists.
+    #[cfg(target_os = "ios")]
+    ios::connect();
     tauri::Builder::default()
         .plugin(tauri_plugin_reminders::init())
         .invoke_handler(tauri::generate_handler![
