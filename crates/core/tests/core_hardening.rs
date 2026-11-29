@@ -304,7 +304,10 @@ fn sy3_old_bad_attachment_hashes_are_not_referenced() {
     remove_db(&path);
 }
 
-fn zip_of(entries: &[(&str, &dyn Fn(&mut dyn std::io::Write))]) -> Vec<u8> {
+/// One zip entry: its name and what writes its contents.
+type Entry<'a> = (&'a str, &'a dyn Fn(&mut dyn std::io::Write));
+
+fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
     use zip::write::SimpleFileOptions;
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default()
@@ -364,8 +367,7 @@ fn co5_zip_bombs_are_refused() {
         .map(|i| format!("blobs/{}", sha_of_zeros(20 * 1024 * 1024 + i)))
         .collect();
     let fills: Vec<_> = (0..4).map(|i| zeros(20 * 1024 * 1024 + i)).collect();
-    let mut entries: Vec<(&str, &dyn Fn(&mut dyn std::io::Write))> =
-        vec![(backup::EXPORT_ENTRY, &export_entry)];
+    let mut entries: Vec<Entry<'_>> = vec![(backup::EXPORT_ENTRY, &export_entry)];
     for (n, f) in names.iter().zip(&fills) {
         entries.push((n.as_str(), f));
     }

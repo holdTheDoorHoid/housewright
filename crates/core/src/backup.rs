@@ -107,8 +107,7 @@ fn allowances(zip_len: usize) -> (u64, u64) {
     let n = zip_len as u64;
     (
         n.saturating_mul(40)
-            .max(MIN_EXPORT_ALLOWANCE)
-            .min(MAX_EXPORT_BYTES),
+            .clamp(MIN_EXPORT_ALLOWANCE, MAX_EXPORT_BYTES),
         n.saturating_mul(2).max(MIN_BLOBS_ALLOWANCE),
     )
 }
