@@ -79,6 +79,22 @@ pub trait Transport: Send {
             Ok(r)
         }
     }
+
+    /// The same, giving up when the whole answer has not arrived within
+    /// `timeout` (a background sync's allowance, D-316). The client sets
+    /// it on every request of a background step. A transport that can
+    /// limit one request's time overrides this (the native one does); the
+    /// default ignores the limit (the web worker, which runs no background
+    /// sync, and the tests' transports).
+    fn send_within(
+        &mut self,
+        req: HttpRequest,
+        max_bytes: usize,
+        timeout: Option<std::time::Duration>,
+    ) -> std::result::Result<HttpResponse, String> {
+        let _ = timeout;
+        self.send_limited(req, max_bytes)
+    }
 }
 
 /// How large an answer the client accepts, per kind of request (review

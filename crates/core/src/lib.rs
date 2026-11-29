@@ -8,6 +8,7 @@ pub mod appliances;
 pub mod audit;
 pub mod backup;
 pub mod blobs;
+pub mod calendar;
 pub mod climate;
 pub mod contractors;
 pub mod costs;

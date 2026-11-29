@@ -1,14 +1,31 @@
 <script lang="ts">
-  import { call, type Today, type Card, type Member } from '../lib/api';
+  import { call, type Today, type Card, type Member, type WarrantyRow } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import TaskRow from './TaskRow.svelte';
   import SuggestionCard from './SuggestionCard.svelte';
   import Portfolio from './Portfolio.svelte';
+  import Focus from './Focus.svelte';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
   let dismissed = $state(false);
+  let focusing = $state(false);
+
+  // Things that need a decision come here as cards, so nobody has to
+  // remember to visit Warranties or the shopping list (owner-approved
+  // navigation, 2026-11-29). Only when there is something to act on.
+  let ending = $state<WarrantyRow[]>([]);
+  let toBuy = $state(0);
+  $effect(() => {
+    void app.tick;
+    call('warranties')
+      .then((w) => (ending = w.ending_soon.slice(0, 2)))
+      .catch(() => (ending = []));
+    call('shopping_list', {})
+      .then((s) => (toBuy = s.to_buy))
+      .catch(() => (toBuy = 0));
+  });
 
   $effect(() => {
     void app.tick;
@@ -158,7 +175,10 @@
           <p>Nothing needs doing right now.</p>
         {/if}
       </div>
+    {:else if focusing}
+      <Focus cards={today.tasks} onclose={() => (focusing = false)} />
     {:else}
+      <p><button class="focus-start" onclick={() => (focusing = true)} data-testid="do-one-now">Do one now</button></p>
       <ul class="stack list" aria-label="Due now and soon">
         {#each tasks as card (card.id)}
           <TaskRow {card} owner={ownerOf(card)} />
@@ -178,6 +198,19 @@
         <span class="small">
           {today.recall_quiet === 1 ? 'One thing has' : `${today.recall_quiet} things have`} a brand with recalls but no
           model number recorded. Add the model to check exactly.
+        </span>
+      </a>
+    {/if}
+    {#each ending as w (w.item_id)}
+      <a class="card recall warranty" href={`#/thing/${w.item_id}`} data-testid="warranty-card">
+        <strong>{w.name}: warranty ends in {w.days_left} {w.days_left === 1 ? 'day' : 'days'}</strong>
+        <span class="small">Book a check-up while it is covered.</span>
+      </a>
+    {/each}
+    {#if toBuy > 0}
+      <a class="card recall quiet" href="#/shopping" data-testid="shopping-card">
+        <span class="small">
+          {toBuy === 1 ? 'One thing' : `${toBuy} things`} to buy for jobs coming up. See the shopping list.
         </span>
       </a>
     {/if}
@@ -251,5 +284,8 @@
   }
   .recall.quiet {
     border-left-color: var(--line);
+  }
+  .recall.warranty {
+    border-left-color: var(--attention);
   }
 </style>

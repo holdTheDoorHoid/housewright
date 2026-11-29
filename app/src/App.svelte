@@ -15,6 +15,8 @@
   import Today from './screens/Today.svelte';
   import TaskDetail from './screens/TaskDetail.svelte';
   import Things from './screens/Things.svelte';
+  import PlanTab from './screens/PlanTab.svelte';
+  import More from './screens/More.svelte';
   import ImportHistory from './screens/ImportHistory.svelte';
   import Thing from './screens/Thing.svelte';
   import AddThing from './screens/AddThing.svelte';
@@ -109,12 +111,14 @@
     };
   });
 
+  // Four areas, one job each (owner-approved mockup, 2026-11-29): Today
+  // (do), House (the things), Plan (every task), More (records, supplies,
+  // rentals, settings).
   const tabs = [
     { hash: '#/', name: 'today', label: 'Today' },
-    { hash: '#/things', name: 'things', label: 'Things' },
-    { hash: '#/home', name: 'home', label: 'Home' },
-    { hash: '#/history', name: 'history', label: 'History' },
-    { hash: '#/settings', name: 'settings', label: 'Settings' },
+    { hash: '#/things', name: 'things', label: 'House' },
+    { hash: '#/tasks', name: 'tasks', label: 'Plan' },
+    { hash: '#/more', name: 'more', label: 'More' },
   ];
   // Screens about one property (Phase 12): with "All properties" in view
   // they ask which property first.
@@ -130,16 +134,16 @@
   };
   const choose = $derived(app.status?.all_properties ? (oneProperty[app.route.name] ?? null) : null);
 
+  const house = ['things', 'thing', 'add', 'scan', 'labels', 'home', 'plans', 'warranties', 'recalls', 'inventory'];
+  const plan = ['tasks', 'plan', 'suggested'];
   const current = $derived(
-    app.route.name === 'task' || app.route.name === 'plan' || app.route.name === 'suggested'
+    app.route.name === 'today' || app.route.name === 'task'
       ? 'today'
-      : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan'
+      : house.includes(app.route.name)
         ? 'things'
-        : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping', 'portfolio', 'properties', 'links', 'joblink', 'reports', 'report', 'inspections', 'inspection'].includes(app.route.name)
-          ? 'home'
-          : app.route.name === 'sync' || app.route.name === 'extras' || app.route.name === 'home-assistant' || app.route.name === 'import-history'
-            ? 'settings'
-            : app.route.name,
+        : plan.includes(app.route.name)
+          ? 'tasks'
+          : 'more',
   );
 </script>
 
@@ -169,6 +173,8 @@
     {:else if app.route.name === 'today'}<Today />
     {:else if app.route.name === 'task'}{#key app.route.id}<TaskDetail id={app.route.id} sheet={app.route.sheet} />{/key}
     {:else if app.route.name === 'things'}<Things />
+    {:else if app.route.name === 'tasks'}<PlanTab />
+    {:else if app.route.name === 'more'}<More />
     {:else if app.route.name === 'thing'}{#key `${app.route.id}/${app.route.edit ?? ''}`}<Thing id={app.route.id} edit={app.route.edit ?? null} />{/key}
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />

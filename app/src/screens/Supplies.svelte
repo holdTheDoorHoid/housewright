@@ -150,7 +150,7 @@
   const statusLabel: Record<SupplyStatus, string> = { have: 'Have it', low: 'Running low', out: 'Out' };
 </script>
 
-<p><a href="#/home">← Home</a></p>
+<p><a href="#/more">← More</a></p>
 <h1>Tools and supplies</h1>
 <p class="muted">
   What you keep for jobs around the house and where it is, so each task can say what to grab and what to

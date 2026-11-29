@@ -31,9 +31,13 @@
     {#if card.needs_review}<span class="pill attention">Moved a few times: review</span>{/if}
   </a>
   {#if showDone}
-    <button class="primary done" onclick={done} disabled={busy} aria-label={`Done: ${card.title}`}>
-      Done
-    </button>
+    <!-- Done stays the only filled button; Later opens "when would suit you?" (P7). -->
+    <div class="acts">
+      <button class="primary done" onclick={done} disabled={busy} aria-label={`Done: ${card.title}`}>
+        Done
+      </button>
+      <a class="button later" href={`#/task/${card.id}/reschedule`} aria-label={`Later: ${card.title}`}>Later</a>
+    </div>
   {/if}
 </li>
 
@@ -69,5 +73,16 @@
   .done {
     min-width: 5.5rem;
     min-height: 56px;
+  }
+  /* Done on top, Later under it: titles keep their width on a phone. */
+  .acts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .later {
+    min-height: 44px;
+    border-color: transparent;
+    color: var(--accent);
   }
 </style>

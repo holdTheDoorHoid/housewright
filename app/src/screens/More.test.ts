@@ -1,0 +1,37 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/svelte';
+import More from './More.svelte';
+import { useBackend } from '../lib/api';
+import { FakeBackend } from '../lib/api/fake';
+import { app } from '../lib/state.svelte';
+
+const one = { id: 'p1', name: 'Home', time_zone: 'America/New_York' };
+const full = (units: number) => [{ ...one, address: null, units: Array.from({ length: units }, (_, i) => ({ id: `u${i}` })), rooms: [], things: 0, has_profile: true }];
+
+describe('More: start small with features (P3)', () => {
+  beforeEach(() => {
+    cleanup();
+    try {
+      localStorage.removeItem('hw-show-rentals');
+    } catch {
+      /* no storage */
+    }
+    app.status = { properties: [one] } as never;
+  });
+
+  it('keeps tenant tools out of the way for one home with no units, one tap away', async () => {
+    useBackend(new FakeBackend({ properties: () => full(0), share_links: () => [], inspections: () => [] }));
+    render(More);
+    expect(await screen.findByTestId('show-rentals')).toBeTruthy();
+    expect(screen.queryByText('Problem reports')).toBeNull();
+    await fireEvent.click(screen.getByTestId('show-rentals'));
+    expect(screen.getByText('Problem reports')).toBeTruthy();
+  });
+
+  it('shows them once there is a unit to rent out', async () => {
+    useBackend(new FakeBackend({ properties: () => full(2), share_links: () => [], inspections: () => [] }));
+    render(More);
+    await waitFor(() => expect(screen.getByText('Problem reports')).toBeTruthy());
+    expect(screen.queryByTestId('show-rentals')).toBeNull();
+  });
+});
