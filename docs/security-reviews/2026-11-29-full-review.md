@@ -165,7 +165,7 @@ value.
 
 | Id | Severity | Finding | Status |
 |---|---|---|---|
-| SH-1 | Medium | Phone backups and phone-to-phone transfer carry the keys that let a phone act as a household device | <!-- SH-1 device keys: to be filled in --> |
+| SH-1 | Medium | Phone backups and phone-to-phone transfer carry the keys that let a phone act as a household device | fixed in Rust and tested here; Kotlin, Swift and the backup rules are written, not yet compiled or run on a device |
 | SH-2 | Medium | On iOS the share sheet can be pointed at any file, the database included | fixed, not yet run on a device |
 | SH-3 | Medium | Same as SY-6 | partly: same as SY-6 |
 | SH-4 | Low | The printed recovery-key file stays in the app's cache until the next share (already listed as a known weakness) | fixed, not yet run on a device |
@@ -240,10 +240,9 @@ workflow runs untrusted code with secrets; `npm audit` reports nothing.
 
 ## After the fix pass
 
-Written 2026-11-29 after the fix streams finished. One stream, keeping the
-device's sync keys out of phone backups (SH-1), had not reported; its row stays
-a placeholder until it does.
-<!-- SH-1 device keys: to be filled in -->
+Written 2026-11-29 after the fix streams finished, including the one that
+keeps the device's sync keys out of phone backups (SH-1; D-304 to D-309,
+Q-77).
 
 ### Counts by status
 
@@ -252,11 +251,10 @@ a placeholder until it does.
 | Status | Count | Findings |
 |---|---|---|
 | Fixed (tested on a computer; small notes are in the tables) | 53 | CR-1, SY-2, SV-1, SV-2, HO-2, HO-3, CR-4, CR-5, CR-6, SY-3, SY-4, SY-5, SY-7, SY-8, SY-10, SY-12, SV-4, SV-5, SV-6, SV-7, SV-8, HO-5, HO-6, HO-7, HO-8, HO-9, HO-10, HO-11, HO-12, HO-14, HO-15, CO-1, CO-2, CO-3, CO-4, CO-5, CO-6, CO-9, SH-7, SH-14, WE-3, WE-4, WE-7, BR-2, TL-2, TL-3, BR-3, BR-4, BR-6, TL-4, TL-5, BR-7, CI-7 |
-| Fixed, but the part that matters has not run yet | 23 | SY-1, SV-3, HO-1, HO-13, HO-16, CR-2, CO-7, CO-8, CO-10, SH-2, SH-4, SH-5, SH-6, SH-8, SH-9, SH-10, SH-13, WE-1, WE-6, BR-1, BR-5, CI-2, CI-4 |
+| Fixed, but the part that matters has not run yet | 24 | SH-1, SY-1, SV-3, HO-1, HO-13, HO-16, CR-2, CO-7, CO-8, CO-10, SH-2, SH-4, SH-5, SH-6, SH-8, SH-9, SH-10, SH-13, WE-1, WE-6, BR-1, BR-5, CI-2, CI-4 |
 | Partly | 10 | CR-3, CR-7, SY-6, SY-9, SH-3, SH-16, CO-12, WE-2, WE-5, CI-6 |
 | Owner | 7 | HO-4, TL-1, CI-1, CI-3, CI-5, SH-11, SH-12 |
 | Later | 8 | CR-8, CR-9, SY-11, SY-13, SV-9, CO-11, SH-15, CI-8 |
-| Waiting for the last stream | 1 | SH-1 |
 
 (HO-4 is the owner's to confirm in Paddle's sandbox although the server side is fixed. WE-3 is fixed in the app, and the host must also send the headers listed in GO-LIVE.)
 
@@ -264,8 +262,8 @@ a placeholder until it does.
 
 | What | First real run |
 |---|---|
-| Swift for iOS (shared-folder checks, cover view, hidden-details text, tests) | CI's `swift test` and iOS build, then the Simulator smoke test; a real iPhone for the rest |
-| Kotlin for Android (file guards, launch token, lock-screen visibility, secure screen) | A real Android phone or emulator; Gradle build in CI (CI does not run Android unit tests) |
+| Swift for iOS (shared-folder checks, cover view, hidden-details text, device-key Keychain store and data protection, tests) | CI's `swift test` and iOS build, then the Simulator smoke test; a real iPhone for the rest |
+| Kotlin for Android (file guards, launch token, lock-screen visibility, secure screen, Keystore device key, backup rules) | A real Android phone or emulator, including a restore from a backup, a phone-to-phone transfer and a launch before first unlock; Gradle build in CI (CI does not run Android unit tests) |
 | Python for Home Assistant (config flow, diagnostics, add-on files and tests) | CI's pytest, ruff and mypy; the add-on image under a real Supervisor |
 | Playwright specs (`library.spec.ts`, `landlord.spec.ts`, `web-security.spec.ts`) and Safari and Firefox | A browser run in CI or by hand |
 | Paddle calls (subscription lookup, customer, refund fields, billing-page link) | Paddle's sandbox (GO-LIVE step 5) |
@@ -277,7 +275,7 @@ a placeholder until it does.
 
 ### The owner's list
 
-Each is a question in `docs/DECISIONS.md` (Q-62 to Q-76), with the choice spelled out.
+Each is a question in `docs/DECISIONS.md` (Q-62 to Q-77), with the choice spelled out.
 
 1. Protect the GitHub branches and tags, on both repositories (CI-1, Q-62).
 2. Make the library signing keys and adopt the offline signing routine (TL-1, Q-63).
@@ -286,6 +284,6 @@ Each is a question in `docs/DECISIONS.md` (Q-62 to Q-76), with the choice spelle
 5. Confirm in Paddle's sandbox how customers are matched (HO-4, Q-66).
 6. Decide whether the Home Assistant add-on may write to Home Assistant's config folder (BR-1, Q-67).
 7. Confirm the Android lock-screen choice, "secret" rather than "private" (SH-13, Q-68).
-8. Whether a phone restored from a backup should keep the household's data (SH-1, the existing Q-57).
+8. Whether a phone restored from a backup should keep the household's data (the existing Q-57), and whether it may join again without being emptied first (SH-1, Q-77).
 9. Smaller choices: titles of sensitive things in hosted reminders (Q-69), at least one owner on read (Q-70), photos in job links when the place is hidden (Q-71), a desktop single-window guard (Q-72), trial size (Q-73), bounced e-mail handling (Q-74), the add-on image build (Q-75), the web app's address (Q-76).
 10. Release checks on the finished builds (SH-11, SH-12), in GO-LIVE step 13b and IOS-RELEASE.
