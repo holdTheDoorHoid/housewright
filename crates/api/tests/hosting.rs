@@ -449,7 +449,8 @@ fn reminder_consent_is_kept_on_the_device_not_the_server() {
     );
     assert_eq!(count(&db).1, 0, "the real destination still gets no titles");
     assert!(
-        !p.iter().any(|u| u.contains(&format!("/destinations/{real}/"))),
+        !p.iter()
+            .any(|u| u.contains(&format!("/destinations/{real}/"))),
         "nothing changed, so nothing is sent again: {p:?}"
     );
 

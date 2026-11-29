@@ -416,7 +416,10 @@ fn sync_in_steps_through_the_api() {
             break;
         }
     }
-    assert_eq!(call(&mut a, "sync_status", Value::Null)["pending_changes"], 0);
+    assert_eq!(
+        call(&mut a, "sync_status", Value::Null)["pending_changes"],
+        0
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
