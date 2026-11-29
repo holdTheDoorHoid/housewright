@@ -4,8 +4,11 @@
 // Updates: the device reads two public files from the library's GitHub
 // repository (a small release note, then the library file it names). The
 // requests are the same for everyone: no cookies, no referrer, nothing
-// about the home. The core checks the file's size and checksum against the
-// release note and runs every library check before using it (D-148).
+// about the home. The core first checks the release note is signed by the
+// library's publisher (a key compiled into the app) and still current, and
+// only then is the file downloaded; it checks the file's size and checksum
+// against the note and runs every library check before using it (D-148,
+// TL-1). A version of the app that trusts no key yet looks for nothing.
 import { readLimited, readLimitedText, MAX_LIBRARY_BUNDLE, MAX_LIBRARY_MANIFEST } from './limited';
 import { call, currentBackend, upload, type LibraryStatus, type ManualSource } from './api';
 
@@ -14,6 +17,11 @@ const NO_STORE: RequestInit = {
   referrerPolicy: 'no-referrer',
   cache: 'no-store',
 };
+
+/** What "Check now" says while this version of the app trusts no library
+ * signing key (the same words as the core's `UPDATES_NOT_AVAILABLE`). */
+export const UPDATES_NOT_AVAILABLE =
+  'Library updates are not available in this version of the app yet. The library that came with the app is in use.';
 
 /** Days between automatic checks, when they are switched on. */
 export const AUTO_DAYS = 7;
@@ -27,6 +35,8 @@ export interface UpdateResult {
 /** Look for a newer published library and use it if it passes every check. */
 export async function checkLibrary(): Promise<UpdateResult> {
   let status = await call('library');
+  // Nothing could be accepted, so nothing is fetched.
+  if (!status.updates_available) return { status, updated: false, message: UPDATES_NOT_AVAILABLE };
   const res = await fetch(status.manifest_url, NO_STORE);
   if (res.status === 404) {
     return { status, updated: false, message: 'No library updates have been published yet.' };
@@ -46,7 +56,7 @@ export async function checkLibrary(): Promise<UpdateResult> {
 export async function autoCheckLibrary(): Promise<void> {
   try {
     const s = await call('library');
-    if (!s.auto) return;
+    if (!s.auto || !s.updates_available) return;
     const last = s.checked_at ? Date.parse(s.checked_at) : 0;
     if (Date.now() - last < AUTO_DAYS * 86_400_000) return;
     await checkLibrary();

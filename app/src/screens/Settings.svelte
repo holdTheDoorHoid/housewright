@@ -260,7 +260,7 @@
     </label>
     <p class="muted small">
       A check downloads the public library file from GitHub. Nothing about your home is sent: the request is the
-      same for everyone. A new version is used only if it passes every check.
+      same for everyone. A new version is used only if it is signed by the library’s publisher and passes every check.
     </p>
     <p class="row">
       <button onclick={checkLib} disabled={libBusy} data-testid="library-check">{libBusy ? 'Checking…' : 'Check now'}</button>
