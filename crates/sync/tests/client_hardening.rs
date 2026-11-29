@@ -655,3 +655,33 @@ fn stop_syncing_keeps_the_page_floor_and_the_hosted_flag() {
         "keys are gone"
     );
 }
+
+// -- SY-9: answers have a size limit fitting the request -------------------
+
+#[test]
+fn an_oversized_small_answer_is_refused() {
+    let lab = Lab::new("sy9-size");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.room(1, "Hall");
+    a.setup();
+    a.sync();
+    a.room(2, "Attic");
+    // A chain head padded to 2 MB (valid JSON, under the old 64 MB limit).
+    hook(&lab, &mut a, |req| {
+        if req.method == "GET" && req.url.contains("/chain/") && req.url.matches('/').count() == 7 {
+            let mut body = br#"{"seq": 1, "missing": []"#.to_vec();
+            body.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+            body.push(b'}');
+            return Some(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body,
+            });
+        }
+        None
+    });
+    let e = a.try_sync().unwrap_err();
+    assert_eq!(e.code(), "offline", "{e}");
+    assert!(e.to_string().contains("larger"), "{e}");
+}

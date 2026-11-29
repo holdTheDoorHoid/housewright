@@ -35,6 +35,12 @@ impl UreqTransport {
 
 impl Transport for UreqTransport {
     fn send(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
+        self.send_limited(req, crate::limits::PUBLIC)
+    }
+
+    /// Stops reading at `max_bytes` (review SY-9), so a server cannot make
+    /// the app hold more than that in memory for one answer.
+    fn send_limited(&mut self, req: HttpRequest, max_bytes: usize) -> Result<HttpResponse, String> {
         // https:// only, or plain http:// to this device (review SY-6), so
         // nothing of a request can travel unprotected over a network.
         if !crate::transport_url_ok(&req.url) {
@@ -60,9 +66,12 @@ impl Transport for UreqTransport {
         let body = res
             .body_mut()
             .with_config()
-            .limit(64 * 1024 * 1024)
+            .limit(max_bytes as u64)
             .read_to_vec()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => crate::limits::too_large(max_bytes),
+                e => e.to_string(),
+            })?;
         Ok(HttpResponse {
             status,
             headers,

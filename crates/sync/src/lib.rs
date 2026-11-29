@@ -58,6 +58,74 @@ impl HttpResponse {
 /// (offline, DNS, TLS, timeout); an HTTP error status is an `Ok`.
 pub trait Transport: Send {
     fn send(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, String>;
+
+    /// The same, refusing an answer whose body is larger than `max_bytes`
+    /// (review SY-9). The client passes a limit fitting each request
+    /// ([`limits`]). A transport that can stop reading early overrides
+    /// this (the native one does); the default reads the whole answer,
+    /// then checks.
+    fn send_limited(
+        &mut self,
+        req: HttpRequest,
+        max_bytes: usize,
+    ) -> std::result::Result<HttpResponse, String> {
+        let r = self.send(req)?;
+        if r.body.len() > max_bytes {
+            Err(limits::too_large(max_bytes))
+        } else {
+            Ok(r)
+        }
+    }
+}
+
+/// How large an answer the client accepts, per kind of request (review
+/// SY-9). Each is the server's own cap for that answer, with a little
+/// room for the JSON around it.
+pub mod limits {
+    /// Small JSON answers: health, chain heads, file lists, plans,
+    /// extras, devices, acknowledgements.
+    pub const SMALL: usize = 1024 * 1024;
+    /// A pull page (the server stops at 8 MiB of batches, D-100), one
+    /// batch by number, roster lists, key envelopes, invitations.
+    pub const PAGE: usize = 9 * 1024 * 1024;
+    /// One encrypted file (the server's own cap, 26 MiB + 8 KiB).
+    pub const FILE: usize = 26 * 1024 * 1024 + 8192;
+    /// One file of the tenant page, and one page of the recall feed (the
+    /// server stops at 1 MiB of recalls).
+    pub const PAGE_FILE: usize = 4 * 1024 * 1024;
+    /// A public download that is not sync (the CPSC recall list).
+    pub const PUBLIC: usize = 32 * 1024 * 1024;
+
+    pub(crate) fn too_large(max: usize) -> String {
+        format!(
+            "the answer was larger than this app accepts for it ({} KB)",
+            max / 1024
+        )
+    }
+
+    /// The limit for a request to the sync server.
+    pub fn for_request(method: &str, path: &str) -> usize {
+        let path_only = path.split('?').next().unwrap_or(path);
+        let parts: Vec<&str> = path_only.split('/').filter(|p| !p.is_empty()).collect();
+        let after = |name: &str| {
+            parts
+                .iter()
+                .position(|p| *p == name)
+                .map(|i| parts.len() - i - 1)
+        };
+        if path_only.starts_with("/v1/recalls") {
+            return PAGE_FILE;
+        }
+        if method == "GET" && after("blobs") == Some(1) {
+            return FILE;
+        }
+        let page = (method == "GET" && after("ops") == Some(0))
+            || after("chain") == Some(2)
+            || (method == "GET" && (after("roster") == Some(0) || after("keys") == Some(0)))
+            || path_only.starts_with("/v1/recovery")
+            || parts.contains(&"invitations");
+        if page { PAGE } else { SMALL }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -342,6 +410,29 @@ mod tests {
             check_server_url("http://10.0.2.2:8787").is_ok(),
             cfg!(debug_assertions)
         );
+    }
+
+    #[test]
+    fn each_answer_has_a_size_limit_fitting_it() {
+        use limits::*;
+        let sp = "/v1/s/abc";
+        assert_eq!(
+            for_request("GET", &format!("{sp}/ops?after=0&limit=200")),
+            PAGE
+        );
+        assert_eq!(for_request("POST", &format!("{sp}/ops")), SMALL);
+        assert_eq!(for_request("GET", &format!("{sp}/chain/dev")), SMALL);
+        assert_eq!(for_request("GET", &format!("{sp}/chain/dev/7")), PAGE);
+        assert_eq!(for_request("GET", &format!("{sp}/roster?after=3")), PAGE);
+        assert_eq!(for_request("GET", &format!("{sp}/keys")), PAGE);
+        assert_eq!(for_request("GET", &format!("{sp}/blobs/abcd")), FILE);
+        assert_eq!(for_request("GET", &format!("{sp}/blobs/abcd?from=x")), FILE);
+        assert_eq!(for_request("POST", &format!("{sp}/blobs/missing")), SMALL);
+        assert_eq!(for_request("PUT", &format!("{sp}/blobs/abcd")), SMALL);
+        assert_eq!(for_request("GET", "/v1/health"), SMALL);
+        assert_eq!(for_request("GET", &format!("{sp}/hosting")), SMALL);
+        assert_eq!(for_request("GET", "/v1/recalls?since=0"), PAGE_FILE);
+        assert_eq!(for_request("GET", "/v1/invitations/xyz"), PAGE);
     }
 
     #[test]

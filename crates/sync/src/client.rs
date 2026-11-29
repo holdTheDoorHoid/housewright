@@ -239,12 +239,15 @@ impl SyncClient {
             }
             let res = self
                 .transport
-                .send(HttpRequest {
-                    method: method.to_string(),
-                    url: format!("{server}{path}"),
-                    headers,
-                    body: body.clone(),
-                })
+                .send_limited(
+                    HttpRequest {
+                        method: method.to_string(),
+                        url: format!("{server}{path}"),
+                        headers,
+                        body: body.clone(),
+                    },
+                    crate::limits::for_request(method, path),
+                )
                 .map_err(SyncError::Offline)?;
             if let Some(t) = res
                 .header(H_SERVER_TIME)
@@ -1989,12 +1992,15 @@ impl SyncClient {
     /// downloads that are not sync (the CPSC recall list when there is no
     /// feed). No signature, no cookies, only `Accept: application/json`.
     pub fn get_public(&mut self, url: &str) -> std::result::Result<HttpResponse, String> {
-        self.transport.send(HttpRequest {
-            method: "GET".into(),
-            url: url.into(),
-            headers: vec![("accept".into(), "application/json".into())],
-            body: vec![],
-        })
+        self.transport.send_limited(
+            HttpRequest {
+                method: "GET".into(),
+                url: url.into(),
+                headers: vec![("accept".into(), "application/json".into())],
+                body: vec![],
+            },
+            crate::limits::PUBLIC,
+        )
     }
 
     // -- the recall feed (D-154) -----------------------------------------

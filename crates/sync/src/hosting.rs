@@ -46,12 +46,15 @@ impl SyncClient {
         }
         let res = self
             .transport
-            .send(HttpRequest {
-                method: method.into(),
-                url: format!("{server}{path}"),
-                headers,
-                body: b,
-            })
+            .send_limited(
+                HttpRequest {
+                    method: method.into(),
+                    url: format!("{server}{path}"),
+                    headers,
+                    body: b,
+                },
+                crate::limits::SMALL,
+            )
             .map_err(SyncError::Offline)?;
         if (200..300).contains(&res.status) {
             Ok(res)
@@ -327,12 +330,15 @@ impl SyncClient {
         for (path, _, _) in housewright_crypto::page::FILES.iter() {
             let r = self
                 .transport
-                .send(HttpRequest {
-                    method: "GET".into(),
-                    url: format!("{server}/l/{path}"),
-                    headers: page_headers(path),
-                    body: vec![],
-                })
+                .send_limited(
+                    HttpRequest {
+                        method: "GET".into(),
+                        url: format!("{server}/l/{path}"),
+                        headers: page_headers(path),
+                        body: vec![],
+                    },
+                    crate::limits::PAGE_FILE,
+                )
                 .map_err(SyncError::Offline)?;
             if r.status != 200 {
                 files.insert(path.to_string(), format!("HTTP {}", r.status).into_bytes());
@@ -351,12 +357,15 @@ impl SyncClient {
         }
         let release: Option<PageRelease> = self
             .transport
-            .send(HttpRequest {
-                method: "GET".into(),
-                url: format!("{server}/l/release.json"),
-                headers: page_headers("release.json"),
-                body: vec![],
-            })
+            .send_limited(
+                HttpRequest {
+                    method: "GET".into(),
+                    url: format!("{server}/l/release.json"),
+                    headers: page_headers("release.json"),
+                    body: vec![],
+                },
+                crate::limits::SMALL,
+            )
             .ok()
             .filter(|r| r.status == 200)
             .and_then(|r| serde_json::from_slice(&r.body).ok());
