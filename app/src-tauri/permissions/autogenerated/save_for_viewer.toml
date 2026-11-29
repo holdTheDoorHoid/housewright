@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-for-viewer"
+description = "Enables the save_for_viewer command without any pre-configured scope."
+commands.allow = ["save_for_viewer"]
+
+[[permission]]
+identifier = "deny-save-for-viewer"
+description = "Denies the save_for_viewer command without any pre-configured scope."
+commands.deny = ["save_for_viewer"]
