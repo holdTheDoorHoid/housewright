@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Merged into gen/apple/housewright_iOS/Info.plist by `cargo tauri ios build`
+  Merged into gen/apple/housewright-app_iOS/Info.plist by `cargo tauri ios build`
   (D-236). Kept here, not in the generated project, so regenerating the
   Xcode project never loses it.
 -->

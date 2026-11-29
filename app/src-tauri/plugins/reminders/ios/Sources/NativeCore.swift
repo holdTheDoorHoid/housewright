@@ -5,11 +5,11 @@
 import Foundation
 import RemindersCore
 
-typealias SetDbPathFn = @convention(c) (UnsafePointer<CChar>?) -> Void
-typealias CoreCallFn =
+public typealias SetDbPathFn = @convention(c) (UnsafePointer<CChar>?) -> Void
+public typealias CoreCallFn =
     @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) ->
     UnsafeMutablePointer<CChar>?
-typealias CoreFreeFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+public typealias CoreFreeFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 
 @_cdecl("housewright_reminders_set_core")
 public func housewrightRemindersSetCore(

@@ -295,5 +295,5 @@ and the "required reason" APIs the app uses: file timestamps (SQLite's
 `stat`/`fstat`: reason C617.1, files in the app's own container) and
 possibly system boot time and disk space (to check, from the upload
 warnings of the first TestFlight build). Add it to
-`gen/apple/housewright_iOS/` with the first signed build, when Apple's
+`gen/apple/housewright-app_iOS/` with the first signed build, when Apple's
 upload checks can confirm it.
