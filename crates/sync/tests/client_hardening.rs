@@ -577,3 +577,41 @@ fn unreadable_batches_under_one_server_number_are_both_kept() {
     a.sync();
     assert_eq!(a.store.sync_keys("unread:").unwrap().len(), 2, "both kept");
 }
+
+// -- SY-10: numbers from the server are checked, never overflow -------------
+
+fn huge_chain_head(req: &mut HttpRequest) -> Option<HttpResponse> {
+    if req.method == "GET" && req.url.contains("/chain/") && req.url.matches('/').count() == 7 {
+        return Some(answer(200, json!({"seq": u64::MAX, "missing": []})));
+    }
+    if req.method == "POST" && req.url.ends_with("/ops") {
+        return Some(answer(
+            409,
+            json!({"error": {"code": "chain", "message": ""}}),
+        ));
+    }
+    None
+}
+
+#[test]
+fn a_chain_head_beyond_this_devices_numbers_is_refused() {
+    // A device that has sent before: checked when sync starts.
+    let lab = Lab::new("sy10-head");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.room(1, "Hall");
+    a.setup();
+    a.sync();
+    a.room(2, "Attic");
+    hook(&lab, &mut a, huge_chain_head);
+    assert_eq!(a.try_sync().unwrap_err().code(), "invalid");
+
+    // A device that has never had an answer: checked after "chain".
+    let lab = Lab::new("sy10-head2");
+    let mut b = lab.device("ben");
+    b.init("Ben");
+    b.room(1, "Hall");
+    b.setup();
+    hook(&lab, &mut b, huge_chain_head);
+    assert_eq!(b.try_sync().unwrap_err().code(), "invalid");
+}

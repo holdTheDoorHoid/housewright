@@ -701,6 +701,7 @@ impl SyncClient {
             let hp = format!("/v1/s/{}/chain/{}", st.config.space, st.config.device);
             let head: ChainHead =
                 from_json(&self.call(store, &server, Some(&st.secret), "GET", &hp, vec![])?)?;
+            check_chain_head(st, &head)?;
             // At most 1000, each once and in order (review SY-1).
             let mut last = 0;
             for n in head.missing.into_iter().take(MAX_MISSING) {
@@ -801,7 +802,8 @@ impl SyncClient {
                             &path,
                             vec![],
                         )?)?;
-                        if head.seq + 1 >= seq {
+                        check_chain_head(st, &head)?;
+                        if head.seq.saturating_add(1) >= seq {
                             return Err(SyncError::Invalid(
                                 "The server refused this device's changes; they are kept here."
                                     .into(),
@@ -812,7 +814,7 @@ impl SyncClient {
                         // batches forever (review SY-1).
                         self.lower_acked_once()?;
                         st.acked_seq = head.seq;
-                        report.resent += (seq - head.seq - 1) as usize;
+                        report.resent += seq.saturating_sub(head.seq).saturating_sub(1) as usize;
                         continue;
                     }
                     // A server restored from an old backup, not yet given back
@@ -1115,7 +1117,7 @@ impl SyncClient {
                     }
                     return Ok(());
                 }
-                if seq == head.seq + 1 {
+                if Some(seq) == head.seq.checked_add(1) {
                     if b.header.prev != head.hash {
                         report.rejected_batches += 1;
                         report.tampered += 1;
@@ -1160,7 +1162,10 @@ impl SyncClient {
                 // cannot block the real batches.
                 let key = format!("held:{dev}:{seq:020}:{hash}");
                 let head_seq = st.heads.get(&dev).map(|h| h.seq).unwrap_or(0);
-                let room = (r.last_seq - head_seq) * HELD_PER_NUMBER;
+                let room = r
+                    .last_seq
+                    .saturating_sub(head_seq)
+                    .saturating_mul(HELD_PER_NUMBER);
                 if store.sync_get(&key)?.is_some() {
                     return Ok(());
                 }
@@ -1217,7 +1222,7 @@ impl SyncClient {
         let mut fetched = 0u64;
         loop {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-            let next = head.seq + 1;
+            let next = head.seq.saturating_add(1);
             if Self::is_history(st, dev, next) {
                 // Founding history is never applied a batch at a time
                 // (review SY-5).
@@ -1287,7 +1292,7 @@ impl SyncClient {
     ) -> Result<()> {
         loop {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-            let key = format!("gap:{dev}:{:020}", head.seq + 1);
+            let key = format!("gap:{dev}:{:020}", head.seq.saturating_add(1));
             let Some(v) = store.sync_get(&key)? else {
                 if store.sync_keys(&format!("gap:{dev}:"))?.is_empty()
                     && gap_top(store, dev)? <= head.seq
@@ -1393,7 +1398,7 @@ impl SyncClient {
         // Walk back from the recorded last hash to our head.
         let mut chain: Vec<(Pulled, SealedBatch)> = Vec::new();
         let mut want = last_hash.to_string();
-        for n in (head.seq + 1..=last_seq).rev() {
+        for n in (head.seq.saturating_add(1)..=last_seq).rev() {
             let key = format!("{prefix}{n:020}:{want}");
             let v = match store.sync_get(&key)? {
                 Some(v) => v,
@@ -2341,6 +2346,17 @@ impl SyncClient {
         st.save(store)?;
         self.sync(store, blobs)
     }
+}
+
+/// A chain head the server reports for this device must not be ahead of
+/// what this device ever numbered (review SY-10).
+fn check_chain_head(st: &State, head: &ChainHead) -> Result<()> {
+    if head.seq >= st.next_device_seq {
+        return Err(SyncError::Invalid(
+            "The sync server says it holds more of this device's changes than this device ever sent, so sending stopped for now. Your changes are kept here. If this lasts, check who runs the server.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// A sealed batch of this device, kept under `sent:<seq>` (D-107).
