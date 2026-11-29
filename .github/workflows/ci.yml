@@ -215,14 +215,16 @@ jobs:
         working-directory: app/src-tauri/ios-uitests
         run: |
           xcodegen generate
-          xcodebuild test \
+          # TEST_RUNNER_* variables reach the test process only from the
+          # environment, not as build settings.
+          TEST_RUNNER_SHOT_DIR="$GITHUB_WORKSPACE/ios-shots" xcodebuild test \
             -project HousewrightUITests.xcodeproj \
             -scheme HousewrightUITests \
             -destination "id=$UDID" \
             -resultBundlePath "$RUNNER_TEMP/smoke.xcresult" \
-            TEST_RUNNER_SHOT_DIR="$GITHUB_WORKSPACE/ios-shots" \
             CODE_SIGNING_ALLOWED=NO
       - name: A sticker link through simctl
+        if: always() && env.UDID != ''
         run: |
           xcrun simctl openurl "$UDID" "housewright://item/01a21fbc-5607-72ea-b419-dc88b45dcfbf"
           sleep 6
@@ -231,7 +233,7 @@ jobs:
         if: always() && env.UDID != ''
         run: |
           mkdir -p ios-shots
-          xcrun simctl spawn "$UDID" log show --last 60m --style compact \
+          xcrun simctl spawn "$UDID" log show --last 60m --style compact --info --debug \
             --predicate 'subsystem == "app.housewright"' > ios-shots/app-log.txt || true
           grep -E "scheduled|test reminder|sticker|done|permission" ios-shots/app-log.txt | tail -40 || true
       - name: Upload screenshots and logs

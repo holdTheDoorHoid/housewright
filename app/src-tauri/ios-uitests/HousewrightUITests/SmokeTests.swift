@@ -70,13 +70,21 @@ final class SmokeTests: XCTestCase {
         name.typeText("Alex")
         app.buttons["Next: the home questions"].firstMatch.tap()
 
-        // Every question has "Not sure"; skipping all ten still gives a plan.
-        for i in 1...10 {
-            waitFor(containing("Question \(i) of 10"), "question \(i)")
-            if i == 1 { shot("02-question-1") }
-            app.buttons["Not sure"].firstMatch.tap()
+        // Every question has "Not sure"; skipping all ten still gives a
+        // plan. (The progress line is several text nodes in the WebView, so
+        // the test counts taps rather than reading "Question n of 10".)
+        let notSure = app.buttons["Not sure"].firstMatch
+        let plan = containing("Your starting plan")
+        var skipped = 0
+        while skipped < 10 {
+            waitFor(notSure, "question \(skipped + 1)")
+            if skipped == 0 { shot("02-question-1") }
+            notSure.tap()
+            skipped += 1
+            sleep(1)
         }
-        waitFor(containing("Your starting plan"), "the starting plan", 90)
+        note("skipped \(skipped) questions")
+        waitFor(plan, "the starting plan", 90)
         shot("03-starting-plan")
 
         app.links["Go to Today"].firstMatch.tap()
