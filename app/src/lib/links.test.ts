@@ -18,6 +18,11 @@ describe('links that leave the app', () => {
     expect(webHref('https://example.com')).toBe('https://example.com');
     expect(webHref('javascript:alert(1)')).toBeNull();
   });
+  it('does not offer a link that opening would refuse', () => {
+    expect(webHref('http://example.com')).toBeNull();
+    expect(webHref('https://user:pw@example.com')).toBeNull();
+    expect(webHref('http://localhost:8080/x')).toBe('http://localhost:8080/x');
+  });
   it('sends notices to what they are about', () => {
     expect(noticeHash('item/abc')).toBe('#/thing/abc');
     expect(noticeHash('contractor/k1')).toBe('#/contractor/k1');

@@ -9,12 +9,32 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::geom::{Point, on_segment, orient, twice_signed_area};
+use crate::geom::{Point, in_range, on_segment, orient, twice_signed_area};
+
+/// The most walls [`faces`] looks at: a large house has a few hundred.
+/// At this many, splitting takes a few million cheap checks.
+pub const MAX_FACE_WALLS: usize = 2_000;
 
 /// The enclosed spaces formed by `walls` (pairs of end points), as simple
 /// outlines with no straight-through corners, largest first. Dangling walls
 /// (a wall that does not close a space) are ignored.
+///
+/// Splitting walls at T joints compares every wall with every wall end, so
+/// the work grows with the square of the number of walls. Walls come from
+/// every device in the household, so a floor with more than
+/// [`MAX_FACE_WALLS`] walls (far beyond any real floor) finds no spaces
+/// rather than tying up the device (review finding CO-9).
 pub fn faces(walls: &[(Point, Point)]) -> Vec<Vec<Point>> {
+    if walls.len() > MAX_FACE_WALLS {
+        return Vec::new();
+    }
+    // Walls out of range (which the editor never writes) are left out:
+    // the arithmetic below assumes points within a kilometre (CO-12).
+    let walls: Vec<(Point, Point)> = walls
+        .iter()
+        .copied()
+        .filter(|(a, b)| a != b && in_range(*a) && in_range(*b))
+        .collect();
     // 1. Segments, split where another wall's end lies on them (T joints).
     let ends: BTreeSet<Point> = walls
         .iter()
@@ -150,6 +170,27 @@ mod tests {
 
     fn p(x: i64, y: i64) -> Point {
         Point::new(x, y)
+    }
+
+    /// CO-9: thousands of synced walls (each a separate short wall laid
+    /// along one long line, the worst case for splitting) do not tie up
+    /// the device; a floor at the limit still finds its rooms.
+    #[test]
+    fn too_many_walls_find_nothing_quickly() {
+        let many: Vec<(Point, Point)> = (0..10_000)
+            .map(|i| (p(i * 10, 0), p(i * 10 + 5, 0)))
+            .collect();
+        let t = std::time::Instant::now();
+        assert!(faces(&many).is_empty());
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
+
+        let mut at_limit = loop_of(&[p(0, 0), p(1000, 0), p(1000, 1000), p(0, 1000)]);
+        at_limit.extend((0..MAX_FACE_WALLS - 4).map(|i| {
+            let x = 5000 + i as i64 * 10;
+            (p(x, 0), p(x + 5, 0))
+        }));
+        assert_eq!(at_limit.len(), MAX_FACE_WALLS);
+        assert_eq!(faces(&at_limit).len(), 1);
     }
 
     fn loop_of(pts: &[Point]) -> Vec<(Point, Point)> {

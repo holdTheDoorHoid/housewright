@@ -148,7 +148,7 @@ describe('Today suggestion card', () => {
     expect(await screen.findByRole('heading', { name: 'Test the sump pump' })).toBeTruthy();
   });
 
-  it('brings a warranty ending soon and things to buy to Today, and offers Later beside Done', async () => {
+  it('brings a warranty ending soon and things to buy to Today, and offers Later under Done', async () => {
     cleanup();
     useBackend(
       new FakeBackend({
@@ -165,5 +165,17 @@ describe('Today suggestion card', () => {
     expect((await screen.findByTestId('warranty-card')).textContent).toMatch(/Water heater: warranty ends in 30 days/);
     expect((await screen.findByTestId('shopping-card')).textContent).toMatch(/2 things to buy/);
     expect(screen.getByRole('link', { name: 'Later: Test the smoke alarm' }).getAttribute('href')).toBe('#/task/t1/reschedule');
+  });
+
+  it('says quietly when tasks could not be shown, and only then', async () => {
+    useBackend(new FakeBackend({ today: () => today() }));
+    const { unmount } = render(Today);
+    await screen.findAllByRole('button', { name: 'Done: Test the smoke alarm' });
+    expect(screen.queryByTestId('skipped-tasks')).toBeNull();
+    unmount();
+    useBackend(new FakeBackend({ today: () => today({ skipped_tasks: 1 }) }));
+    render(Today);
+    const line = await screen.findByTestId('skipped-tasks');
+    expect(line.textContent).toMatch(/1 task could not be shown because part of\s+its record could not be read/);
   });
 });

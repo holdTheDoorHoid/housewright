@@ -6,6 +6,7 @@ export interface Link {
   serverToken: string;
   contentKey: Uint8Array;
   authKey: Uint8Array;
+  fingerprint: Uint8Array;
 }
 export interface Report {
   reportId: Uint8Array;
@@ -21,8 +22,10 @@ export function b64std(bytes: Uint8Array): string;
 export function hex(bytes: Uint8Array): string;
 export function unhex(s: string): Uint8Array;
 export function transcript(label: string, parts: Uint8Array[]): Uint8Array;
-export function openLink(token: string): Promise<Link>;
-export function openManifest(link: Link, wire: Uint8Array): Promise<unknown>;
+export function openLink(fragment: string): Promise<Link>;
+export function openManifest(link: Link, wire: Uint8Array): Promise<{ version: number; manifest: unknown }>;
+export function isRollback(seen: number | null, version: number): boolean;
+export function sealManifestLayerForTest(link: Link, inner: Uint8Array): Promise<Uint8Array>;
 export function sealSubmission(link: Link, pk: string, reportId: Uint8Array, obj: unknown): Promise<Uint8Array>;
 export function openSubmissionForTest(link: Link, jwk: JsonWebKey, reportId: Uint8Array, wire: Uint8Array): Promise<unknown>;
 export function newReport(link: Link): Promise<Report>;

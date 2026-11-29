@@ -224,6 +224,13 @@
             · {l.active ? `works until ${shortDate(l.expires.slice(0, 10))}` : l.revoked_at ? 'stopped' : 'expired'}
             · {l.reports} {l.reports === 1 ? 'report' : 'reports'}
           </p>
+          {#if l.needs_remaking && !l.revoked_at}
+            <p class="small notice" data-testid="needs-remaking">
+              This link was made by an earlier test version of the app and no longer opens: the page now checks that
+              what it shows really came from you, and this link cannot prove it. Stop it and make a new one, then give
+              the new link or code to {l.kind === 'job' ? 'the contractor' : 'your tenant'}.
+            </p>
+          {/if}
           {#if l.stop_on_server === 'pending'}
             <p class="small notice" data-testid="stop-pending">
               Stopped here, not yet on the server. Until the server hears, the link still opens there; this device
@@ -245,6 +252,11 @@
             </details>
             <p class="row small">
               <button class="quiet" onclick={() => extend(l)}>Extend</button>
+              <button class="quiet" onclick={() => revoke(l)} data-testid="revoke-link">Stop this link</button>
+            </p>
+          {/if}
+          {#if l.active && l.needs_remaking}
+            <p class="row small">
               <button class="quiet" onclick={() => revoke(l)} data-testid="revoke-link">Stop this link</button>
             </p>
           {/if}

@@ -53,7 +53,12 @@ can be your sync server.
 1. **Run the bridge.**
    - Home Assistant OS: install the Housewright add-on (see
      [docs/SELF-HOSTING.md](../../docs/SELF-HOSTING.md#home-assistant-add-on)).
-     Its log shows the bridge's address and token.
+     Its log shows the bridge's address. It never prints a token: it leaves
+     the bridge's token in Home Assistant's config folder as
+     `housewright/bridge-token` (readable only by Home Assistant and by
+     add-ons you have given that folder, such as File editor), and the
+     sync server's registration token next to it as
+     `housewright/registration-token`.
    - Otherwise, on the machine running Home Assistant:
      ```sh
      cargo build --release --locked -p housewright-bridge
@@ -64,7 +69,8 @@ can be your sync server.
    Home Assistant's `config/custom_components/` (HACS: see Q-12 in
    DECISIONS.md), restart Home Assistant, then Settings, Devices and
    services, Add integration, Housewright. Enter the bridge's address and
-   token.
+   token. With the add-on, leave the token empty: Home Assistant reads
+   `housewright/bridge-token` itself.
 3. **Pair**: Home Assistant asks for a code. In the app: Sync and devices,
    Add a device or person, **Home Assistant**. Type the code, compare the
    six-digit number on both, tick "The numbers match", then tap "They
@@ -109,6 +115,27 @@ set up), nothing is added and nothing fails.
 
 Events are lowercase names (`leak`, `battery_low`, or your own); a task
 follows an event when its schedule is `{ kind = "triggered", event = "leak" }`.
+The bridge only records an event that a task on that thing (or its kind of
+thing) follows; any other name is refused with a message saying so.
+
+### Limits
+
+Every reading and event Home Assistant stores is synced to every device in
+the household and kept, so the bridge (not Home Assistant) caps how much it
+accepts. A normal home never reaches these; an automation stuck in a loop
+does:
+
+| Limit | Value |
+|---|---|
+| Readings on one meter | at most one every 5 minutes, and 100 in any 24 hours (sensor links send at most one every 30 minutes) |
+| Meters and alert counters on one thing | 16 |
+| Changes from Home Assistant (marked done, snoozed, readings, events, bought) | 300 an hour |
+| Devices added as things | 250 a day |
+
+When one is reached the bridge answers HTTP 429 with a plain message (the
+service call fails with that message), and the bridge's status shows a
+warning for a day. The counts are kept in the bridge's database, so
+restarting it does not reset them.
 
 ## Assist
 

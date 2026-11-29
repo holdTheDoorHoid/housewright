@@ -31,7 +31,7 @@ extern "C" fn call(path: *const c_char, cmd: *const c_char, args: *const c_char)
     let cmd = text(cmd);
     let args = text(args);
     let out = match serde_json::from_str::<Value>(if args.is_empty() { "null" } else { &args }) {
-        Ok(a) => match crate::core::call(&path, &cmd, a) {
+        Ok(a) => match crate::core::native_call(&path, &cmd, a) {
             Ok(v) => json!({ "ok": v }),
             Err(e) => json!({ "error": e }),
         },

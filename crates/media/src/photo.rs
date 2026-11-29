@@ -173,6 +173,18 @@ pub fn prepare_link_photo(bytes: &[u8]) -> Result<Prepared> {
     finish(decode_limited(bytes, LINK_MAX_SIDE, LINK_MAX_ALLOC, true)?)
 }
 
+/// Decode a photo already stored in the household, for printing (CO-8).
+/// Every stored photo was re-encoded by [`prepare`] or
+/// [`prepare_link_photo`] as a JPEG at most [`MAX_EDGE`] on a side, but a
+/// stored file can also have arrived from another device, which could
+/// have stored any bytes under a photo's record. So stored photos get the
+/// link budget: JPEG only, at most [`LINK_MAX_SIDE`] on a side and
+/// [`LINK_MAX_ALLOC`] of memory, checked from the header before decoding.
+/// Anything else is an error the caller skips.
+pub fn decode_stored(bytes: &[u8]) -> Result<RgbImage> {
+    decode_limited(bytes, LINK_MAX_SIDE, LINK_MAX_ALLOC, true)
+}
+
 fn finish(img: RgbImage) -> Result<Prepared> {
     let stored = fit(&img, MAX_EDGE);
     let thumb = fit(&stored, THUMB_EDGE);
@@ -261,6 +273,24 @@ mod tests {
         assert!(prepare_link_photo(&jpeg(2049, 10)).is_err());
         // PNG and WebP are not accepted through links.
         assert!(prepare_link_photo(&png(100, 100)).is_err());
+    }
+
+    /// CO-8: a stored photo is decoded for printing with the small
+    /// budget: every photo Housewright stores fits it; a huge or non-JPEG
+    /// file from another device does not.
+    #[test]
+    fn co8_stored_photos_are_decoded_with_the_link_budget() {
+        let mine = prepare(&png(4000, 3000)).unwrap();
+        assert!(decode_stored(&mine.jpeg).is_ok());
+        let linked = prepare_link_photo(&jpeg(1600, 1200)).unwrap();
+        assert!(decode_stored(&linked.jpeg).is_ok());
+        assert!(decode_stored(&jpeg(2049, 10)).is_err());
+        assert!(decode_stored(&png(100, 100)).is_err());
+        let bomb = png_bomb();
+        let started = std::time::Instant::now();
+        assert!(decode_stored(&bomb).is_err());
+        assert!(decode_stored(b"<html>").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
     }
 
     #[test]

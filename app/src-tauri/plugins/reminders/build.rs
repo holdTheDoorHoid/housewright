@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "view_file",
     "share_file",
     "open_link",
+    "secure_screen",
     "check_permissions",
     "request_permissions",
 ];

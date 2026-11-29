@@ -244,6 +244,12 @@ pub struct Offer {
     pub commit: String,
     pub household_name: String,
     pub expires_ms: u64,
+    /// The id of the household record the new device should adopt, so a
+    /// second household record planted by a member cannot steer it
+    /// (review finding CO-1). Absent in offers from older test builds;
+    /// the new device then falls back to choosing by merge order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub household: Option<String>,
 }
 
 /// What a sealed batch holds: the author's newest roster version, signed
@@ -668,4 +674,32 @@ pub struct LabelDraft {
 pub struct ArchiveTicket {
     pub url: String,
     pub expires_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DeviceSecret;
+
+    #[test]
+    fn an_offer_without_the_household_id_still_reads() {
+        let offer = Offer {
+            space: SpaceId::random().unwrap(),
+            inviter: DeviceSecret::generate().unwrap().public(),
+            role: DeviceRole::Member,
+            member: "m".into(),
+            genesis: "ab".repeat(32),
+            roster_version: 3,
+            commit: "cd".repeat(32),
+            household_name: "Home".into(),
+            expires_ms: 1,
+            household: Some("h1".into()),
+        };
+        let mut v = serde_json::to_value(&offer).unwrap();
+        assert_eq!(v["household"], "h1");
+        v.as_object_mut().unwrap().remove("household");
+        let old: Offer = serde_json::from_value(v).unwrap();
+        assert_eq!(old.household, None);
+        assert_eq!(old.household_name, "Home");
+    }
 }

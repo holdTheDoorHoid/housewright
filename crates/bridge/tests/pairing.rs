@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 
 use housewright_api::Api;
 use housewright_bridge::*;
-use housewright_core::store::{Store, SystemClock};
+use housewright_core::store::{ManualClock, Store, SystemClock};
 use housewright_server::{AppState, Config, Listen, serve};
 use housewright_sync::native::UreqTransport;
 use serde_json::{Value, json};
@@ -114,7 +114,14 @@ fn bridge_pairs_syncs_and_converges_with_the_app() {
     assert!(!wrong.is_paired());
     let _ = a.call("sync_invite_cancel", Value::Null);
 
-    let mut b = Bridge::in_memory(None).unwrap();
+    // A clock ten minutes behind, so the second reading below can come
+    // after the bridge's five-minute floor (READING_FLOOR) without waiting.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = ManualClock::new(now - 10 * 60_000);
+    let mut b = Bridge::in_memory(Some(Box::new(clock.clone()))).unwrap();
     assert!(!b.status().unwrap().paired);
     pair(&mut a, &mut b, "home_assistant").unwrap();
     let st = b.status().unwrap();
@@ -154,6 +161,7 @@ fn bridge_pairs_syncs_and_converges_with_the_app() {
         throttle: false,
     })
     .unwrap();
+    clock.advance(READING_FLOOR.as_millis() as u64);
     let r = b
         .reading(ReadingIn {
             item: "Washing machine".into(),

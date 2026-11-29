@@ -7,8 +7,8 @@ import { join } from 'node:path';
 // Phase 7 end to end: a local sync server and a Home Assistant bridge; a
 // household made in the browser pairs the bridge with the code and the
 // safety number; the bridge marks a task done for Ana and sends meter
-// readings; the browser sees both in History "via Home Assistant", and the
-// usage task comes due.
+// readings (five minutes apart, the bridge's floor); the browser sees both in
+// History "via Home Assistant", and the usage task comes due.
 
 const ROOT = new URL('../../target/debug/', import.meta.url).pathname;
 const SERVER = process.env.HW_SERVER_BIN ?? join(ROOT, 'housewright-server');
@@ -87,7 +87,8 @@ async function syncNow(page: Page) {
 }
 
 test('pair the Home Assistant bridge, complete and meter through it, see it in History', async ({ browser }) => {
-  test.setTimeout(180_000);
+  // Over five minutes: see the readings below.
+  test.setTimeout(480_000);
   const errors: string[] = [];
   const ctx = await browser.newContext();
   const a = await ctx.newPage();
@@ -158,12 +159,34 @@ test('pair the Home Assistant bridge, complete and meter through it, see it in H
   await a.screenshot({ path: 'test-results/ha-devices.png', fullPage: true });
 
   // Through the bridge: a task done for Ana, and two meter readings.
+  // The bridge keeps at least 5 minutes between readings on one meter
+  // (review BR-2): no washer finishes a cycle faster. It has no clock a
+  // test can move, so the first reading goes in now, a second straight
+  // after it is refused, and the reading that crosses the 40 loads is sent
+  // once the 5 minutes have passed (the rest of the test runs meanwhile).
+  const first = await bridge('POST', 'readings', { item: 'Washing machine', meter: 'loads', value: 10 });
+  expect(first.stored).toBe(true);
+  const firstAt = Date.now();
+  const again = await fetch(`${BURL}/api/v1/readings`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BTOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ item: 'Washing machine', meter: 'loads', value: 11 }),
+  });
+  expect(again.status).toBe(429);
+  expect((await again.json()).error.code).toBe('too_many');
   const tasks = await bridge('GET', 'tasks');
   const ready = tasks.find((t: { state: string; meter: string | null }) => t.state === 'due' && !t.meter);
   expect(ready).toBeTruthy();
   const done = await bridge('POST', 'complete', { task: ready.id, member: 'Ana' });
   expect(done.state).toBe('ok');
-  await bridge('POST', 'readings', { item: 'Washing machine', meter: 'loads', value: 10 });
+  expect((await bridge('POST', 'sync')).sync.pending_changes).toBe(0);
+  await syncNow(a);
+  await goHash(a, '#/history');
+  await expect(a.getByTestId('history')).toContainText(`Ana marked '${ready.title}' done on`);
+  await expect(a.getByTestId('history')).toContainText("Recorded a reading of 10 on meter 'Loads washed', via Home Assistant");
+  await expect(a.getByTestId('history')).not.toContainText('reading of 11');
+  const wait = firstAt + 5 * 60_000 + 2_000 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   const r = await bridge('POST', 'readings', { item: 'Washing machine', meter: 'loads', value: 55 });
   expect(r.tasks.length).toBe(1);
   expect(r.tasks[0].state).toBe('due');

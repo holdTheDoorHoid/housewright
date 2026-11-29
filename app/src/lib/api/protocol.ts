@@ -6,6 +6,7 @@ export type ToWorker =
 export type FromWorker =
   | { type: 'ready'; storage: 'opfs' | 'memory' }
   | { type: 'locked' }
+  | { type: 'stopped' }
   | { type: 'failed'; message: string }
   | { type: 'result'; id: number; text: string }
   | { type: 'bytes'; id: number; bytes: Uint8Array };

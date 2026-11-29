@@ -5,7 +5,7 @@
   import { call, type ContractorInfo, type LinkInfo, type TaskDetail, type AttachmentInfo } from '../lib/api';
   import { toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
-  import { attachmentUrl } from '../lib/files';
+  import { attachmentUrl, isShowableImage } from '../lib/files';
 
   let { taskId }: { taskId: string } = $props();
   let t = $state<TaskDetail | null>(null);
@@ -37,7 +37,7 @@
           return;
         }
         const all = await call('attachments', { about_kind: 'item', about_id: d.card.item_id });
-        photos = all.filter((a) => a.media_type.startsWith('image/') && !a.sensitive);
+        photos = all.filter((a) => isShowableImage(a.media_type) && !a.sensitive);
         for (const a of photos) attachmentUrl(a.id, a.media_type, true).then((u) => (thumbs[a.id] = u)).catch(() => {});
       }
     });
@@ -84,6 +84,16 @@
       <div class="card" data-testid="job-link-made">
         <p>Send this link to {made.contractor_name ?? 'the contractor'}. It shows only this job, and works for {days} days unless you stop it.</p>
         {#if made.qr_svg}<div class="qr">{@html made.qr_svg}</div>{/if}
+        {#if place && !sensitiveThing && !made.shares.job?.place}
+          <p class="small muted" data-testid="place-left-out">
+            "Where it is" was left out: where this thing is kept is marked sensitive.
+          </p>
+        {/if}
+        {#if chosen.length > (made.shares.job?.photos?.length ?? 0)}
+          <p class="small muted" data-testid="photos-left-out">
+            {chosen.length - (made.shares.job?.photos?.length ?? 0)} of the photos could not be read and were left out.
+          </p>
+        {/if}
         <p class="url"><code data-testid="job-link-url">{made.url}</code></p>
         <p class="row"><button onclick={copy}>Copy link</button> <a href="#/links">All links</a></p>
       </div>

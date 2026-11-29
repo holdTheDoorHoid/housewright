@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::encoding::hex;
+use crate::encoding::{hex, is_hex};
 use crate::keys::{Purpose, b64_64, b64_vec};
 use crate::primitives::{open, seal, sha256, transcript};
 use crate::{CryptoError, DeviceId, DevicePublic, DeviceSecret, KeyChain, Result, SpaceId};
@@ -239,6 +239,16 @@ fn check_devices(b: &RosterBody) -> Result<()> {
         }
         last = Some(e.device.id);
     }
+    // Removed devices are sorted too, with no device twice: a second,
+    // different record for the same device would make every later version
+    // impossible to check, and freeze the household.
+    let mut last: Option<DeviceId> = None;
+    for r in &b.removed {
+        if last.is_some_and(|l| l >= r.entry.device.id) {
+            return Err(bad("removed devices not sorted or repeated"));
+        }
+        last = Some(r.entry.device.id);
+    }
     if b.devices
         .iter()
         .filter(|e| e.role == DeviceRole::Recovery)
@@ -267,6 +277,7 @@ pub fn verify_genesis(s: &SignedRoster) -> Result<RosterBody> {
         || b.prev != ZERO_HASH
         || !b.genesis.is_empty()
         || (b.history_batches == 0) != b.history_head.is_empty()
+        || (!b.history_head.is_empty() && !is_hex(&b.history_head, 32))
     {
         return Err(bad("not a valid first version"));
     }
@@ -274,6 +285,11 @@ pub fn verify_genesis(s: &SignedRoster) -> Result<RosterBody> {
         return Err(bad("not a valid first version"));
     }
     check_devices(&b)?;
+    // Nothing in a first version needs the recovery key's confirmation;
+    // a second signature here could only change the version's hash.
+    if s.cosig.is_some() {
+        return Err(bad("unexpected second signature"));
+    }
     let signer = b
         .find(s.signer)
         .filter(|e| e.role == DeviceRole::Owner)
@@ -313,10 +329,7 @@ pub fn verify_next(
         .ok_or_else(|| bad("not signed by an owner"))?;
     next.check_sig(&signer.device)?;
     check_devices(&n)?;
-    if n.removed
-        .iter()
-        .any(|r| r.last_hash.len() != 64 || r.last_hash.bytes().any(|b| !b.is_ascii_hexdigit()))
-    {
+    if n.removed.iter().any(|r| !is_hex(&r.last_hash, 32)) {
         return Err(bad("bad removal record"));
     }
 
@@ -339,6 +352,11 @@ pub fn verify_next(
             return Err(bad("removed a device that was not there"));
         }
         newly_removed += 1;
+    }
+    // Every earlier removal is still there unchanged, so the list must be
+    // exactly the old one plus the devices removed now.
+    if old.len() != prev.removed.len() || n.removed.len() != prev.removed.len() + newly_removed {
+        return Err(bad("a removal was repeated"));
     }
     for e in &prev.devices {
         let kept = n.find(e.device.id);
@@ -384,6 +402,11 @@ pub fn verify_next(
                 &cosig,
             )
             .map_err(|_| bad("the recovery key's confirmation did not verify"))?;
+    } else if next.cosig.is_some() {
+        // A second signature is part of the version's hash, so one that no
+        // rule asked for would let anyone (a server, say) make a second
+        // copy of an honest version with a different hash.
+        return Err(bad("unexpected second signature"));
     }
     let epoch_ok = if newly_removed > 0 {
         n.epoch == prev.epoch + 1
@@ -619,6 +642,248 @@ mod tests {
         // A different genesis (fake history) signed by the intruder.
         let (fake, _) = genesis(&evil, &rec, space);
         assert_ne!(fake.hash(), g.hash());
+    }
+
+    /// Version 2 of a household with an owner, a recovery identity and two
+    /// members, where version 2 removes `gone`.
+    fn removed_one(
+        owner: &DeviceSecret,
+        rec: &DeviceSecret,
+        gone: &DeviceSecret,
+        stays: &DeviceSecret,
+    ) -> (SignedRoster, RosterBody) {
+        let space = SpaceId::random().unwrap();
+        let mut gb = RosterBody {
+            v: 1,
+            space,
+            version: 1,
+            epoch: 0,
+            prev: ZERO_HASH.into(),
+            genesis: String::new(),
+            devices: vec![
+                entry(owner, DeviceRole::Owner, 1),
+                entry(rec, DeviceRole::Recovery, 1),
+                entry(gone, DeviceRole::Member, 1),
+                entry(stays, DeviceRole::Member, 1),
+            ],
+            removed: vec![],
+            made_ms: 1,
+            history_batches: 0,
+            history_head: String::new(),
+        };
+        gb.sort();
+        let g = SignedRoster::sign(&gb, owner).unwrap();
+        let mut b2 = gb.successor(&g, 2);
+        let i = b2
+            .devices
+            .iter()
+            .position(|e| e.device.id == gone.id())
+            .unwrap();
+        let e = b2.devices.remove(i);
+        b2.removed.push(RemovedEntry {
+            entry: e,
+            removed_in: 2,
+            last_seq: 5,
+            last_hash: ZERO_HASH.into(),
+        });
+        b2.epoch = 1;
+        b2.sort();
+        let s2 = SignedRoster::sign(&b2, owner).unwrap();
+        verify_next(&g, &gb, &s2).unwrap();
+        (s2, b2)
+    }
+
+    /// CR-1: a second, different removal record for a device that is
+    /// already removed would make every later version impossible to
+    /// check, freezing the household. It must be refused.
+    #[test]
+    fn a_repeated_removal_is_refused() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let gone = DeviceSecret::generate().unwrap();
+        let stays = DeviceSecret::generate().unwrap();
+        let (s2, b2) = removed_one(&owner, &rec, &gone, &stays);
+
+        // Appended after the original.
+        let mut b3 = b2.successor(&s2, 3);
+        let mut copy = b3.removed[0].clone();
+        copy.last_seq = 999;
+        copy.last_hash = "ab".repeat(32);
+        b3.removed.push(copy.clone());
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+
+        // Or before it.
+        let mut b3 = b2.successor(&s2, 3);
+        b3.removed.insert(0, copy.clone());
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+
+        // An exact copy is refused too.
+        let mut b3 = b2.successor(&s2, 3);
+        let same = b3.removed[0].clone();
+        b3.removed.push(same);
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+
+        // Removing a device twice in the same version is refused.
+        let mut b3 = b2.successor(&s2, 3);
+        let i = b3
+            .devices
+            .iter()
+            .position(|e| e.device.id == stays.id())
+            .unwrap();
+        let e = b3.devices.remove(i);
+        let r = RemovedEntry {
+            entry: e,
+            removed_in: 3,
+            last_seq: 1,
+            last_hash: ZERO_HASH.into(),
+        };
+        let mut r2 = r.clone();
+        r2.last_seq = 2;
+        b3.removed.push(r);
+        b3.removed.push(r2);
+        b3.epoch = 2;
+        b3.sort();
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+    }
+
+    /// An honest chain that removes devices one after another, and two at
+    /// once, still verifies.
+    #[test]
+    fn honest_removals_still_verify() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let gone = DeviceSecret::generate().unwrap();
+        let stays = DeviceSecret::generate().unwrap();
+        let (s2, b2) = removed_one(&owner, &rec, &gone, &stays);
+        // v3 adds two members.
+        let x = DeviceSecret::generate().unwrap();
+        let y = DeviceSecret::generate().unwrap();
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices.push(entry(&x, DeviceRole::Member, 3));
+        b3.devices.push(entry(&y, DeviceRole::Limited, 3));
+        b3.sort();
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        let b3 = verify_next(&s2, &b2, &s3).unwrap();
+        // v4 removes three at once.
+        let mut b4 = b3.successor(&s3, 4);
+        for d in [&stays, &x, &y] {
+            let i = b4
+                .devices
+                .iter()
+                .position(|e| e.device.id == d.id())
+                .unwrap();
+            let e = b4.devices.remove(i);
+            b4.removed.push(RemovedEntry {
+                entry: e,
+                removed_in: 4,
+                last_seq: 3,
+                last_hash: "0f".repeat(32),
+            });
+        }
+        b4.epoch = 2;
+        b4.sort();
+        let s4 = SignedRoster::sign(&b4, &owner).unwrap();
+        let b4 = verify_next(&s3, &b3, &s4).unwrap();
+        assert_eq!(b4.removed.len(), 4);
+        // v5 changes nothing; still fine.
+        let b5 = b4.successor(&s4, 5);
+        let s5 = SignedRoster::sign(&b5, &owner).unwrap();
+        verify_next(&s4, &b4, &s5).unwrap();
+        // An unsorted removed list is refused.
+        let mut b5x = b4.successor(&s4, 5);
+        b5x.removed.reverse();
+        let s5x = SignedRoster::sign(&b5x, &owner).unwrap();
+        assert!(verify_next(&s4, &b4, &s5x).is_err());
+    }
+
+    /// CR-4: a second signature where none is needed is refused, so nobody
+    /// (a server, say) can attach one and change a version's hash.
+    #[test]
+    fn an_unneeded_cosignature_is_refused() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let phone = DeviceSecret::generate().unwrap();
+        let space = SpaceId::random().unwrap();
+        let (g, gb) = genesis(&owner, &rec, space);
+        // Genesis with junk, or even a real recovery signature, attached.
+        let mut gx = g.clone();
+        gx.cosig = Some([7; 64]);
+        assert!(verify_genesis(&gx).is_err());
+        gx.cosign(&rec);
+        assert!(verify_genesis(&gx).is_err());
+        // Adding a member needs no second signature.
+        let mut b2 = gb.successor(&g, 2);
+        b2.devices.push(entry(&phone, DeviceRole::Member, 2));
+        b2.sort();
+        let s2 = SignedRoster::sign(&b2, &owner).unwrap();
+        verify_next(&g, &gb, &s2).unwrap();
+        let mut s2x = s2.clone();
+        s2x.cosig = Some([7; 64]);
+        assert!(verify_next(&g, &gb, &s2x).is_err());
+        s2x.cosign(&rec);
+        assert!(verify_next(&g, &gb, &s2x).is_err());
+        // Nor does removing a member.
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices.retain(|e| e.device.id != phone.id());
+        b3.removed.push(RemovedEntry {
+            entry: entry(&phone, DeviceRole::Member, 2),
+            removed_in: 3,
+            last_seq: 0,
+            last_hash: ZERO_HASH.into(),
+        });
+        b3.epoch = 1;
+        let mut s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        verify_next(&s2, &b2, &s3).unwrap();
+        s3.cosign(&rec);
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+    }
+
+    /// CR-5: hashes in the roster are lowercase hex, one spelling only.
+    #[test]
+    fn roster_hashes_are_strict_lowercase_hex() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let gone = DeviceSecret::generate().unwrap();
+        let stays = DeviceSecret::generate().unwrap();
+        let (s2, b2) = removed_one(&owner, &rec, &gone, &stays);
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices.retain(|e| e.device.id != stays.id());
+        b3.removed.push(RemovedEntry {
+            entry: entry(&stays, DeviceRole::Member, 1),
+            removed_in: 3,
+            last_seq: 4,
+            last_hash: "0A".repeat(32),
+        });
+        b3.epoch = 2;
+        b3.sort();
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+        let i = b3
+            .removed
+            .iter()
+            .position(|r| r.entry.device.id == stays.id())
+            .unwrap();
+        b3.removed[i].last_hash = format!("+a{}", "0a".repeat(31));
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+        b3.removed[i].last_hash = "0a".repeat(32);
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        verify_next(&s2, &b2, &s3).unwrap();
+
+        // The genesis history head too.
+        let space = SpaceId::random().unwrap();
+        let (_, mut gb) = genesis(&owner, &rec, space);
+        gb.history_batches = 2;
+        gb.history_head = "AB".repeat(32);
+        assert!(verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).is_err());
+        gb.history_head = "ab".repeat(31);
+        assert!(verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).is_err());
+        gb.history_head = "ab".repeat(32);
+        verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).unwrap();
     }
 
     #[test]

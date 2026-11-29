@@ -23,10 +23,10 @@ export function mailHref(email: string | null | undefined): string | null {
   return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(e) ? `mailto:${encodeURIComponent(e).replace('%40', '@')}` : null;
 }
 
-/** Only http(s) links are shown as links. */
+/** Only links that opening would accept are shown as links (see `safeHref`). */
 export function webHref(url: string | null | undefined): string | null {
-  if (!url) return null;
-  return /^https?:\/\/[^\s]+$/i.test(url) ? url : null;
+  if (!url || !/^https?:\/\/[^\s]+$/i.test(url)) return null;
+  return safeHref(url) ? url : null;
 }
 
 /**

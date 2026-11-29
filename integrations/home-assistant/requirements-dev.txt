@@ -1,5 +1,7 @@
 # Test and lint tools only; nothing here ships with the integration.
 # The harness pins Home Assistant 2026.10.4 (and needs Python 3.14).
+# Exact versions: the ones the CI run of 2026-11-29 (2083c66) resolved. Their
+# own dependencies are still unpinned (a hash-locked file would be the next step).
 pytest-homeassistant-custom-component==0.13.375
-ruff
-mypy
+ruff==0.17.6
+mypy==2.4.1

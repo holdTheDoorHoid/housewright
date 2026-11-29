@@ -30,4 +30,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation(project(":tauri-android"))
+    // Plain JVM tests of the native checks (src/test, Guards.kt).
+    testImplementation("junit:junit:4.13.2")
 }

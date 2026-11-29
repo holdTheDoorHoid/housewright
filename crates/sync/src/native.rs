@@ -22,6 +22,11 @@ impl UreqTransport {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
+            // Never follow a redirect (review SY-6): ureq would carry the
+            // signed request's headers to wherever the server points, plain
+            // http:// included. A 3xx comes back as an answer and is
+            // refused as an error by the client.
+            .max_redirects(0)
             .build()
             .into();
         Self { agent }
@@ -30,6 +35,20 @@ impl UreqTransport {
 
 impl Transport for UreqTransport {
     fn send(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
+        self.send_limited(req, crate::limits::PUBLIC)
+    }
+
+    /// Stops reading at `max_bytes` (review SY-9), so a server cannot make
+    /// the app hold more than that in memory for one answer.
+    fn send_limited(&mut self, req: HttpRequest, max_bytes: usize) -> Result<HttpResponse, String> {
+        // https:// only, or plain http:// to this device (review SY-6), so
+        // nothing of a request can travel unprotected over a network.
+        if !crate::transport_url_ok(&req.url) {
+            return Err(
+                "the app only connects over https:// (plain http:// only to this same device)"
+                    .into(),
+            );
+        }
         let mut b = ureq::http::Request::builder()
             .method(req.method.as_str())
             .uri(&req.url);
@@ -47,9 +66,12 @@ impl Transport for UreqTransport {
         let body = res
             .body_mut()
             .with_config()
-            .limit(64 * 1024 * 1024)
+            .limit(max_bytes as u64)
             .read_to_vec()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => crate::limits::too_large(max_bytes),
+                e => e.to_string(),
+            })?;
         Ok(HttpResponse {
             status,
             headers,

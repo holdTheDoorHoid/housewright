@@ -343,6 +343,18 @@
           "markdownDescription": "Denies the request_permissions command without any pre-configured scope."
         },
         {
+          "description": "Enables the secure_screen command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secure-screen",
+          "markdownDescription": "Enables the secure_screen command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secure_screen command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secure-screen",
+          "markdownDescription": "Denies the secure_screen command without any pre-configured scope."
+        },
+        {
           "description": "Enables the share_file command without any pre-configured scope.",
           "type": "string",
           "const": "allow-share-file",
@@ -391,10 +403,10 @@
           "markdownDescription": "Denies the view_file command without any pre-configured scope."
         },
         {
-          "description": "Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, and hand a phone number, email address or https link to the phone.\n#### This default permission set includes:\n\n- `allow-sync`\n- `allow-test`\n- `allow-pending`\n- `allow-view-file`\n- `allow-share-file`\n- `allow-open-link`\n- `allow-check-permissions`\n- `allow-request-permissions`",
+          "description": "Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, hand a phone number, email address or https link to the phone, and keep a screen showing a secret out of screenshots and the app switcher.\n#### This default permission set includes:\n\n- `allow-sync`\n- `allow-test`\n- `allow-pending`\n- `allow-view-file`\n- `allow-share-file`\n- `allow-open-link`\n- `allow-secure-screen`\n- `allow-check-permissions`\n- `allow-request-permissions`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, and hand a phone number, email address or https link to the phone.\n#### This default permission set includes:\n\n- `allow-sync`\n- `allow-test`\n- `allow-pending`\n- `allow-view-file`\n- `allow-share-file`\n- `allow-open-link`\n- `allow-check-permissions`\n- `allow-request-permissions`"
+          "markdownDescription": "Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, hand a phone number, email address or https link to the phone, and keep a screen showing a secret out of screenshots and the app switcher.\n#### This default permission set includes:\n\n- `allow-sync`\n- `allow-test`\n- `allow-pending`\n- `allow-view-file`\n- `allow-share-file`\n- `allow-open-link`\n- `allow-secure-screen`\n- `allow-check-permissions`\n- `allow-request-permissions`"
         }
       ]
     }

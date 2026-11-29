@@ -217,6 +217,26 @@ mod tests {
         t.sig = d.sign(&sig_input(&t.header, &t.ct).unwrap());
         assert_eq!(open_batch(&t, s, &c, &p), Err(CryptoError::Decrypt));
         assert_ne!(batch_hash(&t).unwrap(), batch_hash(&b).unwrap());
+        // CR-5: another spelling of the same chain link or batch id (which
+        // would decode to the same bytes under a lax reader) is refused.
+        let mut t = b.clone();
+        t.header.prev = format!("0a{}", &ZERO_HASH[2..]);
+        t.sig = d.sign(&sig_input(&t.header, &t.ct).unwrap());
+        verify_batch(&t, &p).unwrap();
+        for alt in ["+a", "0A"] {
+            let mut u = t.clone();
+            u.header.prev.replace_range(0..2, alt);
+            assert!(verify_batch(&u, &p).is_err(), "prev spelled {alt}..");
+        }
+        let mut t = b.clone();
+        t.header.batch_id = format!("0b{}", &t.header.batch_id[2..]);
+        t.sig = d.sign(&sig_input(&t.header, &t.ct).unwrap());
+        verify_batch(&t, &p).unwrap();
+        for alt in ["+b", "0B"] {
+            let mut u = t.clone();
+            u.header.batch_id.replace_range(0..2, alt);
+            assert!(verify_batch(&u, &p).is_err(), "batch id spelled {alt}..");
+        }
         // Another device's key.
         let other = DeviceSecret::generate().unwrap();
         assert!(open_batch(&b, s, &c, &other.public()).is_err());

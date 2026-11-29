@@ -18,10 +18,16 @@ public struct PlannedReminder: Equatable {
     public let open: String?
     /// A test reminder: its Done must never record a completion.
     public var test: Bool
+    /// Set by the core when this device hides reminder details on the lock
+    /// screen: the only text the notification may show. iOS cannot hide
+    /// text on the lock screen alone per app, so it is shown everywhere.
+    public let publicTitle: String?
+    public let publicBody: String?
 
     public init(
         taskId: String, kind: String, atMs: Int64, title: String, body: String,
-        open: String? = nil, test: Bool = false
+        open: String? = nil, test: Bool = false,
+        publicTitle: String? = nil, publicBody: String? = nil
     ) {
         self.taskId = taskId
         self.kind = kind
@@ -30,6 +36,8 @@ public struct PlannedReminder: Equatable {
         self.body = body
         self.open = open
         self.test = test
+        self.publicTitle = publicTitle
+        self.publicBody = publicBody
     }
 
     /// From the core's JSON object; nil when the task or the time is missing.
@@ -38,6 +46,7 @@ public struct PlannedReminder: Equatable {
             let at = json["at_ms"] as? NSNumber
         else { return nil }
         let open = json["open"] as? String
+        let plain = json["public"] as? [String: Any]
         self.init(
             taskId: id,
             kind: json["kind"] as? String ?? "",
@@ -45,7 +54,9 @@ public struct PlannedReminder: Equatable {
             title: json["title"] as? String ?? "",
             body: json["body"] as? String ?? "",
             open: (open?.isEmpty ?? true) ? nil : open,
-            test: json["test"] as? Bool ?? false
+            test: json["test"] as? Bool ?? false,
+            publicTitle: plain?["title"] as? String,
+            publicBody: plain?["body"] as? String
         )
     }
 
@@ -55,9 +66,19 @@ public struct PlannedReminder: Equatable {
     /// Done or Reschedule; tapping it opens what it is about.
     public var isNotice: Bool { kind == "notice" && !(open ?? "").isEmpty }
 
-    /// What the notification says at the top, as on Android.
+    /// Whether the core asked for the details to stay off the lock screen.
+    public var hidesDetails: Bool { publicTitle != nil || publicBody != nil }
+
+    /// What the notification says at the top, as on Android (only the
+    /// plain line when details are hidden).
     public var displayTitle: String {
-        (test ? "Test: " : "") + (title.isEmpty ? "Home maintenance" : title)
+        let shown = hidesDetails ? (publicTitle ?? "") : title
+        return (test ? "Test: " : "") + (shown.isEmpty ? "Home maintenance" : shown)
+    }
+
+    /// The notification's text (only the plain line when details are hidden).
+    public var displayBody: String {
+        hidesDetails ? (publicBody ?? "") : body
     }
 
     /// Carried in the notification, so a tap or a button knows what it is about.
@@ -172,10 +193,102 @@ public enum Links {
 
     /// Only three kinds of link may leave the app, as on Android: a phone
     /// number (iOS asks before calling), an e-mail address, and a web page.
-    /// The interface has already applied the safe-link rules (safeHref).
+    /// The interface's safe-link rule (safeHref), checked again here
+    /// (security review SH-6): https; plain http only to this phone itself;
+    /// never a user name or password in the link.
     public static func isAllowedExternal(_ url: URL) -> Bool {
-        guard let s = url.scheme?.lowercased() else { return false }
-        return ["tel", "mailto", "https", "http"].contains(s)
+        guard let s = url.scheme?.lowercased(),
+            let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            c.user == nil, c.password == nil
+        else { return false }
+        let host = (c.host ?? "").lowercased()
+        switch s {
+        case "tel", "mailto":
+            return c.host == nil && !c.path.isEmpty
+        case "https":
+            return !host.isEmpty
+        case "http":
+            return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        default:
+            return false
+        }
+    }
+}
+
+/// Files handed to Quick Look or the share sheet (security review SH-2,
+/// SH-4): only a file directly in the cache's `shared` folder, found by
+/// the NAME `save_for_viewer` returned, and only a few types.
+public enum SharedFiles {
+    /// Types `share_file` accepts.
+    public static let shareTypes: Set<String> = [
+        "application/pdf", "image/jpeg", "image/png", "image/webp",
+        "text/csv", "application/zip", "text/plain", "application/octet-stream",
+        "text/calendar",
+    ]
+
+    /// Types `view_file` accepts, and the extensions each must carry
+    /// (Quick Look goes by the file's name, not the type it was given).
+    /// A calendar file is one the app wrote itself, never an attachment.
+    static let viewTypes: [String: [String]] = [
+        "application/pdf": ["pdf"],
+        "image/jpeg": ["jpg", "jpeg"],
+        "image/png": ["png"],
+        "image/webp": ["webp"],
+        "text/calendar": ["ics"],
+    ]
+
+    /// `<Caches>/<bundle id>/shared`, where the Rust shell writes the file
+    /// (Tauri's app cache folder).
+    public static func folder(caches: URL, bundleId: String) -> URL {
+        caches.appendingPathComponent(bundleId, isDirectory: true)
+            .appendingPathComponent("shared", isDirectory: true)
+    }
+
+    /// ASCII letters, digits, `.`, `-`, `_`; 1 to 120 characters; never
+    /// starting with a dot (so never `.`, `..` or hidden).
+    public static func isValidName(_ name: String) -> Bool {
+        guard (1...120).contains(name.unicodeScalars.count), !name.hasPrefix(".") else { return false }
+        return name.unicodeScalars.allSatisfy { u in
+            switch u.value {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2E, 0x2D, 0x5F: return true
+            default: return false
+            }
+        }
+    }
+
+    /// The file called `name` directly inside `folder`, or nil: a bad name,
+    /// a file that does not exist or is a folder, or one that (through a
+    /// link) is really somewhere else.
+    public static func resolve(name: String, in folder: URL) -> URL? {
+        guard isValidName(name) else { return nil }
+        let dir = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let file = dir.appendingPathComponent(name).resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard file.deletingLastPathComponent().standardizedFileURL.path == dir.path,
+            FileManager.default.fileExists(atPath: file.path, isDirectory: &isDir),
+            !isDir.boolValue
+        else { return nil }
+        return file
+    }
+
+    public static func shareable(_ mime: String) -> Bool { shareTypes.contains(mime) }
+
+    /// An openable type, and a name ending with that type's extension.
+    public static func viewable(name: String, mime: String) -> Bool {
+        guard let exts = viewTypes[mime] else { return false }
+        let lower = name.lowercased()
+        return exts.contains { lower.hasSuffix(".\($0)") }
+    }
+
+    /// Delete everything in the folder; how many were removed.
+    @discardableResult
+    public static func clear(_ folder: URL) -> Int {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        else { return 0 }
+        var n = 0
+        for item in items where (try? fm.removeItem(at: item)) != nil { n += 1 }
+        return n
     }
 }
 

@@ -970,7 +970,10 @@ fn extras_receive_only_what_was_disclosed_and_off_deletes_it() {
         .client
         .put_reminders(&d.store, &dest.id, &titled)
         .unwrap_err();
-    assert!(e.to_string().contains("without task titles"));
+    // The server's own words are kept for logs, never shown (review SY-7).
+    assert!(
+        matches!(&e, housewright_sync::SyncError::Server { message, .. } if message.contains("without task titles"))
+    );
     let sneaky =
         json!({"reminders": [{"due_ms": soon, "body": "Under the stairs, the code is 4321"}]});
     let r = d.client.call_signed(

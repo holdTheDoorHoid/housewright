@@ -716,7 +716,20 @@ fn days_between(a: Date, b: Date) -> i64 {
 /// Evaluate one task. Pure: `now` and `tz` are inputs.
 pub fn evaluate(input: &ScheduleInput<'_>, now: Timestamp, tz: &TimeZone) -> Evaluation {
     let today = civil_date(now, tz);
-    let last_done_at = input.completions.iter().copied().max();
+    // A completion dated more than a day after `now` (a wrong clock, or a
+    // record from a faulty or hostile device dated in the year 9999) does
+    // not count yet: counting it would make a daily task's search walk its
+    // whole bound on every look (review finding CO-9). A day absorbs time
+    // zones and small clock errors. Pure: `now` is the caller's.
+    let latest_counted = now
+        .checked_add(jiff::SignedDuration::from_hours(24))
+        .unwrap_or(now);
+    let last_done_at = input
+        .completions
+        .iter()
+        .copied()
+        .filter(|t| *t <= latest_counted)
+        .max();
     let last_done = last_done_at.map(|t| civil_date(t, tz));
     let mut eval = Evaluation {
         state: TaskState::Scheduled,

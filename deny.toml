@@ -40,6 +40,19 @@ allow = [
     "BSL-1.0",
 ]
 confidence-threshold = 0.9
+# The app shell only (app/src-tauri): Tauri's own dependencies for parsing
+# HTML and CSS, and one small helper, are under the Mozilla Public License
+# 2.0. It is a file-level copyleft that may be combined with the AGPL
+# (MPL 2.0 section 3.3; none of these is marked "Incompatible With
+# Secondary Licenses"), and they are used unmodified from crates.io. They
+# are allowed by name, so any other MPL crate still fails the check.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
 
 [bans]
 multiple-versions = "allow"

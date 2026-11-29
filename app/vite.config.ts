@@ -34,15 +34,23 @@ function ocrModels(): Plugin {
 // The web build's Content Security Policy (security review H1): only this
 // origin's scripts (plus WebAssembly), no inline script, no plugins, no
 // forms or <base> elsewhere. Sync servers are reached over https (or http
-// to this computer in development). Tauri has its own CSP in
+// to this computer in development). No inline styles (Svelte sets styles
+// through the style object, which this allows), no blob: workers (the
+// database worker is a file of this origin), no frames. Framing cannot be
+// forbidden from a <meta> policy: the host must send frame-ancestors (see
+// docs/security-reviews/2026-11-29-fixes/web-ui.md). Tauri has its own CSP in
 // src-tauri/tauri.conf.json, so this is added only to the web build.
 const WEB_CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
-  "worker-src 'self' blob:",
-  "connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",
+  "worker-src 'self'",
+  "frame-src 'none'",
+  // No IPv6 loopback (`[::1]`): a policy's host source cannot be an IPv6
+  // literal, so browsers drop it as invalid. `localhost` covers this
+  // computer over IPv6 too.
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
   "img-src 'self' data: blob:",
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self'",
   "font-src 'self' data:",
   "object-src 'none'",
   "base-uri 'none'",

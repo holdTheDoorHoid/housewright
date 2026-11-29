@@ -17,6 +17,10 @@ boot: auto
 image: "ghcr.io/holdthedoorhoid/housewright-addon-{arch}"
 map:
   - ssl:ro
+  # Read-write so the add-on can leave the bridge's token (and the server's
+  # registration token) where Home Assistant can read them, in
+  # housewright/ inside its config folder, instead of printing them.
+  - homeassistant_config:rw
 ports:
   8787/tcp: 8787
 ports_description:
@@ -27,6 +31,7 @@ options:
   open_registration: false
   household_quota_mb: 2048
   ssl: false
+  behind_proxy: false
   certfile: fullchain.pem
   keyfile: privkey.pem
 schema:
@@ -35,5 +40,6 @@ schema:
   open_registration: bool
   household_quota_mb: int(64,100000)
   ssl: bool
+  behind_proxy: bool
   certfile: str
   keyfile: str

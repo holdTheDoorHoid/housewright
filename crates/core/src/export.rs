@@ -1,7 +1,7 @@
 //! Full export and lossless re-import of a household. The format is described
 //! in `docs/FILE-FORMAT.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,20 @@ pub struct ImportReport {
     pub operations: usize,
     /// True if history (the operation log) was carried over.
     pub with_history: bool,
+    /// Changes in the history that were left out: dated well after the
+    /// file was written, or refused for what they hold (the same rules
+    /// sync applies). Zero for a file Housewright wrote.
+    pub refused: usize,
 }
+
+/// How far an imported change may be dated after the file's own
+/// `exported_at` (the same allowance sync gives, D-93).
+pub const MAX_IMPORT_CLOCK_AHEAD_MS: u64 = crate::store::MAX_CLOCK_AHEAD_MS;
+
+/// How far a file's `exported_at` may be ahead of this device's clock.
+/// A day absorbs time zones and a wrong clock; more means the file is not
+/// genuine or this device's date is far off.
+const MAX_EXPORTED_AT_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Export everything in the store.
 pub fn export(store: &Store) -> Result<Export> {
@@ -68,7 +81,13 @@ pub fn export(store: &Store) -> Result<Export> {
     Ok(Export {
         format: EXPORT_FORMAT.into(),
         version: EXPORT_VERSION,
-        exported_at: store.now(),
+        // Never before the newest change in the file (a clock set back
+        // after changes were made), so an import's clock check never
+        // refuses a genuine file.
+        exported_at: Timestamp::from_millisecond(store.hlc().wall_ms.min(i64::MAX as u64) as i64)
+            .ok()
+            .filter(|t| *t > store.now())
+            .unwrap_or_else(|| store.now()),
         household_id,
         entities: snapshot
             .entities
@@ -79,8 +98,30 @@ pub fn export(store: &Store) -> Result<Export> {
     })
 }
 
+/// The export as JSON text, checked by reading it back: a file that could
+/// not be imported again is reported now, not on the day it is needed
+/// (review finding CO-2).
 pub fn to_json(export: &Export) -> Result<String> {
+    let text = to_json_unchecked(export)?;
+    check_readable(&text)?;
+    Ok(text)
+}
+
+/// The export as JSON text, not read back (the full backup reads its own
+/// zip back instead).
+pub(crate) fn to_json_unchecked(export: &Export) -> Result<String> {
     Ok(serde_json::to_string_pretty(export)?)
+}
+
+/// Read a just-written export back; an error says plainly that the file
+/// would not restore.
+pub(crate) fn check_readable(text: &str) -> Result<()> {
+    from_json(text).map(|_| ()).map_err(|e| {
+        Error::Invalid(format!(
+            "this export could not be read back, so it would not restore: {e}. \
+             Nothing was saved; please report this"
+        ))
+    })
 }
 
 pub fn from_json(text: &str) -> Result<Export> {
@@ -100,14 +141,52 @@ pub fn from_json(text: &str) -> Result<Export> {
     Ok(e)
 }
 
-/// Import into an empty store. With an operation log, history is replayed
-/// exactly and the result is checked against the `entities` section. Without
-/// one, each entity is written as new operations authored by `as_member`.
+/// The rows replaying a file's history should give, from the rows the file
+/// lists. A file written before households, members and properties became
+/// undeletable (review finding CO-1) may list one as deleted; replaying
+/// ignores that tombstone now, so expect it live (or absent, when only the
+/// tombstone ever touched it).
+fn expected_rows(kind: EntityKind, rows: &[RawEntity]) -> Vec<RawEntity> {
+    if kind.deletable() || kind.append_only() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|r| !(r.deleted && r.data.is_empty()))
+        .map(|r| RawEntity {
+            deleted: false,
+            ..r.clone()
+        })
+        .collect()
+}
+
+/// Import into an empty store, in one transaction: a file that fails
+/// leaves the database empty, so another can be tried (review finding
+/// CO-6). With an operation log, history is replayed and the result is
+/// checked against the `entities` section. Without one, each entity is
+/// written as new operations authored by `as_member`.
+///
+/// History is held to the same rules as sync: a change dated more than
+/// [`MAX_IMPORT_CLOCK_AHEAD_MS`] after the file's `exported_at` is left
+/// out (it would drag this device's clock, and every device it syncs with,
+/// into the future), and so is one refused for what it holds
+/// ([`crate::oplog::op_problem`]). Both depend only on the file. The
+/// entities those changes touched are left out of the check. A file dated
+/// more than a day ahead of this device's clock is refused.
 ///
 /// `as_member` chooses this device's member; by default the first owner.
 pub fn import(store: &mut Store, e: &Export, as_member: Option<MemberId>) -> Result<ImportReport> {
     if store.meta("household_id")?.is_some() || !store.ops()?.is_empty() {
         return Err(Error::Import("import needs an empty database".into()));
+    }
+    if e.exported_at.as_millisecond() > store.now().as_millisecond() + MAX_EXPORTED_AT_AHEAD_MS {
+        return Err(Error::Import(format!(
+            "this file says it was written on {}, which is in the future; \
+             check this device's date and time",
+            crate::text_date(crate::schedule::civil_date(
+                e.exported_at,
+                &jiff::tz::TimeZone::UTC
+            ))
+        )));
     }
     let members: Vec<Member> = e
         .entities
@@ -130,16 +209,44 @@ pub fn import(store: &mut Store, e: &Export, as_member: Option<MemberId>) -> Res
             .map(|m| m.id)
             .ok_or_else(|| Error::Import("the export has no owner member".into()))?,
     };
+    store.batch(|store| import_in(store, e, author))
+}
+
+fn import_in(store: &mut Store, e: &Export, author: MemberId) -> Result<ImportReport> {
     store.set_meta("household_id", &e.household_id)?;
     store.set_author(author)?;
     let count = e.entities.values().map(Vec::len).sum();
 
     if !e.operations.is_empty() {
-        store.apply_remote_ops(&e.operations)?;
+        let limit = (e.exported_at.as_millisecond().max(0) as u64)
+            .saturating_add(MAX_IMPORT_CLOCK_AHEAD_MS);
+        let (keep, left_out): (Vec<Op>, Vec<Op>) = e
+            .operations
+            .iter()
+            .cloned()
+            .partition(|op| op.hlc.wall_ms <= limit && crate::oplog::op_problem(op).is_none());
+        store.apply_remote_ops(&keep)?;
+        let skip: BTreeSet<(EntityKind, &str)> = left_out
+            .iter()
+            .map(|op| (op.kind, op.entity.as_str()))
+            .collect();
+        let kept = |kind: EntityKind, r: &RawEntity| !skip.contains(&(kind, r.id.as_str()));
         let got = store.snapshot()?.entities;
         for kind in EntityKind::ALL {
-            let want = e.entities.get(&kind).map(Vec::as_slice).unwrap_or(&[]);
-            let have = got.get(&kind).map(Vec::as_slice).unwrap_or(&[]);
+            let want: Vec<RawEntity> = expected_rows(
+                kind,
+                e.entities.get(&kind).map(Vec::as_slice).unwrap_or(&[]),
+            )
+            .into_iter()
+            .filter(|r| kept(kind, r))
+            .collect();
+            let have: Vec<RawEntity> = got
+                .get(&kind)
+                .into_iter()
+                .flatten()
+                .filter(|r| kept(kind, r))
+                .cloned()
+                .collect();
             if want != have {
                 return Err(Error::Import(format!(
                     "the operation log does not reproduce the {} entities in the file",
@@ -149,8 +256,9 @@ pub fn import(store: &mut Store, e: &Export, as_member: Option<MemberId>) -> Res
         }
         return Ok(ImportReport {
             entities: count,
-            operations: e.operations.len(),
+            operations: keep.len(),
             with_history: true,
+            refused: left_out.len(),
         });
     }
 
@@ -163,5 +271,6 @@ pub fn import(store: &mut Store, e: &Export, as_member: Option<MemberId>) -> Res
         entities: count,
         operations: store.ops()?.len(),
         with_history: false,
+        refused: 0,
     })
 }
