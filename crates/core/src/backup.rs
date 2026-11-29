@@ -38,9 +38,11 @@ fn ioerr(e: std::io::Error) -> Error {
 }
 
 /// Write the full backup. Only blobs some live attachment uses are included.
+/// The result is read back before it is returned; an error means the backup
+/// would not restore, and nothing should be saved.
 pub fn write(store: &Store, blobs: &dyn BlobStore) -> Result<Vec<u8>> {
     let e = export::export(store)?;
-    let json = export::to_json(&e)?;
+    let json = export::to_json_unchecked(&e)?;
     let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
     let text = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     // Photos and PDFs are already compressed: store them as they are.
@@ -55,7 +57,20 @@ pub fn write(store: &Store, blobs: &dyn BlobStore) -> Result<Vec<u8>> {
             zw.write_all(&bytes).map_err(ioerr)?;
         }
     }
-    Ok(zw.finish().map_err(zerr)?.into_inner())
+    let bytes = zw.finish().map_err(zerr)?.into_inner();
+    check_backup(&bytes)?;
+    Ok(bytes)
+}
+
+/// Read a just-written backup's export back, as a restore would: a backup
+/// that could not be restored is reported at once, not on the day it is
+/// needed (review finding CO-2).
+fn check_backup(bytes: &[u8]) -> Result<()> {
+    let mut za = ZipArchive::new(Cursor::new(bytes)).map_err(zerr)?;
+    let mut f = za.by_name(EXPORT_ENTRY).map_err(zerr)?;
+    let mut s = String::new();
+    f.read_to_string(&mut s).map_err(ioerr)?;
+    export::check_readable(&s)
 }
 
 /// What a restore did.

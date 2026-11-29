@@ -2,8 +2,15 @@
 //! (findings CO-1, CO-2, CO-5, CO-6, CO-7, CO-9, CO-12, and the core half
 //! of SY-3 and WE-1). Each test names the finding it covers.
 
+use housewright_core::backup;
+use housewright_core::blobs::MemoryBlobs;
+use housewright_core::export;
+use housewright_core::hlc::Hlc;
+use housewright_core::ids::{MemberId, OpId};
 use housewright_core::model::*;
+use housewright_core::oplog::{MAX_VALUE_DEPTH, Op};
 use housewright_core::store::{ManualClock, Store};
+use serde_json::{Value, json};
 
 /// 2026-11-27 12:00 UTC.
 const NOW_MS: u64 = 1_795_780_800_000;
@@ -45,7 +52,7 @@ fn co1_migration_brings_back_tombstoned_household_member_and_property() {
             .is_none()
     );
     drop(s);
-    let _ = std::fs::remove_file(&path);
+    remove_db(&path);
 }
 
 /// CO-1: deleting the household, a member or a property is refused here
@@ -59,4 +66,122 @@ fn co1_household_member_and_property_cannot_be_deleted_locally() {
         .unwrap_err();
     assert!(e.to_string().contains("cannot be deleted"), "{e}");
     assert!(s.delete(EntityKind::Member, &m.id.to_string()).is_err());
+}
+
+fn remove_db(path: &std::path::Path) {
+    for ext in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(ext);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn nested(depth: usize) -> Value {
+    let mut v = json!("x");
+    for _ in 0..depth {
+        v = json!([v]);
+    }
+    v
+}
+
+fn household_store() -> (Store, Household) {
+    let mut s = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let (h, _) = s.init_household("Home", "Alex", "UTC").unwrap();
+    (s, h)
+}
+
+/// An operation from another member, stamped "now".
+fn remote(kind: EntityKind, entity: &str, field: &str, value: Value) -> Op {
+    Op {
+        id: OpId::new(),
+        hlc: Hlc {
+            wall_ms: NOW_MS,
+            counter: 9,
+        },
+        author: MemberId(uuid::Uuid::from_u128(0xbad)),
+        kind,
+        entity: entity.to_string(),
+        field: field.to_string(),
+        value,
+    }
+}
+
+/// CO-2: a value nested 124 deep (which syncs, but makes every later
+/// backup unreadable) is refused when it arrives; the backup written
+/// afterwards restores.
+#[test]
+fn co2_deeply_nested_synced_value_is_refused_and_backups_restore() {
+    let (mut s, h) = household_store();
+    let id = uuid::Uuid::now_v7().to_string();
+    let ops = vec![
+        remote(EntityKind::Room, &id, "name", json!("Hidden")),
+        remote(EntityKind::Room, &id, "junk", nested(124)),
+        remote(EntityKind::Room, &id, "ok", nested(MAX_VALUE_DEPTH - 1)),
+        remote(
+            EntityKind::Household,
+            &h.id.to_string(),
+            "x",
+            nested(MAX_VALUE_DEPTH),
+        ),
+    ];
+    let r = s.apply_synced_ops(&ops, NOW_MS).unwrap();
+    assert_eq!(r.rejected, 1);
+    assert_eq!(r.applied, 3);
+    let raw = s.raw(EntityKind::Room, &id).unwrap().unwrap();
+    assert!(!raw.data.contains_key("junk"));
+    assert!(raw.data.contains_key("ok"));
+
+    let zip = backup::write(&s, &MemoryBlobs::default()).unwrap();
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    backup::restore(&mut fresh, &mut MemoryBlobs::default(), &zip).unwrap();
+    assert_eq!(
+        fresh.snapshot().unwrap().entities,
+        s.snapshot().unwrap().entities
+    );
+}
+
+/// CO-2: the same rule applies to a file imported without history (each
+/// entity is written as new local changes).
+#[test]
+fn co2_deeply_nested_value_in_an_import_is_refused() {
+    let (s, _) = household_store();
+    let mut e = export::export(&s).unwrap();
+    e.operations.clear();
+    let room = json!({"id": uuid::Uuid::now_v7().to_string(), "property": uuid::Uuid::now_v7().to_string(),
+        "name": "Deep", "junk": nested(MAX_VALUE_DEPTH + 1)});
+    e.entities.insert(
+        EntityKind::Room,
+        vec![serde_json::from_value(json!({"id": room["id"], "data": room})).unwrap()],
+    );
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = export::import(&mut fresh, &e, None).unwrap_err();
+    assert!(err.to_string().contains("levels deep"), "{err}");
+}
+
+/// CO-2: a backup that could not be restored (a value stored before the
+/// limit, too deep for the reader) is reported when it is made.
+#[test]
+fn co2_backup_that_would_not_restore_is_reported_at_once() {
+    let path = temp_db("co2");
+    {
+        let mut s = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+        s.init_household("Home", "Alex", "UTC").unwrap();
+    }
+    {
+        // As a value accepted before the limit would sit in the database.
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let data = json!({"name": "Deep", "junk": nested(124)}).to_string();
+        c.execute(
+            "INSERT INTO room (id, data) VALUES ('deep-room', ?1)",
+            [data],
+        )
+        .unwrap();
+    }
+    let s = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = backup::write(&s, &MemoryBlobs::default()).unwrap_err();
+    assert!(err.to_string().contains("would not restore"), "{err}");
+    let err = export::to_json(&export::export(&s).unwrap()).unwrap_err();
+    assert!(err.to_string().contains("would not restore"), "{err}");
+    drop(s);
+    remove_db(&path);
 }

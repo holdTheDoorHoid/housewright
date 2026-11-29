@@ -79,8 +79,30 @@ pub fn export(store: &Store) -> Result<Export> {
     })
 }
 
+/// The export as JSON text, checked by reading it back: a file that could
+/// not be imported again is reported now, not on the day it is needed
+/// (review finding CO-2).
 pub fn to_json(export: &Export) -> Result<String> {
+    let text = to_json_unchecked(export)?;
+    check_readable(&text)?;
+    Ok(text)
+}
+
+/// The export as JSON text, not read back (the full backup reads its own
+/// zip back instead).
+pub(crate) fn to_json_unchecked(export: &Export) -> Result<String> {
     Ok(serde_json::to_string_pretty(export)?)
+}
+
+/// Read a just-written export back; an error says plainly that the file
+/// would not restore.
+pub(crate) fn check_readable(text: &str) -> Result<()> {
+    from_json(text).map(|_| ()).map_err(|e| {
+        Error::Invalid(format!(
+            "this export could not be read back, so it would not restore: {e}. \
+             Nothing was saved; please report this"
+        ))
+    })
 }
 
 pub fn from_json(text: &str) -> Result<Export> {

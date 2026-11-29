@@ -19,6 +19,12 @@
 //!   be deleted; such ops are logged but have no effect.
 //! * Field ops aimed at append-only kinds, `$record` aimed at ordinary kinds and
 //!   unknown `$` fields are logged and ignored, deterministically.
+//! * **Refused** ([`op_problem`]): an op whose value is nested deeper than
+//!   [`MAX_VALUE_DEPTH`]. Such an op is not applied and not logged,
+//!   wherever it comes from (made here, synced or imported). The rule looks
+//!   only at the op itself, never at what the device already holds or at
+//!   its clock, so every device refuses exactly the same ops and devices
+//!   still converge.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +55,41 @@ impl Op {
     }
 }
 
+/// How deeply a value may nest (an object or list inside another counts
+/// one level). The app's deepest values (a completion record's custom
+/// values, an inspection's rooms) are under 10 levels. The limit keeps
+/// every export and backup readable: the JSON reader stops at 128 levels,
+/// and an exported value sits 5 levels down in the file (review finding
+/// CO-2).
+pub const MAX_VALUE_DEPTH: usize = 32;
+
+/// How deeply `v` nests: 0 for a plain value, 1 for a flat object or list.
+/// Walks without recursion, so any value can be measured.
+pub fn value_depth(v: &Value) -> usize {
+    let mut max = 0;
+    let mut stack: Vec<(&Value, usize)> = vec![(v, 0)];
+    while let Some((v, d)) = stack.pop() {
+        match v {
+            Value::Array(a) => stack.extend(a.iter().map(|c| (c, d + 1))),
+            Value::Object(o) => stack.extend(o.values().map(|c| (c, d + 1))),
+            _ => continue,
+        }
+        max = max.max(d + 1);
+    }
+    max
+}
+
+/// Why an operation must be refused, or `None` when it may be applied.
+/// A pure function of the operation (see the module notes).
+pub fn op_problem(op: &Op) -> Option<String> {
+    if value_depth(&op.value) > MAX_VALUE_DEPTH {
+        return Some(format!(
+            "a value nested more than {MAX_VALUE_DEPTH} levels deep"
+        ));
+    }
+    None
+}
+
 /// The total order used for last-writer-wins: HLC, then author (the tie-break
 /// D-13 calls for), then op id (the same member on two devices can, rarely,
 /// produce the same HLC). Stored as a fixed-width string whose lexical order is
@@ -67,6 +108,19 @@ impl OrderKey {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn value_depth_counts_nesting() {
+        use serde_json::json;
+        assert_eq!(value_depth(&json!(5)), 0);
+        assert_eq!(value_depth(&json!({})), 1);
+        assert_eq!(value_depth(&json!({"a": [1, {"b": []}]})), 4);
+        let mut v = json!(1);
+        for _ in 0..MAX_VALUE_DEPTH {
+            v = json!([v]);
+        }
+        assert_eq!(value_depth(&v), MAX_VALUE_DEPTH);
+    }
 
     #[test]
     fn order_key_tie_breaks_on_author_then_op() {

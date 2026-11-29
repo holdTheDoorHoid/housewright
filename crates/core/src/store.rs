@@ -24,7 +24,7 @@ use crate::error::{Error, Result};
 use crate::hlc::Hlc;
 use crate::ids::{MemberId, OpId};
 use crate::model::{Entity, EntityKind};
-use crate::oplog::{DELETED_FIELD, Op, OrderKey, RECORD_FIELD};
+use crate::oplog::{DELETED_FIELD, Op, OrderKey, RECORD_FIELD, op_problem};
 
 /// Source of physical time for the HLC and for "now". Injected so tests (and
 /// the property tests in particular) are deterministic.
@@ -246,6 +246,10 @@ pub struct ApplyReport {
     /// An op id seen before with different content, or a second record
     /// for an id: ignored, and a sign of tampering.
     pub conflicts: usize,
+    /// Refused because of what the op itself holds
+    /// ([`crate::oplog::op_problem`]): not applied, not logged. Every
+    /// device refuses the same ops.
+    pub rejected: usize,
 }
 
 /// One row of an entity table.
@@ -401,8 +405,18 @@ impl Store {
         })
     }
 
-    /// Apply a batch of locally created ops in one transaction.
+    /// Apply a batch of locally created ops in one transaction. An op that
+    /// every other device would refuse is not made here either.
     fn commit_local(&mut self, ops: &[Op]) -> Result<()> {
+        for op in ops {
+            if let Some(p) = op_problem(op) {
+                return Err(Error::Invalid(format!(
+                    "{} {} cannot be saved: {p}",
+                    op.kind.as_str(),
+                    op.entity
+                )));
+            }
+        }
         if self.in_batch {
             for op in ops {
                 apply_op(&self.conn, op)?;
@@ -557,11 +571,16 @@ impl Store {
         let now = self.clock.now_ms();
         let tx = self.conn.unchecked_transaction()?;
         for op in ops {
+            if op_problem(op).is_some() {
+                report.rejected += 1;
+                continue;
+            }
             self.hlc = self.hlc.observe(op.hlc, now);
             match apply_op(&tx, op)? {
                 Applied::New => report.applied += 1,
                 Applied::Duplicate => report.duplicates += 1,
                 Applied::Conflict => report.conflicts += 1,
+                Applied::Rejected => report.rejected += 1,
             }
         }
         tx.execute(
@@ -593,6 +612,10 @@ impl Store {
                 report.too_far_ahead += 1;
                 continue;
             }
+            if op_problem(op).is_some() {
+                report.rejected += 1;
+                continue;
+            }
             self.hlc = self.hlc.observe(op.hlc, now);
             match apply_op(&tx, op)? {
                 Applied::New => {
@@ -604,6 +627,7 @@ impl Store {
                 }
                 Applied::Duplicate => report.duplicates += 1,
                 Applied::Conflict => report.conflicts += 1,
+                Applied::Rejected => report.rejected += 1,
             }
         }
         tx.execute(
@@ -1075,11 +1099,17 @@ enum Applied {
     /// Seen before with different content, or a second, different record
     /// for an id that already has one. Ignored; counted as tampering.
     Conflict,
+    /// Refused for what it holds ([`crate::oplog::op_problem`]); not
+    /// logged.
+    Rejected,
 }
 
 /// Apply one op. This function is the whole merge algorithm; see
 /// [`crate::oplog`] for the rules.
 fn apply_op(conn: &Connection, op: &Op) -> Result<Applied> {
+    if op_problem(op).is_some() {
+        return Ok(Applied::Rejected);
+    }
     let op_id = op.id.to_string();
     let stored: Option<(String, String, String, String, String, String)> = conn
         .query_row(
