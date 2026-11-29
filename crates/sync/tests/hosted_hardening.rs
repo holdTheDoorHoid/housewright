@@ -649,3 +649,43 @@ fn ho12_no_plain_hashes_and_no_sign_in_records_in_backups() {
     let copy = std::fs::read(out.join("accounts.db")).unwrap();
     assert!(!copy.windows(15).any(|w| w == b"pat@example.org"));
 }
+
+// -- HO-6 ----------------------------------------------------------------------
+
+/// `+tags`, Gmail's dots and googlemail.com reach one mailbox: they share
+/// its limits. The address mailed is still the one typed.
+#[test]
+fn ho6_tags_and_dots_share_one_mailboxs_limits() {
+    let lab = Lab::hosted("ho6", |_| {});
+    behind_proxy(&lab);
+    for n in 0..40 {
+        let addr = if n % 2 == 0 {
+            format!("victim+{n}@gmail.com")
+        } else {
+            format!("v.i.c.t.i.m+{n}@googlemail.com")
+        };
+        let ip = format!("2001:db8:{n:x}::1");
+        assert_eq!(
+            post_from(&lab, &ip, "/v1/account/signin", json!({ "email": addr })).status,
+            200
+        );
+    }
+    let mails: Vec<OutboxItem> = lab
+        .outbox()
+        .items()
+        .into_iter()
+        .filter(|i| i.kind == "email")
+        .collect();
+    assert_eq!(mails.len(), 10, "the mailbox's hourly total");
+    assert!(mails.iter().all(|m| m.to.contains('+')), "mailed as typed");
+    // Strict addresses: no comments or quoting.
+    assert_eq!(
+        post(
+            &lab,
+            "/v1/account/signin",
+            json!({"email": "victim(x)@gmail.com"})
+        )
+        .status,
+        400
+    );
+}

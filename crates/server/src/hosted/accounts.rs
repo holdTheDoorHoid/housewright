@@ -64,24 +64,72 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
         .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))?
 }
 
-/// A plain check: one `@`, a dot in the domain, no spaces or controls,
-/// at most 254 characters. Returned lower-cased.
+/// An e-mail address in a strict, plain form (review HO-6), or `None`:
+/// a local part of ASCII letters, digits and `!#$%&'*+/=?^_`{|}~-` with
+/// single dots between (no quoting, no comments, no spaces), and a domain
+/// of at least two labels; an international domain is turned into its
+/// ASCII (`xn--`) form. Returned lower-cased, at most 254 characters. This
+/// is the address that is mailed.
 pub(crate) fn normal_email(s: &str) -> Option<String> {
-    let e = s.trim().to_lowercase();
-    if e.len() > 254 || e.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let e = s.trim();
+    if e.len() > 254 * 4 {
         return None;
     }
     let (local, domain) = e.split_once('@')?;
+    let atext = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c);
     if local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.chars().all(|c| atext(c) || c == '.')
         || domain.contains('@')
-        || !domain.contains('.')
-        || domain.starts_with('.')
         || domain.ends_with('.')
-        || e.contains(['<', '>', '"', ',', ';'])
     {
         return None;
     }
-    Some(e)
+    let domain = match url::Host::parse(domain) {
+        Ok(url::Host::Domain(d)) => d,
+        _ => return None,
+    };
+    let labels: Vec<&str> = domain.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if labels.len() < 2
+        || !labels.iter().all(label_ok)
+        || labels
+            .last()
+            .is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let out = format!("{}@{domain}", local.to_ascii_lowercase());
+    (out.len() <= 254).then_some(out)
+}
+
+/// The mailbox an address delivers to, for counting and for the one
+/// trial per mailbox (review HO-5, HO-6): the `+tag` dropped, and for
+/// Gmail the dots too and `googlemail.com` as `gmail.com`. Takes the
+/// output of [`normal_email`]. Never used as an address to mail.
+pub(crate) fn mailbox_key(email: &str) -> String {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return email.to_string();
+    };
+    let base = match local.split_once('+') {
+        Some((b, _)) if !b.is_empty() => b,
+        _ => local,
+    };
+    if matches!(domain, "gmail.com" | "googlemail.com") {
+        let undotted: String = base.chars().filter(|c| *c != '.').collect();
+        return format!("{undotted}@gmail.com");
+    }
+    format!("{base}@{domain}")
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -110,7 +158,7 @@ pub async fn signin_start(
         // mail (the answer is the same). A real person's own source is
         // untouched by anyone else's traffic, so they always get a link.
         let source = h.keyed(&crate::limit::client_key(&ip.0));
-        let mailbox = h.keyed(&email);
+        let mailbox = h.keyed(&mailbox_key(&email));
         {
             let conn = h.db();
             let ids: Vec<String> = conn
@@ -1382,8 +1430,37 @@ mod tests {
             "a@b@x.org",
             "a@x.org,b@y.org",
             "a@.org",
+            // Review HO-6: no comments, quoting, non-ASCII local parts,
+            // address literals or doubled dots.
+            "pat(comment)@x.org",
+            "\"pat\"@x.org",
+            "pät@x.org",
+            "pat@[1.2.3.4]",
+            "pat@1.2.3.4",
+            "pa..t@x.org",
+            ".pat@x.org",
+            "pat@x..org",
+            "pat@-x.org",
+            "pat@x.123",
         ] {
             assert!(normal_email(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            normal_email("Pat@Bücher.example").as_deref(),
+            Some("pat@xn--bcher-kva.example")
+        );
+        assert_eq!(
+            normal_email("o'brien+x@x.org").as_deref(),
+            Some("o'brien+x@x.org")
+        );
+        for (a, k) in [
+            ("v.i.c+1@googlemail.com", "vic@gmail.com"),
+            ("vic@gmail.com", "vic@gmail.com"),
+            ("pat+news@x.org", "pat@x.org"),
+            ("p.at@x.org", "p.at@x.org"),
+            ("+x@x.org", "+x@x.org"),
+        ] {
+            assert_eq!(mailbox_key(a), k, "{a}");
         }
     }
 }

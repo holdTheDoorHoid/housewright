@@ -410,7 +410,13 @@ pub async fn add_destination(
             };
             if let Some(a) = &address {
                 let lim = &h.cfg.limits;
-                let addr = h.keyed(a);
+                // Counted per mailbox for e-mail (review HO-6), so `+tags` and
+                // Gmail's dots do not multiply the limits.
+                let addr = if req.channel == "email" {
+                    h.keyed(&super::accounts::mailbox_key(a))
+                } else {
+                    h.keyed(a)
+                };
                 let checks: Vec<(String, u32, &'static str)> = {
                     let mut v = vec![
                         (format!("rcpt:{addr}:{}", p.r#ref), lim.codes_per_recipient_day, "That address has been sent as many codes from this household as it can get today. Try again tomorrow."),
@@ -426,7 +432,10 @@ pub async fn add_destination(
                             |r| r.get(0),
                         )
                         .optional()?;
-                    if !(req.channel == "email" && own.as_deref() == Some(a.as_str())) {
+                    if !(req.channel == "email"
+                        && own.as_deref().map(super::accounts::mailbox_key)
+                            == Some(super::accounts::mailbox_key(a)))
+                    {
                         v.push((format!("rcptall:{addr}"), lim.codes_per_address_day, "That address has been sent as many codes as it can get today. Try again tomorrow."));
                     }
                     if req.channel == "email" {
