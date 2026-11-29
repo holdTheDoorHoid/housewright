@@ -142,16 +142,18 @@ jobs:
             app/src-tauri
             .
           cache-on-failure: true
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
+      # Built for Apple silicon: the only prebuilt macOS tauri-cli is for
+      # Intel, and under Rosetta it cannot install its Homebrew tools.
+      # Kept by rust-cache with ~/.cargo/bin.
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version "~2.12" --locked
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - name: XcodeGen
-        run: brew install xcodegen
+      - name: XcodeGen and the tools Tauri's iOS commands check for
+        run: brew install xcodegen libimobiledevice
       - name: Interface dependencies
         working-directory: app
         run: npm ci
