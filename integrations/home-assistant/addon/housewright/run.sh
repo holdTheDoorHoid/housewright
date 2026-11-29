@@ -19,9 +19,14 @@ if [ "$(opt '.server')" = "true" ]; then
     fi
     if [ "$(opt '.ssl')" = "true" ]; then
         set -- "$@" --tls-cert "/ssl/$(opt '.certfile')" --tls-key "/ssl/$(opt '.keyfile')"
-    else
-        # Plain HTTP: phones need HTTPS, so put a proxy with a certificate
-        # in front (for example the NGINX Proxy Manager add-on).
+    fi
+    # Plain HTTP: phones need HTTPS, so put a proxy with a certificate in
+    # front (for example the NGINX Proxy Manager add-on). Only when the
+    # option says one is there does the server trust the client address
+    # the proxy passes on (X-Forwarded-For): port 8787 is published, and a
+    # client reaching it directly could otherwise claim any address and
+    # slip past the server's limits on repeated attempts.
+    if [ "$(opt '.behind_proxy')" = "true" ]; then
         set -- "$@" --behind-proxy
     fi
     echo "Starting the Housewright sync server on port 8787."

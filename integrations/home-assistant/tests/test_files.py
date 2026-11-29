@@ -75,6 +75,9 @@ def test_addon_config() -> None:
     assert set(tr["configuration"]) == set(cfg["schema"])
     # The server's registration token stays on (D-105).
     assert cfg["options"]["open_registration"] is False
+    # X-Forwarded-For is trusted only when a proxy is said to be in front
+    # (security review BR-5).
+    assert cfg["options"]["behind_proxy"] is False
     repo = yaml.safe_load((HERE / "addon" / "repository.yaml").read_text())
     assert repo["name"]
 
@@ -86,6 +89,13 @@ def test_addon_files_and_flags() -> None:
             assert (ROOT / src).exists(), src
     run = (ADDON / "run.sh").read_text()
     subprocess.run(["sh", "-n", str(ADDON / "run.sh")], check=True)
+    # --behind-proxy only under the behind_proxy option (security review BR-5).
+    proxy = re.compile(
+        r"if \[ \"\$\(opt '\.behind_proxy'\)\" = \"true\" \]; then\n"
+        r"\s*set -- \"\$@\" --behind-proxy\n"
+    )
+    assert proxy.search(run), "--behind-proxy must depend on the behind_proxy option"
+    assert run.count("--behind-proxy") == 1
     for exe, flags in (
         (SERVER_BIN, re.findall(r"housewright-server.*", run)),
         (BIN, re.findall(r"housewright-bridge .*", run)),

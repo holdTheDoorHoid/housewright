@@ -13,6 +13,9 @@ configuration:
   ssl:
     name: Use HTTPS
     description: Serve the sync server over HTTPS with the certificate below (from the /ssl folder).
+  behind_proxy:
+    name: A proxy is in front of the sync server
+    description: Turn on only if phones reach the server through a proxy (for example NGINX Proxy Manager) and port 8787 is not open to them directly. The server then trusts the address the proxy passes on when it limits repeated attempts; with the port open, anyone could fake that address.
   certfile:
     name: Certificate file
   keyfile:
