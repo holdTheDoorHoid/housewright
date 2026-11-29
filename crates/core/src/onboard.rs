@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 
 use crate::climate::{ClimateLookup, lookup_us_zip};
 use crate::error::{Error, Result};
@@ -204,7 +203,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<(Vec<Suggestion>, bool)> {
         let p: Property = self.fetch(&property.to_string())?;
-        let tz = TimeZone::get(&p.time_zone)?;
+        let tz = crate::repo::zone_or_utc(&p.time_zone);
         let profile = self.profile(property)?;
         let items: Vec<Item> = self
             .list::<Item>()?
@@ -310,7 +309,7 @@ impl Store {
                     season,
                 } => {
                     let p: Property = self.fetch(&property.to_string())?;
-                    let tz = TimeZone::get(&p.time_zone)?;
+                    let tz = crate::repo::zone_or_utc(&p.time_zone);
                     let start = civil_date(now, &tz);
                     let resolved = library.resolve(template)?;
                     let planned = PlannedThing {

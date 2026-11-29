@@ -1,7 +1,7 @@
 // Housewright report and job links: the browser's half of the design in
 // crates/crypto/src/link.rs (keep the two in step; docs/SECURITY.md,
 // "Report and job links"). Only Web Crypto is used: SHA-256, HMAC, HKDF,
-// ECDH on P-256 and AES-256-GCM. Nothing here is home-made cryptography;
+// ECDH and ECDSA on P-256 and AES-256-GCM. Nothing here is home-made cryptography;
 // it only puts those calls together the same way the Rust side does.
 //
 // Licensed AGPL-3.0-only.
@@ -105,10 +105,12 @@ function magic(bytes, m) {
   return bytes.subarray(4);
 }
 
-/** Everything derived from the link secret in the URL fragment. */
-export async function openLink(token) {
-  const s = unb64u(token.trim());
-  if (s.length !== 32) throw new Error('bad link');
+/** Everything derived from the URL fragment: the link secret (32 bytes)
+ * and the fingerprint of the household's manifest signing key (16 bytes). */
+export async function openLink(fragment) {
+  const b = unb64u(fragment.trim());
+  if (b.length !== 48) throw new Error('bad link');
+  const s = b.slice(0, 32);
   const id = (await sha256(transcript('housewright/v1/link/id', [s]))).slice(0, 16);
   const k = (label) => hkdf(s, id, te.encode(label));
   return {
@@ -117,14 +119,72 @@ export async function openLink(token) {
     serverToken: b64u(await k('housewright/v1/link/server-token')),
     contentKey: await k('housewright/v1/link/content'),
     authKey: await k('housewright/v1/link/auth'),
+    fingerprint: b.slice(32),
   };
 }
 
+// Half the P-256 group order, rounded down. A signature whose s is above
+// it is the "high-s" twin of a valid one; the household never makes those
+// and both sides refuse them, so every manifest has one signature.
+const HALF_ORDER = unhex('7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8');
+
+function lowS(sig) {
+  for (let i = 0; i < 32; i++) {
+    if (sig[32 + i] !== HALF_ORDER[i]) return sig[32 + i] < HALF_ORDER[i];
+  }
+  return true;
+}
+
+function equal(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+  return d === 0;
+}
+
+/**
+ * Open a link's manifest. In this order: decrypt it with the link secret
+ * (which every holder of the link has, so this proves nothing about who
+ * made it); check that the signing key inside is the one whose fingerprint
+ * is in the link; check the household's signature over the link id, the
+ * version and the content. Nothing in it is used before all three pass.
+ * Returns { version, manifest }; whether the version is new enough is the
+ * caller's to check (isRollback).
+ */
 export async function openManifest(link, wire) {
-  const rest = magic(wire, 'HWM1');
-  const aad = transcript('housewright/v1/link/manifest', [link.id]);
-  const pt = await gcmOpen(link.contentKey, rest.subarray(0, 12), rest.subarray(12), aad);
-  return JSON.parse(td.decode(pt));
+  const rest = magic(wire, 'HWM2');
+  if (rest.length < 12 + 16) throw new Error('bad manifest');
+  const aad = transcript('housewright/v2/link/manifest', [link.id]);
+  const inner = await gcmOpen(link.contentKey, rest.subarray(0, 12), rest.subarray(12), aad);
+  if (inner.length < 65 + 8 + 64) throw new Error('bad manifest');
+  const vk = inner.subarray(0, 65);
+  const ver = inner.subarray(65, 73);
+  const sig = inner.subarray(73, 137);
+  const json = inner.subarray(137);
+  if (vk[0] !== 4) throw new Error('bad manifest key');
+  const fp = (await sha256(transcript('housewright/v1/link/manifest-key', [vk]))).slice(0, 16);
+  if (!equal(fp, link.fingerprint)) throw new Error('not the household\'s manifest');
+  if (!lowS(sig)) throw new Error('bad signature');
+  const key = await subtle.importKey('raw', vk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const msg = transcript('housewright/v1/link/manifest-sig', [link.id, ver, json]);
+  if (!(await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, msg))) throw new Error('bad signature');
+  const version = new DataView(ver.buffer, ver.byteOffset, 8).getBigUint64(0);
+  if (version > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('bad version');
+  return { version: Number(version), manifest: JSON.parse(td.decode(json)) };
+}
+
+/** Whether a manifest's version is older than the newest this browser has
+ * seen for the link (`seen` is null when it has seen none). */
+export function isRollback(seen, version) {
+  return typeof seen === 'number' && version < seen;
+}
+
+/** For tests only: encrypt any inner bytes under the link secret, which is
+ * all a hostile link holder can do. */
+export async function sealManifestLayerForTest(link, inner) {
+  const nonce = random(12);
+  const aad = transcript('housewright/v2/link/manifest', [link.id]);
+  return concat(te.encode('HWM2'), nonce, await gcmSeal(link.contentKey, nonce, inner, aad));
 }
 
 function pad(data, block) {

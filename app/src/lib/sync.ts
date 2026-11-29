@@ -31,25 +31,59 @@ function tell(s: SyncStatus) {
 
 /** Sync now, quietly: errors are shown on the Sync screen, never as pop-ups.
  * If a sync is already running, this waits for it and then syncs again, so
- * "Sync now" always reflects what is on the server at the moment of asking. */
+ * "Sync now" always reflects what is on the server at the moment of asking.
+ * Never two at once: while one runs, every later ask shares the one sync
+ * that follows it. */
 let current: Promise<SyncStatus | null> | null = null;
-export async function syncNow(): Promise<SyncStatus | null> {
-  while (current) await current.catch(() => null);
-  current = runOnce();
-  try {
-    return await current;
-  } finally {
-    current = null;
-  }
+let queued: Promise<SyncStatus | null> | null = null;
+export function syncNow(): Promise<SyncStatus | null> {
+  if (!current) return begin();
+  const again = () => {
+    queued = null;
+    // Stopped meanwhile: nothing to follow up.
+    return enabled ? begin() : Promise.resolve(null);
+  };
+  queued ??= current.then(again, again);
+  return queued;
 }
 
-async function runOnce(): Promise<SyncStatus | null> {
+function begin(): Promise<SyncStatus | null> {
+  const p = runSteps().finally(() => {
+    if (current === p) current = null;
+  });
+  current = p;
+  return p;
+}
+
+/** Bumped when sync is stopped or left on this device: a running sync
+ * notices between two steps and ends quietly. */
+let generation = 0;
+
+/** A sync goes in short steps (review SY-1): each `sync_step` does a few
+ * requests and stops at a clean point, so other commands (and "Stop
+ * syncing") get in between. Bounds on the whole run, so a server that
+ * always has more cannot keep one going; the next sync carries on. */
+export const MAX_STEPS = 1000;
+export const MAX_RUN_MS = 5 * 60_000;
+
+/** Let other work (other commands, the screen) run between two steps. */
+const pause = () => new Promise<void>((r) => setTimeout(r, 0));
+
+async function runSteps(): Promise<SyncStatus | null> {
+  const mine = generation;
+  const started = Date.now();
   try {
-    const r = await call('sync_now');
-    if (r.report.pulled_ops > 0 || r.report.files_down > 0) refresh();
-    tell(r.status);
-    return r.status;
+    for (let step = 1; ; step++) {
+      const r = await call('sync_step');
+      if (mine !== generation) return null;
+      if (r.report.pulled_ops > 0 || r.report.files_down > 0) refresh();
+      tell(r.status);
+      if (r.done || step >= MAX_STEPS || Date.now() - started >= MAX_RUN_MS) return r.status;
+      await pause();
+      if (mine !== generation) return null;
+    }
   } catch {
+    if (mine !== generation) return null;
     try {
       const s = await call('sync_status');
       tell(s);
@@ -60,8 +94,16 @@ async function runOnce(): Promise<SyncStatus | null> {
   }
 }
 
+/** Commands after which a running sync must end: sync was stopped, moved
+ * to another server, or the hosting account (and with it sync) is gone. */
+const LEAVES = new Set<string>(['sync_stop', 'sync_move_server', 'hosting_delete_account']);
+
 /** After a change: sync a few seconds later (changes in a burst go together). */
 export function changed(cmd: Command | string): void {
+  if (LEAVES.has(cmd)) {
+    generation++;
+    if (cmd !== 'sync_move_server') enabled = false;
+  }
   if (!enabled || cmd.startsWith('sync_') || READS.has(cmd)) return;
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
@@ -93,6 +135,7 @@ export async function startSync(): Promise<void> {
 
 /** Sync was switched on or off on this device. */
 export function syncSettingsChanged(s: SyncStatus): void {
+  if (!s.enabled || s.removed) generation++;
   tell(s);
   if (s.enabled) void startSync();
 }

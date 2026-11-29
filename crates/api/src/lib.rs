@@ -39,7 +39,6 @@ use housewright_core::schedule::{Climate, Interval, Schedule, TaskState};
 use housewright_core::store::Store;
 use housewright_core::template::Library;
 use jiff::civil::{Date, Weekday};
-use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -48,7 +47,9 @@ use serde_json::{Value, json};
 pub use dto::*;
 pub use hosting::{DISCLOSURES, EXTRAS_DISCLOSURE_VERSION, HOSTING_COMMANDS};
 pub use records::{DOWNLOAD_COMMANDS, UPLOAD_COMMANDS};
-pub use sync::{SYNC_COMMANDS, SyncStatusOut};
+pub use sync::{
+    MovedCopyOut, SYNC_COMMANDS, SyncStatusOut, device_key_file, device_key_from_native,
+};
 
 use housewright_core::blobs::{BlobStore, MemoryBlobs};
 use housewright_media::ocr::Ocr;
@@ -83,6 +84,8 @@ pub const COMMANDS: &[&str] = &[
     "set_reminder_prefs",
     "reminder_plan",
     "test_reminder",
+    "lock_screen_hidden",
+    "set_lock_screen_hidden",
     "export",
     "import",
     "climate_lookup",
@@ -156,6 +159,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_setup",
     "sync_confirm_recovery",
     "sync_now",
+    "sync_step",
     "sync_devices",
     "sync_invite",
     "sync_invite_poll",
@@ -449,11 +453,19 @@ impl Api {
             }
             "reminder_plan" => {
                 let a: PlanArgs = args(a)?;
-                ok(self.reminder_plan(a.horizon_days)?)
+                ok(self.scheduled_reminders(a.horizon_days)?)
             }
             "test_reminder" => {
                 let a: TestReminderArgs = args(a)?;
-                ok(self.test_reminder(a)?)
+                let r = self.test_reminder(a)?;
+                ok(self.for_this_device(r)?)
+            }
+            "lock_screen_hidden" => ok(self.lock_screen_hidden()?),
+            "set_lock_screen_hidden" => {
+                let a: HiddenArgs = args(a)?;
+                self.store
+                    .set_meta(LOCK_SCREEN_HIDDEN, if a.hidden { "1" } else { "0" })?;
+                ok(self.lock_screen_hidden()?)
             }
             "export" => {
                 let e = export::export(&self.store)?;
@@ -537,7 +549,7 @@ impl Api {
     }
 
     fn today_in(&self, tz: &str) -> Result<Date, ApiError> {
-        let tz = TimeZone::get(tz)?;
+        let tz = housewright_core::repo::zone_or_utc(tz);
         Ok(housewright_core::schedule::civil_date(
             self.store.now(),
             &tz,
@@ -784,9 +796,8 @@ impl Api {
         let me = self.store.author()?;
         let now = self.store.now();
         let scope = self.scope()?;
-        let ranked: Vec<(Task, TaskStatus)> = self
-            .store
-            .ranked_tasks(me, now, true)?
+        let (ranked, skipped_tasks) = self.store.ranked_tasks_counted(me, now, true)?;
+        let ranked: Vec<(Task, TaskStatus)> = ranked
             .into_iter()
             .filter(|(t, _)| Self::in_scope(scope, t.property))
             .collect();
@@ -864,6 +875,7 @@ impl Api {
             welcome_back,
             active_count: active,
             suggested_count: suggested,
+            skipped_tasks,
         })
     }
 
@@ -1449,7 +1461,7 @@ impl Api {
 
     fn history(&self) -> Result<Vec<HistoryEntry>, ApiError> {
         let h = self.household()?;
-        let tz = TimeZone::get(&h.time_zone)?;
+        let tz = housewright_core::repo::zone_or_utc(&h.time_zone);
         let names = self.names()?;
         let mut out: Vec<HistoryEntry> = audit_log(&self.store, &tz)?
             .into_iter()
@@ -1511,7 +1523,7 @@ impl Api {
         let prefs = me.reminders.clone().unwrap_or_default();
         let mut all = Vec::new();
         for (tz, tasks) in by_tz {
-            let tz = TimeZone::get(&tz)?;
+            let tz = housewright_core::repo::zone_or_utc(&tz);
             let statuses: Vec<TaskStatus> = tasks.iter().map(|(_, s)| s.clone()).collect();
             let texts: Vec<ReminderText> = tasks
                 .iter()
@@ -1535,6 +1547,31 @@ impl Api {
         out.sort_by_key(|a| a.at_ms);
         out.truncate(reminders::MAX_PLANNED);
         Ok(out)
+    }
+
+    /// [`Api::reminder_plan`] as the phone schedules it: with what each
+    /// reminder may show on the lock screen on this device.
+    pub fn scheduled_reminders(
+        &self,
+        horizon_days: Option<i64>,
+    ) -> Result<Vec<ScheduledReminderOut>, ApiError> {
+        let hidden = self.lock_screen_hidden()?;
+        Ok(self
+            .reminder_plan(horizon_days)?
+            .into_iter()
+            .map(|r| lock_screen(r, hidden))
+            .collect())
+    }
+
+    fn for_this_device(&self, r: ReminderOut) -> Result<ScheduledReminderOut, ApiError> {
+        Ok(lock_screen(r, self.lock_screen_hidden()?))
+    }
+
+    /// "Hide reminder details on the lock screen": kept on this device
+    /// only (never synced or exported), off unless switched on (the
+    /// owner's decision of 2026-11-29).
+    pub fn lock_screen_hidden(&self) -> Result<bool, ApiError> {
+        Ok(self.store.meta(LOCK_SCREEN_HIDDEN)?.as_deref() == Some("1"))
     }
 
     /// A reminder for a real task a few seconds from now, so people (and the
@@ -1577,6 +1614,29 @@ impl Api {
             body,
             open: None,
         })
+    }
+}
+
+/// Device-only setting (in `meta`, which is neither synced nor exported).
+const LOCK_SCREEN_HIDDEN: &str = "reminders_lock_screen_hidden";
+
+/// The words a hidden reminder shows where anyone can see the phone: no
+/// task, thing or place.
+pub const LOCK_SCREEN_TITLE: &str = "Housewright";
+pub const LOCK_SCREEN_BODY: &str = "A reminder is due. Open Housewright to see it.";
+
+#[derive(Deserialize)]
+struct HiddenArgs {
+    hidden: bool,
+}
+
+fn lock_screen(reminder: ReminderOut, hidden: bool) -> ScheduledReminderOut {
+    ScheduledReminderOut {
+        reminder,
+        public: hidden.then(|| LockScreenText {
+            title: LOCK_SCREEN_TITLE.into(),
+            body: LOCK_SCREEN_BODY.into(),
+        }),
     }
 }
 

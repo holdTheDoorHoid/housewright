@@ -31,7 +31,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
         .map_err(|_| internal())?
 }
 
-/// The client's address, for rate limiting.
+/// The client's address, for rate limiting: always an IP address
+/// written out, never a string a client chose (review SV-5; see
+/// [`crate::limit::client_ip`]).
 pub struct ClientIp(pub String);
 
 impl FromRequestParts<AppState> for ClientIp {
@@ -40,22 +42,34 @@ impl FromRequestParts<AppState> for ClientIp {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if state.cfg().behind_proxy
-            && let Some(f) = parts
-                .headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-            && let Some(last) = f.rsplit(',').next()
-        {
-            return Ok(ClientIp(last.trim().to_string()));
-        }
-        let ip = parts
+        let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip().to_string())
-            .unwrap_or_else(|| "local".into());
-        Ok(ClientIp(ip))
+            .map(|c| c.0.ip());
+        let ip = crate::limit::client_ip(
+            peer,
+            parts
+                .headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .map(|v| v.as_bytes()),
+            state.cfg().behind_proxy,
+            &state.cfg().trusted_proxies,
+        );
+        Ok(ClientIp(ip.to_string()))
     }
+}
+
+/// Read a body the handler takes as a stream, up to `max` bytes (the
+/// routes that check something before reading it).
+pub(crate) async fn read_body(body: axum::body::Body, max: usize) -> R<Bytes> {
+    axum::body::to_bytes(body, max).await.map_err(|_| {
+        ApiErr::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "the request is too large",
+        )
+    })
 }
 
 fn space_id(s: &str) -> R<SpaceId> {
@@ -171,9 +185,22 @@ pub async fn create_space(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> R<StatusCode> {
+    // Hosted: an address already over its budget for wrong claims is
+    // refused before its body is even read (review SV-2).
+    if s.hosted().is_some() {
+        s.limit_peek("create-bad", &ip.0)?;
+    }
+    let body = read_body(body, crate::MAX_BODY).await?;
     blocking(move || create_space_sync(State(s), ip, method, uri, headers, body)).await
+}
+
+/// Only the token, read before anything else in the body.
+#[derive(Deserialize)]
+struct TokenOnly {
+    #[serde(default)]
+    registration_token: Option<String>,
 }
 
 fn create_space_sync(
@@ -184,24 +211,44 @@ fn create_space_sync(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<StatusCode> {
-    // Hosted: a valid claim is a single-use secret, so only wrong claims
-    // spend a (per-address) budget, below (review M5).
-    if s.hosted().is_none() {
-        s.limit("create", &ip.0)?;
+    // The token or claim first, before parsing the roster, checking
+    // signatures or storing a nonce (review SV-2, SV-4). Only a wrong one
+    // spends rate-limit budget, as D-189 did for links: junk can never use
+    // up the budget of someone who holds the right token or claim.
+    let given = serde_json::from_slice::<TokenOnly>(&body)
+        .ok()
+        .and_then(|t| t.registration_token)
+        .unwrap_or_default();
+    match (s.hosted(), &s.cfg().registration_token) {
+        // Hosted: the token is the account's one-time claim; is it one
+        // that can still make a household?
+        (Some(h), _) => {
+            if !crate::hosted::plans::claim_open(h, &given)? {
+                s.limit("create-bad", &ip.0)?;
+                // The same answer `plans::claim` gives.
+                return Err(crate::hosted::plans::claim_refused());
+            }
+        }
+        (None, Some(token)) => {
+            if !bool::from(subtle::ConstantTimeEq::ct_eq(
+                given.as_bytes(),
+                token.as_bytes(),
+            )) {
+                s.limit("create", &ip.0)?;
+                // Its own code, so the app can say where to type the
+                // token (the app never shows a server's words, SY-7).
+                return Err(ApiErr::new(
+                    StatusCode::FORBIDDEN,
+                    "registration_token",
+                    "this server needs a registration token to add a household",
+                ));
+            }
+        }
+        // Open registration: there is no secret to check, so every
+        // attempt spends (per address and server-wide).
+        (None, None) => s.limit("create", &ip.0)?,
     }
     let req: CreateSpace = json(&body)?;
-    // Hosted: the token is the account's one-time claim, checked below.
-    if s.hosted().is_none()
-        && let Some(token) = &s.cfg().registration_token
-        && !bool::from(subtle::ConstantTimeEq::ct_eq(
-            req.registration_token.as_deref().unwrap_or("").as_bytes(),
-            token.as_bytes(),
-        ))
-    {
-        return Err(ApiErr::forbidden(
-            "this server needs a registration token to add a household",
-        ));
-    }
     let genesis: RosterBody = verify_genesis(&req.roster)?;
     if genesis.space != req.space {
         return Err(ApiErr::bad("roster is for another household"));
@@ -239,7 +286,7 @@ fn create_space_sync(
     let Some(h) = s.hosted() else {
         return insert_space(&s, &req, &genesis);
     };
-    let claim = req.registration_token.clone().unwrap_or_default();
+    let claim = given;
     let plan = match crate::hosted::plans::claim(h, &claim, &req.space.to_string()) {
         Ok(p) => p,
         Err(e) => {
@@ -259,7 +306,11 @@ fn insert_space(s: &AppState, req: &CreateSpace, genesis: &RosterBody) -> R<Stat
     let mut conn = s.db();
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM spaces", [], |r| r.get(0))?;
     if s.hosted().is_none() && count as u64 >= s.cfg().max_households {
-        return Err(ApiErr::forbidden("this server is full; ask its owner"));
+        return Err(ApiErr::new(
+            StatusCode::FORBIDDEN,
+            "households_full",
+            "this server is full; ask its owner",
+        ));
     }
     let tx = conn.transaction()?;
     let added = tx.execute(
@@ -307,19 +358,23 @@ pub async fn get_roster(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<RosterList>> {
-    let space = space_id(&space)?;
-    device_of(&s, &method, &uri, &headers, &body, space)?;
-    let conn = s.db();
-    let mut stmt = conn
-        .prepare("SELECT data FROM rosters WHERE space = ?1 AND version > ?2 ORDER BY version")?;
-    let rows = stmt.query_map(params![space.to_string(), q.after as i64], |r| {
-        r.get::<_, String>(0)
-    })?;
-    let mut rosters = Vec::new();
-    for r in rows {
-        rosters.push(serde_json::from_str(&r?).map_err(|_| internal())?);
-    }
-    Ok(Json(RosterList { rosters }))
+    blocking(move || {
+        let space = space_id(&space)?;
+        device_of(&s, &method, &uri, &headers, &body, space)?;
+        let conn = s.db();
+        let mut stmt = conn.prepare(
+            "SELECT data FROM rosters WHERE space = ?1 AND version > ?2 ORDER BY version",
+        )?;
+        let rows = stmt.query_map(params![space.to_string(), q.after as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut rosters = Vec::new();
+        for r in rows {
+            rosters.push(serde_json::from_str(&r?).map_err(|_| internal())?);
+        }
+        Ok(Json(RosterList { rosters }))
+    })
+    .await
 }
 
 /// `POST /v1/s/{space}/roster`: add a device, remove devices (with a new
@@ -460,9 +515,10 @@ fn update_roster_sync(
     }
     for r in &next.removed {
         if prev.find_removed(r.entry.device.id).is_none() {
+            // Only this household's device (review, defence in depth).
             tx.execute(
-                "UPDATE devices SET revoked = 1 WHERE id = ?1",
-                [r.entry.device.id.to_string()],
+                "UPDATE devices SET revoked = 1 WHERE id = ?1 AND space = ?2",
+                params![r.entry.device.id.to_string(), space.to_string()],
             )?;
             tx.execute(
                 "DELETE FROM nonces WHERE device = ?1",
@@ -502,19 +558,23 @@ pub async fn get_keys(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<KeyList>> {
-    let space = space_id(&space)?;
-    let me = device_of(&s, &method, &uri, &headers, &body, space)?;
-    let conn = s.db();
-    let mut stmt =
-        conn.prepare("SELECT data FROM envelopes WHERE space = ?1 AND device = ?2 ORDER BY epoch")?;
-    let rows = stmt.query_map(params![space.to_string(), me.id.to_string()], |r| {
-        r.get::<_, String>(0)
-    })?;
-    let mut envelopes = Vec::new();
-    for r in rows {
-        envelopes.push(serde_json::from_str(&r?).map_err(|_| internal())?);
-    }
-    Ok(Json(KeyList { envelopes }))
+    blocking(move || {
+        let space = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, space)?;
+        let conn = s.db();
+        let mut stmt = conn.prepare(
+            "SELECT data FROM envelopes WHERE space = ?1 AND device = ?2 ORDER BY epoch",
+        )?;
+        let rows = stmt.query_map(params![space.to_string(), me.id.to_string()], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut envelopes = Vec::new();
+        for r in rows {
+            envelopes.push(serde_json::from_str(&r?).map_err(|_| internal())?);
+        }
+        Ok(Json(KeyList { envelopes }))
+    })
+    .await
 }
 
 pub async fn push_ops(
@@ -527,6 +587,11 @@ pub async fn push_ops(
 ) -> R<Json<PushResult>> {
     blocking(move || push_ops_sync(State(s), Path(space), method, uri, headers, body)).await
 }
+
+/// Most batches one push may carry (review SV-1). The sync client sends
+/// one batch per push (`crates/sync/src/client.rs`, `push`), so 64 never
+/// refuses an honest device, and bounds the work one request can ask for.
+pub const MAX_PUSH_BATCHES: usize = 64;
 
 fn push_ops_sync(
     State(s): State<AppState>,
@@ -542,12 +607,26 @@ fn push_ops_sync(
         return Err(ApiErr::forbidden("the recovery key does not write changes"));
     }
     let req: PushOps = json(&body)?;
+    if req.batches.len() > MAX_PUSH_BATCHES {
+        return Err(ApiErr::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_many_batches",
+            format!("send at most {MAX_PUSH_BATCHES} batches at once"),
+        ));
+    }
     s.write_check(&space.to_string())?;
     let quota = s.quota_for(&space.to_string());
     let now = s.now();
-    let mut conn = s.db();
-    let epoch = space_epoch(&conn, space)?;
-    let public = load_device(&conn, me.id)?.ok_or_else(internal)?.public;
+    // What the batches are checked against, read under the lock; the
+    // signatures are then checked without it (SV-1). The epoch only grows,
+    // so checking against a value read a moment ago is never too lenient.
+    let (epoch, public) = {
+        let conn = s.db();
+        (
+            space_epoch(&conn, space)?,
+            load_device(&conn, me.id)?.ok_or_else(internal)?.public,
+        )
+    };
     for b in &req.batches {
         let h = &b.header;
         if h.space != space || h.device != me.id {
@@ -582,9 +661,18 @@ fn push_ops_sync(
             return Err(e);
         }
     }
+    let datas = req
+        .batches
+        .iter()
+        .map(|b| serde_json::to_string(b).map_err(|_| internal()))
+        .collect::<R<Vec<_>>>()?;
+    let mut conn = s.db();
     let tx = conn.transaction()?;
+    // The household's usage, once per push from its running total (SV-1);
+    // each batch accepted below adds to it.
+    let mut used = crate::space_usage(&tx, &space.to_string())?;
     let mut accepted = Vec::new();
-    for b in &req.batches {
+    for (b, data) in req.batches.iter().zip(datas) {
         let h = &b.header;
         let existing: Option<(i64, String)> = tx
             .query_row(
@@ -642,14 +730,14 @@ fn push_ops_sync(
                 "this batch does not follow the device's previous batch",
             ));
         }
-        let data = serde_json::to_string(b).map_err(|_| internal())?;
-        if usage(&tx, space)? + data.len() as u64 > quota {
+        if used + data.len() as u64 > quota {
             return Err(ApiErr::new(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "quota",
                 "this household has used all the space this server allows",
             ));
         }
+        used += data.len() as u64;
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM batches WHERE space = ?1",
             [space.to_string()],
@@ -856,26 +944,11 @@ const PAGE_BYTES: usize = 8 * 1024 * 1024;
 /// ciphertext plus the header); anything bigger is never sent.
 const MAX_STORED_BATCH: usize = MAX_BATCH_CT * 4 / 3 + 4096;
 
-/// Bytes a household stores (batches and files).
-fn usage(conn: &Connection, space: SpaceId) -> R<u64> {
-    usage_of(conn, &space.to_string())
-}
-
-/// [`usage`] by the space's text id (hosting's plan view).
+/// Bytes a household stores (batches and files), from its running total
+/// (SV-1). Links have their own quota (D-189): they never count here, so
+/// a leaked link cannot stop the household's sync.
 pub(crate) fn usage_of(conn: &Connection, space: &str) -> R<u64> {
-    let b: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(length(data)), 0) FROM batches WHERE space = ?1",
-        [space.to_string()],
-        |r| r.get(0),
-    )?;
-    let f: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(size), 0) FROM blob_copies WHERE space = ?1",
-        [space.to_string()],
-        |r| r.get(0),
-    )?;
-    // Links have their own quota (D-189): they never count here, so a
-    // leaked link cannot stop the household's sync.
-    Ok((b + f) as u64)
+    Ok(crate::space_usage(conn, space)?)
 }
 
 fn blob_name_ok(n: &str) -> bool {
@@ -964,46 +1037,65 @@ fn put_blob_sync(
         eprintln!("housewright-server: file storage error: {}", e.kind());
         internal()
     };
-    // Check and write under the database lock, so parallel uploads cannot
-    // both pass the quota; a device replacing its own copy is charged the
-    // difference (Q2).
-    let conn = s.db();
-    let old: i64 = conn
-        .query_row(
-            "SELECT size FROM blob_copies WHERE space = ?1 AND name = ?2 AND device = ?3",
-            params![space.to_string(), name, me.id.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    // (Shrinking or keeping the size is always allowed.)
-    if body.len() as i64 > old
-        && (usage(&conn, space)? as i64 - old + body.len() as i64) as u64 > quota
-    {
-        return Err(ApiErr::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "quota",
-            "this household has used all the space this server allows",
-        ));
-    }
+    // A device replacing its own copy is charged the difference (Q2);
+    // shrinking or keeping the size is always allowed.
+    let space_s = space.to_string();
+    let fits = |conn: &Connection| -> R<()> {
+        let old: i64 = conn
+            .query_row(
+                "SELECT size FROM blob_copies WHERE space = ?1 AND name = ?2 AND device = ?3",
+                params![space_s, name, me.id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let used = crate::space_usage(conn, &space_s)? as i64;
+        if body.len() as i64 > old && (used - old + body.len() as i64) as u64 > quota {
+            return Err(ApiErr::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "quota",
+                "this household has used all the space this server allows",
+            ));
+        }
+        Ok(())
+    };
+    // A first look, so a full household's upload is refused before the
+    // file is written.
+    fits(&s.db())?;
+    // The file is written without the database lock (SV-1): 26 MB on a
+    // slow disk must not stop every other household. A unique temporary
+    // name: two uploads at once never mix (L2).
     std::fs::create_dir_all(dir).map_err(io)?;
-    // A unique temporary name: two uploads at once never mix (L2).
     let rnd = housewright_crypto::encoding::hex(
         &housewright_crypto::primitives::random::<8>().map_err(|_| internal())?,
     );
     let tmp = dir.join(format!(".{name}.{rnd}.tmp"));
     std::fs::write(&tmp, &body).map_err(io)?;
-    std::fs::rename(&tmp, &path).map_err(io)?;
-    conn.execute(
-        "INSERT INTO blob_copies (space, name, device, size, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(space, name, device) DO UPDATE SET size = excluded.size",
-        params![space.to_string(), name, me.id.to_string(), body.len() as i64, s.now() as i64],
-    )?;
-    conn.execute(
-        "INSERT INTO blobs (space, name, size, created_ms) VALUES (?1, ?2, 0, ?3)
-         ON CONFLICT(space, name) DO UPDATE SET bad = 0",
-        params![space.to_string(), name, s.now() as i64],
-    )?;
+    // Then the quota again and the rows, under the lock in one transaction,
+    // so parallel uploads cannot both pass the quota; the file takes its
+    // place in the same step.
+    let done = (|| -> R<()> {
+        let mut conn = s.db();
+        let tx = conn.transaction()?;
+        fits(&tx)?;
+        tx.execute(
+            "INSERT INTO blob_copies (space, name, device, size, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(space, name, device) DO UPDATE SET size = excluded.size",
+            params![space_s, name, me.id.to_string(), body.len() as i64, s.now() as i64],
+        )?;
+        tx.execute(
+            "INSERT INTO blobs (space, name, size, created_ms) VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT(space, name) DO UPDATE SET bad = 0",
+            params![space_s, name, s.now() as i64],
+        )?;
+        std::fs::rename(&tmp, &path).map_err(io)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done?;
     Ok(StatusCode::OK)
 }
 
@@ -1025,18 +1117,20 @@ pub async fn get_blob(
     body: Bytes,
 ) -> R<Response> {
     let space = space_id(&space)?;
-    device_of(&s, &method, &uri, &headers, &body, space)?;
     if !blob_name_ok(&name) {
         return Err(ApiErr::not_found());
     }
-    let copies: Vec<String> = {
-        let conn = s.db();
+    let (st, n) = (s.clone(), name.clone());
+    let copies: Vec<String> = blocking(move || {
+        device_of(&st, &method, &uri, &headers, &body, space)?;
+        let conn = st.db();
         let mut stmt = conn.prepare(
             "SELECT device FROM blob_copies WHERE space = ?1 AND name = ?2 ORDER BY created_ms, device",
         )?;
-        let rows = stmt.query_map(params![space.to_string(), name], |r| r.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
+        let rows = stmt.query_map(params![space.to_string(), n], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+    .await?;
     let pick = match &q.from {
         Some(d) if copies.contains(d) => d.clone(),
         Some(_) => return Err(ApiErr::not_found()),
@@ -1094,31 +1188,34 @@ pub async fn list_devices(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<DeviceList>> {
-    let space = space_id(&space)?;
-    device_of(&s, &method, &uri, &headers, &body, space)?;
-    let conn = s.db();
-    let mut stmt = conn.prepare(
-        "SELECT id, role, added_ms, last_seen_ms FROM devices WHERE space = ?1 AND revoked = 0 ORDER BY added_ms",
-    )?;
-    let rows = stmt.query_map([space.to_string()], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, Option<i64>>(3)?,
-        ))
-    })?;
-    let mut devices = Vec::new();
-    for r in rows {
-        let (id, role, added, seen) = r?;
-        devices.push(DeviceSeen {
-            id: id.parse().map_err(|_| internal())?,
-            role: DeviceRole::parse(&role).ok_or_else(internal)?,
-            added_ms: added as u64,
-            last_seen_ms: seen.map(|v| v as u64),
-        });
-    }
-    Ok(Json(DeviceList { devices }))
+    blocking(move || {
+        let space = space_id(&space)?;
+        device_of(&s, &method, &uri, &headers, &body, space)?;
+        let conn = s.db();
+        let mut stmt = conn.prepare(
+            "SELECT id, role, added_ms, last_seen_ms FROM devices WHERE space = ?1 AND revoked = 0 ORDER BY added_ms",
+        )?;
+        let rows = stmt.query_map([space.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })?;
+        let mut devices = Vec::new();
+        for r in rows {
+            let (id, role, added, seen) = r?;
+            devices.push(DeviceSeen {
+                id: id.parse().map_err(|_| internal())?,
+                role: DeviceRole::parse(&role).ok_or_else(internal)?,
+                added_ms: added as u64,
+                last_seen_ms: seen.map(|v| v as u64),
+            });
+        }
+        Ok(Json(DeviceList { devices }))
+    })
+    .await
 }
 
 /// Invitations live at most 30 minutes; at most five open per household.
@@ -1147,40 +1244,43 @@ pub async fn create_invitation(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<StatusCode> {
-    let space = space_id(&space)?;
-    let me = device_of(&s, &method, &uri, &headers, &body, space)?;
-    if me.role != DeviceRole::Owner {
-        return Err(ApiErr::forbidden("only an owner's device can add devices"));
-    }
-    let req: CreateInvitation = json(&body)?;
-    let now = s.now();
-    if !invitation_id_ok(&req.id)
-        || req.offer.len() > 8192
-        || req.expires_ms > now + INVITATION_MAX_MS
-        || req.expires_ms <= now
-    {
-        return Err(ApiErr::bad("bad invitation"));
-    }
-    let conn = s.db();
-    purge_invitations(&conn, now)?;
-    let open: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM invitations WHERE space = ?1 AND state NOT IN ('accepted', 'aborted')",
-        [space.to_string()],
-        |r| r.get(0),
-    )?;
-    if open >= 5 {
-        return Err(ApiErr::conflict(
-            "too many invitations are open; finish or cancel one",
-        ));
-    }
-    let n = conn.execute(
-        "INSERT OR IGNORE INTO invitations (id, space, created_by, expires_ms, offer, state) VALUES (?1, ?2, ?3, ?4, ?5, 'open')",
-        params![req.id, space.to_string(), me.id.to_string(), req.expires_ms as i64, req.offer],
-    )?;
-    if n == 0 {
-        return Err(ApiErr::conflict("invitation id in use"));
-    }
-    Ok(StatusCode::CREATED)
+    blocking(move || {
+        let space = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, space)?;
+        if me.role != DeviceRole::Owner {
+            return Err(ApiErr::forbidden("only an owner's device can add devices"));
+        }
+        let req: CreateInvitation = json(&body)?;
+        let now = s.now();
+        if !invitation_id_ok(&req.id)
+            || req.offer.len() > 8192
+            || req.expires_ms > now + INVITATION_MAX_MS
+            || req.expires_ms <= now
+        {
+            return Err(ApiErr::bad("bad invitation"));
+        }
+        let conn = s.db();
+        purge_invitations(&conn, now)?;
+        let open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM invitations WHERE space = ?1 AND state NOT IN ('accepted', 'aborted')",
+            [space.to_string()],
+            |r| r.get(0),
+        )?;
+        if open >= 5 {
+            return Err(ApiErr::conflict(
+                "too many invitations are open; finish or cancel one",
+            ));
+        }
+        let n = conn.execute(
+            "INSERT OR IGNORE INTO invitations (id, space, created_by, expires_ms, offer, state) VALUES (?1, ?2, ?3, ?4, ?5, 'open')",
+            params![req.id, space.to_string(), me.id.to_string(), req.expires_ms as i64, req.offer],
+        )?;
+        if n == 0 {
+            return Err(ApiErr::conflict("invitation id in use"));
+        }
+        Ok(StatusCode::CREATED)
+    })
+    .await
 }
 
 struct InvRow {
@@ -1192,14 +1292,16 @@ struct InvRow {
     state: String,
 }
 
+/// An invitation that has not expired. A read only: expired ones are
+/// deleted by the minute timer and when an owner makes a new one, so a
+/// request from anyone never writes (SV-4).
 fn load_invitation(conn: &Connection, id: &str, now: u64) -> R<InvRow> {
     if !invitation_id_ok(id) {
         return Err(ApiErr::not_found());
     }
-    purge_invitations(conn, now)?;
     conn.query_row(
-        "SELECT space, offer, request, reveal, confirm, state FROM invitations WHERE id = ?1",
-        [id],
+        "SELECT space, offer, request, reveal, confirm, state FROM invitations WHERE id = ?1 AND expires_ms >= ?2",
+        params![id, now as i64],
         |r| {
             Ok(InvRow {
                 space: r.get(0)?,
@@ -1212,53 +1314,92 @@ fn load_invitation(conn: &Connection, id: &str, now: u64) -> R<InvRow> {
         },
     )
     .optional()?
-    .ok_or_else(|| {
-        ApiErr::new(
-            StatusCode::NOT_FOUND,
-            "no_invitation",
-            "no such invitation, or it has expired",
-        )
-    })
+    .ok_or_else(no_invitation)
 }
+
+fn no_invitation() -> ApiErr {
+    ApiErr::new(
+        StatusCode::NOT_FOUND,
+        "no_invitation",
+        "no such invitation, or it has expired",
+    )
+}
+
+/// The new device's side of pairing: the invitation is looked up first,
+/// then rate-limit budget is spent (review SV-4, as D-189 did for links).
+/// A request naming no invitation draws only on its own "pair-bad"
+/// buckets, so junk can never use up a real pairing's budget; one naming
+/// a real invitation draws on its address's bucket and the invitation's,
+/// with no server-wide ceiling. Then `act` runs, under the same lock.
+async fn pairing<T: Send + 'static>(
+    s: AppState,
+    ip: ClientIp,
+    id: String,
+    act: impl FnOnce(&AppState, &Connection, InvRow) -> R<T> + Send + 'static,
+) -> R<T> {
+    blocking(move || {
+        let conn = s.db();
+        match load_invitation(&conn, &id, s.now()) {
+            Ok(inv) => {
+                s.limit("pair", &ip.0)?;
+                s.limit("pair-per-invitation", &id)?;
+                act(&s, &conn, inv)
+            }
+            Err(e) => {
+                s.limit("pair-bad", &ip.0)?;
+                Err(e)
+            }
+        }
+    })
+    .await
+}
+
+/// A pairing message is a few kilobytes (base64 of at most 8 KB).
+const PAIRING_BODY: usize = 64 * 1024;
 
 pub async fn view_invitation(
     State(s): State<AppState>,
     ip: ClientIp,
     Path(id): Path<String>,
 ) -> R<Json<InvitationView>> {
-    s.limit("pair", &ip.0)?;
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    Ok(Json(InvitationView {
-        offer: inv.offer,
-        reveal: inv.reveal,
-        state: inv.state,
-    }))
+    pairing(s, ip, id, |_, _, inv| {
+        Ok(Json(InvitationView {
+            offer: inv.offer,
+            reveal: inv.reveal,
+            state: inv.state,
+        }))
+    })
+    .await
 }
 
 pub async fn join_invitation(
     State(s): State<AppState>,
     ip: ClientIp,
     Path(id): Path<String>,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> R<StatusCode> {
-    s.limit("pair", &ip.0)?;
+    // The invitation and the rate limit before the body is read (SV-4).
+    pairing(s.clone(), ip, id.clone(), |_, _, _| Ok(())).await?;
+    let body = read_body(body, PAIRING_BODY).await?;
     let req: JoinRequest = json(&body)?;
     if req.request.len() > 8192 {
         return Err(ApiErr::bad("request too large"));
     }
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    if inv.state != "open" {
-        return Err(ApiErr::conflict(
-            "someone has already answered this invitation",
-        ));
-    }
-    conn.execute(
-        "UPDATE invitations SET request = ?2, state = 'joined' WHERE id = ?1 AND state = 'open'",
-        params![id, req.request],
-    )?;
-    Ok(StatusCode::OK)
+    blocking(move || {
+        let conn = s.db();
+        let inv = load_invitation(&conn, &id, s.now())?;
+        if inv.state != "open" {
+            return Err(ApiErr::conflict(
+                "someone has already answered this invitation",
+            ));
+        }
+        conn.execute(
+            "UPDATE invitations SET request = ?2, state = 'joined' WHERE id = ?1 AND state = 'open'",
+            params![id, req.request],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 /// The new device says the numbers match (sealed; D-102). The owner's
@@ -1267,23 +1408,27 @@ pub async fn confirm_invitation(
     State(s): State<AppState>,
     ip: ClientIp,
     Path(id): Path<String>,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> R<StatusCode> {
-    s.limit("pair", &ip.0)?;
+    pairing(s.clone(), ip, id.clone(), |_, _, _| Ok(())).await?;
+    let body = read_body(body, PAIRING_BODY).await?;
     let req: JoinConfirm = json(&body)?;
     if req.confirm.len() > 1024 {
         return Err(ApiErr::bad("too large"));
     }
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    if inv.state != "revealed" {
-        return Err(ApiErr::conflict("not ready to confirm"));
-    }
-    conn.execute(
-        "UPDATE invitations SET confirm = ?2, state = 'confirmed' WHERE id = ?1 AND state = 'revealed'",
-        params![id, req.confirm],
-    )?;
-    Ok(StatusCode::OK)
+    blocking(move || {
+        let conn = s.db();
+        let inv = load_invitation(&conn, &id, s.now())?;
+        if inv.state != "revealed" {
+            return Err(ApiErr::conflict("not ready to confirm"));
+        }
+        conn.execute(
+            "UPDATE invitations SET confirm = ?2, state = 'confirmed' WHERE id = ?1 AND state = 'revealed'",
+            params![id, req.confirm],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 pub async fn abort_invitation(
@@ -1291,17 +1436,18 @@ pub async fn abort_invitation(
     ip: ClientIp,
     Path(id): Path<String>,
 ) -> R<StatusCode> {
-    s.limit("pair", &ip.0)?;
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    if inv.state == "accepted" {
-        return Err(ApiErr::conflict("already finished"));
-    }
-    conn.execute(
-        "UPDATE invitations SET state = 'aborted' WHERE id = ?1",
-        [id],
-    )?;
-    Ok(StatusCode::OK)
+    let id2 = id.clone();
+    pairing(s, ip, id, move |_, conn, inv| {
+        if inv.state == "accepted" {
+            return Err(ApiErr::conflict("already finished"));
+        }
+        conn.execute(
+            "UPDATE invitations SET state = 'aborted' WHERE id = ?1",
+            [id2],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 pub async fn invitation_state(
@@ -1312,19 +1458,22 @@ pub async fn invitation_state(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<InvitationState>> {
-    let space = space_id(&space)?;
-    let me = device_of(&s, &method, &uri, &headers, &body, space)?;
-    need_manager(&me)?;
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    if inv.space != space.to_string() {
-        return Err(ApiErr::not_found());
-    }
-    Ok(Json(InvitationState {
-        state: inv.state,
-        request: inv.request,
-        confirm: inv.confirm,
-    }))
+    blocking(move || {
+        let space = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, space)?;
+        need_manager(&me)?;
+        let conn = s.db();
+        let inv = load_invitation(&conn, &id, s.now())?;
+        if inv.space != space.to_string() {
+            return Err(ApiErr::not_found());
+        }
+        Ok(Json(InvitationState {
+            state: inv.state,
+            request: inv.request,
+            confirm: inv.confirm,
+        }))
+    })
+    .await
 }
 
 pub async fn reveal_invitation(
@@ -1335,26 +1484,29 @@ pub async fn reveal_invitation(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<StatusCode> {
-    let space = space_id(&space)?;
-    let me = device_of(&s, &method, &uri, &headers, &body, space)?;
-    need_manager(&me)?;
-    let req: Reveal = json(&body)?;
-    if req.reveal.len() > 4096 {
-        return Err(ApiErr::bad("too large"));
-    }
-    let conn = s.db();
-    let inv = load_invitation(&conn, &id, s.now())?;
-    if inv.space != space.to_string() {
-        return Err(ApiErr::not_found());
-    }
-    if inv.state != "joined" {
-        return Err(ApiErr::conflict("nobody has answered this invitation yet"));
-    }
-    conn.execute(
-        "UPDATE invitations SET reveal = ?2, state = 'revealed' WHERE id = ?1",
-        params![id, req.reveal],
-    )?;
-    Ok(StatusCode::OK)
+    blocking(move || {
+        let space = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, space)?;
+        need_manager(&me)?;
+        let req: Reveal = json(&body)?;
+        if req.reveal.len() > 4096 {
+            return Err(ApiErr::bad("too large"));
+        }
+        let conn = s.db();
+        let inv = load_invitation(&conn, &id, s.now())?;
+        if inv.space != space.to_string() {
+            return Err(ApiErr::not_found());
+        }
+        if inv.state != "joined" {
+            return Err(ApiErr::conflict("nobody has answered this invitation yet"));
+        }
+        conn.execute(
+            "UPDATE invitations SET reveal = ?2, state = 'revealed' WHERE id = ?1",
+            params![id, req.reveal],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 pub async fn cancel_invitation(
@@ -1365,18 +1517,25 @@ pub async fn cancel_invitation(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<StatusCode> {
-    let space = space_id(&space)?;
-    let me = device_of(&s, &method, &uri, &headers, &body, space)?;
-    need_manager(&me)?;
-    s.db().execute(
-        "DELETE FROM invitations WHERE id = ?1 AND space = ?2",
-        params![id, space.to_string()],
-    )?;
-    Ok(StatusCode::OK)
+    blocking(move || {
+        let space = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, space)?;
+        need_manager(&me)?;
+        s.db().execute(
+            "DELETE FROM invitations WHERE id = ?1 AND space = ?2",
+            params![id, space.to_string()],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 /// `GET /v1/recovery`: where the recovery identity's household is, and its
 /// anchor. Signed by the recovery identity.
+///
+/// The signature is checked first and only a request that fails it spends
+/// the "recovery-bad" budget (review SV-4): junk can never block a real
+/// restore. A valid one spends its address's "recovery" bucket only.
 pub async fn recovery(
     State(s): State<AppState>,
     ip: ClientIp,
@@ -1385,28 +1544,42 @@ pub async fn recovery(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<RecoveryView>> {
-    s.limit("recovery", &ip.0)?;
-    let Some((_, Some(row))) = authenticate(&s, &method, &uri, &headers, &body, None)? else {
-        return Err(ApiErr::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "sign this request",
-        ));
-    };
-    if row.role != DeviceRole::Recovery {
-        return Err(ApiErr::forbidden("only the recovery key can do this"));
-    }
-    let conn = s.db();
-    let anchor: Vec<u8> = conn
-        .query_row(
-            "SELECT data FROM anchors WHERE space = ?1",
-            [row.space.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(ApiErr::not_found)?;
-    Ok(Json(RecoveryView {
-        space: row.space,
-        anchor,
-    }))
+    blocking(move || {
+        let checked = match authenticate(&s, &method, &uri, &headers, &body, None) {
+            Ok(Some((_, Some(row)))) => Ok(row),
+            Ok(_) => Err(ApiErr::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "sign this request",
+            )),
+            Err(e) => Err(e),
+        };
+        let row = match checked {
+            Ok(row) => {
+                s.limit("recovery", &ip.0)?;
+                row
+            }
+            Err(e) => {
+                s.limit("recovery-bad", &ip.0)?;
+                return Err(e);
+            }
+        };
+        if row.role != DeviceRole::Recovery {
+            return Err(ApiErr::forbidden("only the recovery key can do this"));
+        }
+        let conn = s.db();
+        let anchor: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM anchors WHERE space = ?1",
+                [row.space.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(ApiErr::not_found)?;
+        Ok(Json(RecoveryView {
+            space: row.space,
+            anchor,
+        }))
+    })
+    .await
 }

@@ -74,7 +74,16 @@ enum Cmd {
     /// Show who did what.
     Audit,
     /// Write the whole household to a JSON file.
-    Export { file: PathBuf },
+    ///
+    /// The file holds everything, including codes and account details, in
+    /// plain text. It is created readable by you only, and an existing file
+    /// is not replaced unless you pass --force.
+    Export {
+        file: PathBuf,
+        /// Replace the file if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
     /// Load a JSON export into a new, empty database.
     Import { file: PathBuf },
     /// Check a template directory.
@@ -714,11 +723,13 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{} {}", when.strftime("%Y-%m-%d %H:%M"), e.text);
             }
         }
-        Cmd::Export { file } => {
+        Cmd::Export { file, force } => {
             let e = export::export(&store)?;
-            std::fs::write(&file, export::to_json(&e)?).map_err(|source| Error::Io {
-                path: file.display().to_string(),
-                source,
+            write_private(&file, export::to_json(&e)?.as_bytes(), force).map_err(|source| {
+                Error::Io {
+                    path: file.display().to_string(),
+                    source,
+                }
             })?;
             println!(
                 "exported {} entities and {} operations to {}",
@@ -726,7 +737,96 @@ fn run(cli: Cli) -> Result<()> {
                 e.operations.len(),
                 file.display()
             );
+            println!(
+                "This file contains sensitive values (codes, account details) in plain text; keep it private."
+            );
         }
     }
     Ok(())
+}
+
+/// Write `bytes` to a new file that only the current user can read (0600 on
+/// Unix). An existing file is left alone unless `force`; a symbolic link at
+/// `path` is never followed, forced or not.
+fn write_private(path: &std::path::Path, bytes: &[u8], force: bool) -> std::io::Result<()> {
+    use std::io::{Error as IoError, ErrorKind, Write};
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(IoError::other(
+                "the target is a symbolic link; refusing to write through it",
+            ));
+        }
+        Ok(_) if !force => {
+            return Err(IoError::new(
+                ErrorKind::AlreadyExists,
+                "the file already exists; pass --force to replace it",
+            ));
+        }
+        // Remove, then create_new below: if someone puts a link in the gap,
+        // create_new refuses it instead of following it.
+        Ok(_) => std::fs::remove_file(path)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_private;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hw-cli-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_file_is_private_and_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("private");
+        let f = d.join("out.json");
+        write_private(&f, b"one", false).unwrap();
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // No --force: refused, content kept.
+        let e = write_private(&f, b"two", false).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        // --force replaces it, and it is still private.
+        write_private(&f, b"three", true).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"three");
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_does_not_follow_a_symlink() {
+        let d = dir("link");
+        let victim = d.join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let link = d.join("out.json");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        for force in [false, true] {
+            assert!(write_private(&link, b"secret", force).is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+        }
+        // A dangling link is refused too (nothing is created at its target).
+        let gone = d.join("gone.txt");
+        let dangling = d.join("dangling.json");
+        std::os::unix::fs::symlink(&gone, &dangling).unwrap();
+        assert!(write_private(&dangling, b"secret", true).is_err());
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

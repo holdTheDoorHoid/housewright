@@ -35,9 +35,15 @@ struct Args {
     #[arg(long, env = "HW_TLS_KEY", requires = "tls_cert")]
     tls_key: Option<PathBuf>,
     /// Plain HTTP behind a reverse proxy that does TLS (Caddy, nginx).
-    /// Trusts the proxy's X-Forwarded-For for rate limiting.
+    /// Trusts the proxy's X-Forwarded-For for rate limiting, on requests
+    /// that come from this machine or from a --trusted-proxy address.
     #[arg(long, env = "HW_BEHIND_PROXY")]
     behind_proxy: bool,
+    /// With --behind-proxy: a proxy on another machine or container
+    /// (an address or a range such as 172.16.0.0/12) whose
+    /// X-Forwarded-For is believed. Repeat it, or separate with commas.
+    #[arg(long, env = "HW_TRUSTED_PROXY", value_delimiter = ',')]
+    trusted_proxy: Vec<housewright_server::Cidr>,
     /// Path prefix when the proxy does not strip one, e.g. /housewright.
     #[arg(long, env = "HW_BASE_PATH", default_value = "")]
     base_path: String,
@@ -47,8 +53,23 @@ struct Args {
     #[arg(long, env = "HW_REGISTRATION_TOKEN")]
     registration_token: Option<String>,
     /// Let anyone who can reach the server add a household (no token).
+    /// Only on a private network. Web pages in a browser cannot add one
+    /// then (any site someone on the network visits could otherwise fill
+    /// the server), except from the origins in --app-origin.
     #[arg(long, env = "HW_OPEN_REGISTRATION")]
     open_registration: bool,
+    /// With --open-registration: the origin of your household web app
+    /// (e.g. https://home.example:8443), which may then add a household
+    /// from the browser. Repeat it, or separate with commas.
+    #[arg(long, env = "HW_APP_ORIGIN", value_delimiter = ',')]
+    app_origin: Vec<String>,
+    /// Requests with a body (up to 4 MB each) handled at once; more are
+    /// told the server is busy and try again later.
+    #[arg(long, env = "HW_MAX_BODIES", default_value_t = 64)]
+    max_bodies: usize,
+    /// File uploads (up to 26 MB each) handled at once.
+    #[arg(long, env = "HW_MAX_UPLOADS", default_value_t = 8)]
+    max_uploads: usize,
     /// Most a household may store, in megabytes (changes and files).
     #[arg(long, env = "HW_HOUSEHOLD_QUOTA_MB", default_value_t = 2048)]
     household_quota_mb: u64,
@@ -192,6 +213,15 @@ async fn main() {
         }
     }
     cfg.behind_proxy = a.behind_proxy;
+    cfg.trusted_proxies = a.trusted_proxy.clone();
+    cfg.app_origins = a.app_origin.clone();
+    cfg.http.bodies = a.max_bodies.max(1);
+    cfg.http.blob_bodies = a.max_uploads.max(1);
+    if !a.trusted_proxy.is_empty() && !a.behind_proxy {
+        eprintln!(
+            "housewright-server: warning: --trusted-proxy has no effect without --behind-proxy"
+        );
+    }
     cfg.max_households = a.max_households;
     cfg.quota_bytes = a.household_quota_mb.saturating_mul(1024 * 1024);
     cfg.link_quota_bytes = a.link_quota_mb.saturating_mul(1024 * 1024);

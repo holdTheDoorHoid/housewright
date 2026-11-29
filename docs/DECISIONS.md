@@ -827,6 +827,7 @@ server refuses batches over 1 MiB of ciphertext and pages pulls by bytes
 (8 MB) as well as count; clients halve the page size when a page cannot be
 read, skip (and count) a stored batch too big to send, and keep a single
 change too big to send on the device with a calm notice.
+*Refined (2026-11-29) by D-245, D-247 and D-252: loops, per-answer limits and batches per push.*
 
 **D-101 Destructive device changes need the recovery key (Proposed).**
 Answers M3. A roster version that removes an owner's device or replaces the
@@ -865,6 +866,9 @@ token on first start, keeps it in its data folder and prints it;
 `--open-registration` turns it off. Each household has a storage quota
 (2 GB by default), and the rate limiter counts IPv6 by /64, keeps at most
 10,000 addresses, and has a global bucket per purpose.
+*Superseded in part by D-297 (2026-11-29): the Home Assistant add-on no
+longer prints any token; it keeps them in files. Run on its own, the server
+still prints a token it makes. Pairing and recovery limits: D-254.*
 
 ## Verification-pass fixes (proposed 2026-11-28)
 
@@ -1395,6 +1399,8 @@ with a newer snapshot wins over an older download. The release note comes
 from the same host as the bundle, so the checksum protects against damage,
 not against someone who controls the library repository; signing is Q-24.
 The app's content security policy adds exactly this origin for fetches.
+*Superseded by D-281 (2026-11-29): releases are now signed, and until the
+owner makes the key no update is accepted at all.*
 
 **D-149 Matching a make and model to a family; the person confirms
 (Proposed).** Conservative, on the device, always with the reasons shown
@@ -2065,7 +2071,8 @@ new files, new links and replies are refused with a calm message;
 extras stop; tenant reports to existing links are still accepted (a
 lapse should never silence a tenant reporting a leak). The first warning
 goes when read-only starts, the second seven days before deletion. One
-trial per account: after a deletion the account stays and starts again
+trial per account (*superseded by D-262, 2026-11-29: one trial per
+mailbox*): after a deletion the account stays and starts again
 with a plan. Paying at any point before deletion restores everything.
 
 **D-210 Default providers (Proposed).** Implements D-195 and D-198.
@@ -2501,6 +2508,656 @@ hosting sign-in number is typed, so no mail link has to reach the app.
 Buying hosting opens the web checkout in Safari, which App Review may not
 accept as is (Q-58).
 
+## Security review fixes (proposed 2026-11-29)
+
+From the full review before store release
+([security-reviews/2026-11-29-full-review.md](security-reviews/2026-11-29-full-review.md)).
+What each fix stream changed, and how it was tested, is in
+[security-reviews/2026-11-29-fixes/](security-reviews/2026-11-29-fixes/).
+A plain bug fix has no entry here; an entry is made where a new limit, a
+new rule, a changed format or a behaviour people will notice was chosen.
+Every entry is *Proposed* except D-296, which the owner decided on
+2026-11-29. Each entry ends with the finding ids it answers. The numbers in
+the entries are the ones the fix streams chose; none was checked against
+real use yet beyond what the notes say.
+
+### Device keys at rest (SH-1)
+
+**D-304 The sync secrets are sealed in the database under a device-local key
+(Proposed; SH-1).** The device secret, the key chain and the hosting session
+and pending sign-in are stored as `hwdk1:` followed by a sealed value
+(XChaCha20-Poly1305), with the key's name in the associated data so a sealed
+value cannot be moved to another key. Counters, hashes, ids, saved batches
+(already sealed under the household keys) and the signed device list stay as
+they are. Values from earlier builds are sealed on first start, and the plain
+bytes are wiped from the file and its log. The household's own data is not
+touched by this (Q-57).
+
+**D-305 Where the device-local key lives (Proposed; SH-1).** Android: a
+random 32-byte key wrapped by a non-exportable Keystore key (StrongBox when
+present, no user authentication so reminders work on a locked phone), the
+wrapped bytes in the app's no-backup folder. iOS: a Keychain item readable
+after the first unlock and only on this device, never in iCloud Keychain or a
+restore onto another phone; the data folder is set to "complete until first
+user authentication", in code, not by entitlement, which would need a signing
+step. Desktop: a 0600 file beside the database (one code path, not a backup
+defence).
+
+**D-306 "No key right now" is not "a key that does not open it" (Proposed;
+SH-1).** If the platform cannot give a key now (Keystore error, launch before
+first unlock, the bridge or CLI), nothing is changed, sync is paused and the
+screen says so; it carries on when the key arrives. A new key is made only
+when the platform knows there is none (Android: no wrapped file, or its
+Keystore key is gone; iOS: item not found). Only a key that is given and does
+not open the sealed values means the database is a copy. The web view cannot
+send a key; only the shell's native command can.
+
+**D-307 A restored or transferred copy keeps its data and loses its identity
+(Proposed; SH-1).** Records, photos and history stay and work offline; the
+sealed values and sync settings are removed, as "stop syncing" does, with a
+small note so the app says once, on Today and in Settings, that this phone's
+copy came from a backup or another phone and must be added as a new device.
+The steps: remove the old phone if lost, make a full backup of anything
+changed since the restore, remove Housewright and install it again, join (or
+restore with the recovery key). Whether this can be made easier is Q-77.
+
+**D-308 The Home Assistant bridge and the CLI get no device key; the web
+build is unchanged (Proposed; SH-1).** A key file beside their database would
+sit in the same folder and the same backups, and would only add a way to lose
+the pairing. The web build cannot protect a key from script in its own page.
+They keep the stored form as before and read sealed values only if a key is
+handed to them (it is not, so they pause rather than guess).
+
+**D-309 Android backup rules keep the data in and the keys out (Proposed;
+SH-1).** `data_extraction_rules.xml` (API 31 and up) and `backup_rules.xml`
+(API 23 to 30), both named in the manifest, leave out `no_backup/` (the
+wrapped key), `app_webview/`, `cache/`, `code_cache/` and the launch-token
+preferences (made again on a new phone). The database and `files/blobs/` stay
+in, as before, until Q-57 is answered.
+
+### Sync protocol and client
+
+**D-241 One spelling for every byte string, and sorted removal lists
+(Proposed; CR-1, CR-5).** Hexadecimal is read only as lowercase `0-9a-f`:
+a capital letter or a leading `+` is refused everywhere (ids, batch ids,
+the `prev` of a batch, link ids, request nonces, roster hashes, the
+history head). A roster's `removed` list must be sorted by device id with
+no repeats, and each new version's list must be the previous one plus the
+devices removed in that version. Why: a repeated "removed" entry could
+freeze the device list for good, and two spellings of one value let a
+server change a signed field without breaking the signature. A roster
+version whose list is not sorted is now refused; honest code always sorts.
+Also affects payment webhooks: the `h1=` signature must now be lowercase
+hex (Paddle sends lowercase).
+
+**D-242 A second signature only where it is needed (Proposed; CR-4).** The
+first roster version carries no co-signature, and a later version carries
+one only when it removes an owner's device or the recovery identity (where
+it is still required). Why: the co-signature is part of a version's hash,
+so an unneeded one could be attached by a server to make honest devices
+disagree about the hash.
+
+**D-243 Long dashes in typed codes are read as dashes (Proposed; CR-6).**
+Phones and word processors turn "-" into longer dashes (U+2010 to U+2015,
+the minus sign U+2212, the wide hyphen U+FF0D). The recovery key and the
+pairing code read these, and spaces, as separators; any other character
+that is not plain ASCII is refused. Why: a person copying the key from a
+note will get such dashes without noticing, and the old code crashed on
+one.
+
+**D-244 Reminder consent lives on the device (Proposed; SY-2).** A device
+sends reminders only to addresses that this device added (or whose extra
+it switched on) and that the server still lists, and takes "include
+titles" from its own record, never from the server. The server's list can
+only reduce what is sent. Adding an address on a device counts as
+switching its extra on there. Consequence people will notice: a device
+restored from the recovery key, paired again, or set up again after "Stop
+syncing" sends no reminders to any address until the person adds the
+address again on that device. Open: Q-69 (titles of sensitive things).
+
+**D-245 Every loop the server can drive has an end, and sync runs in short
+steps (Proposed; SY-1).** Pull pages: at most 1000 per sync, batch numbers
+must rise, a page that says "more" and holds nothing is an error, one
+"server restored" reset per sync. Chain-head missing numbers: 1000. File
+copies per file: 32. A removed device's chain: 256 fetches per sync. Gap
+filling: 64 fetches per call. Roster and key fetches caused by batches: 16
+per sync. Time: stop at the next clean point after 5 minutes, and send no
+request after 10. Stopping early is not an error: the sync reports
+"unfinished" and carries on from the saved place next time. The app runs
+a sync as a loop of steps of at most 4 requests (`sync_step`), freeing
+the lock between steps so "Stop syncing" and every other button answer
+at once; the loop ends after 1000 steps or 5 minutes. Why: a hostile
+server could keep the app's one lock busy for ever. Finishing a join or a
+restore still runs one whole first sync (bounded by the 5 and 10 minutes),
+so a hostile server can make that one screen wait up to 10 minutes.
+
+**D-246 Sync requests never follow a redirect (Proposed; SY-6, SH-3).** A
+redirect answer becomes the error `redirect` ("check the server address"),
+and the native transport refuses any address that is not `https://` or
+plain `http://` to this device. A server behind a proxy that redirects
+(http to https, a trailing slash) fails until the person types the final
+address. The web build cannot stop its browser following redirects.
+
+**D-247 A size limit per kind of answer (Proposed; SY-9).** Small answers
+(health, chain head, file lists, plans, extras, devices, acknowledgements,
+account requests) 1 MiB; pull pages, one batch, roster lists, keys,
+invitations, recovery 9 MiB; one file 26 MiB plus 8 KiB; a tenant page file
+or a recall feed page 4 MiB; a public download 32 MiB. A larger answer is an
+error shown as "can't reach the server". Why: every answer was read into
+memory up to 64 MB.
+
+**D-248 Held batches are bounded, and the founder's history waits for its
+proof (Proposed; SY-4, SY-5).** A device's batches ahead of its chain are
+held only up to 64 numbers ahead, within 32 MB per device and 64 MB in all;
+a removed device keeps at most two candidates per number; a removed device's
+held batches are deleted. The highest number seen is remembered and the gap
+counts as open until the chain reaches it, so an honest server that lost
+more than 64 batches still recovers, 64 fetches at a time. The founding
+device's history is held and applied only when the chain back from the
+genesis roster's history head is complete (about 160 MB of history is the
+most that completes in one go; no real household is near that).
+
+**D-249 Words from the server or a member are never shown as app
+messages (Proposed; SY-7).** Each server error code has a fixed sentence;
+an unknown code shows only "(code: ...)", and a code is kept only if it is
+1 to 32 letters a-z and underscores. A response that does not parse says so
+without quoting the server. Device names from the roster and the joiner's
+name are shown as one clean line of at most 64 characters (no control or
+direction-changing characters). Some honest messages are replaced by
+slightly more general sentences.
+
+**D-250 "Stop syncing" keeps the tenant page safety floor (Proposed;
+SY-12).** Stopping sync or deleting a hosting account keeps the newest
+tenant page release accepted from each server and the "this server is
+hosted" mark; everything else goes. Why: otherwise stopping and starting
+again forgot the floor that stops a server serving an older page.
+
+**D-251 A new device adopts the household its invitation names (Proposed;
+CO-1).** The invitation (the sealed offer) and the recovery anchor each
+carry an optional household id, sealed so the server cannot change it. A
+joining or restoring device adopts that household. Without the id (an offer
+or anchor from before), it falls back to the household whose first
+operation sorts earliest, then the lowest id. A household restored from an
+anchor made before this change falls back until an owner makes a new
+recovery key. Why: a hostile member could plant a forged household record
+and steer a new device into it.
+
+### Server
+
+**D-252 A running storage total, and at most 64 batches per push
+(Proposed; SV-1).** The server keeps each household's byte total in a table
+the database itself updates (triggers), so the total cannot drift and no
+push recounts the household. A push over 64 batches is refused (`413
+too_many_batches`); the app sends one batch per push, so no honest client
+meets it. The database lock is no longer held while a body is hashed, a
+signature checked or a file written. Why: one upload into a big household
+stopped the whole server for tens of seconds.
+
+**D-253 Timeouts, connection limits and a check before the body (Proposed;
+SV-3, SV-2).** Header read 15 s; first request on a connection 15 s; a body
+that stalls for 30 s is cut (the timer restarts with each piece, so a slow
+but moving upload lives); whole request 5 minutes (1 hour for files), then
+`408`. At most 64 requests with a body at once (8 for file uploads), else
+`503 busy` with `Retry-After: 5`; a request with no body never needs a slot.
+Flags `--max-bodies` and `--max-uploads`. Every household route checks the
+signature headers, the clock and the device before the body is read, and
+only a valid signature learns that a device was removed. Creating a hosted
+household checks the claim before reading the roster. A real claim holder
+whose address made five wrong claims in the last hour waits about 12
+minutes per attempt. `LimitNOFILE=65536` in the service file.
+
+**D-254 Junk spends its own budget, never the real one (Proposed; SV-4).**
+Pairing: an unknown or expired invitation spends `pair-bad` (30 then 10 a
+minute per address, 300 then 100 in all); a real one spends the address's
+30 a minute and the invitation's own 120 a minute, with no server-wide
+ceiling. Recovery: a failed signature spends `recovery-bad` (10 then 5 a
+minute per address, 100 then 50 in all); a valid one spends 10 a minute per
+address. Creating a household on a server with a token: only a wrong token
+spends `create`. With open registration every attempt still does. Looking up
+an invitation no longer writes to the database.
+
+**D-255 The client address is believed only from a trusted proxy (Proposed;
+SV-5).** `X-Forwarded-For` counts only with `--behind-proxy` and only when
+the connection comes from this machine or from a `--trusted-proxy` range
+(`HW_TRUSTED_PROXY`); the last entry of the last header line is used, and it
+must be an address. The Docker image trusts 172.16.0.0/12, so the documented
+recipe (a proxy on the host, port published on 127.0.0.1) keeps working. A
+self-hoster with a proxy elsewhere must name it, or every limit sees only the
+proxy.
+
+**D-256 Protective headers on every answer; a recall too large to serve is
+passed over (Proposed; SV-6, SV-8).** Every answer carries
+`X-Content-Type-Options: nosniff`; `X-Frame-Options: DENY` and a closed
+`Content-Security-Policy` unless the answer sets its own (the link page and
+hosting's pages keep theirs). A recall whose JSON is over 512 KB is refused
+when stored and passed over if already stored, and a feed page always holds
+at least one recall.
+
+**D-257 Open registration refuses other web origins (Proposed; SV-7).** On
+a server with open registration (no token, not hosted), a browser page from
+an origin not named in `--app-origin` (`HW_APP_ORIGIN`) gets no permission to
+create a household. The desktop and phone apps and every server with a token
+are unaffected; the browser web app can create a household on an
+open-registration server only if its origin is named.
+
+### Hosted service
+
+**D-258 Payment notices: signature first, lost ones recovered (Proposed;
+HO-1).** A signed notice is never rate limited; only a failed one spends
+`webhook-bad` (30 then 10 a minute per address). A refusal logs an `ALERT`,
+at most 50 a day. A notice for a subscription the server has no record of
+makes it ask Paddle for that subscription's transactions and match them to
+its own checkouts. Once a UTC day the server asks Paddle about every
+monthly or yearly checkout of the last 7 days whose household still has no
+subscription (at most 200 a day) and applies what it finds like a
+notice, with an `ALERT`. These Paddle calls are written from the
+documentation and have never run against Paddle.
+
+**D-259 Server-copy downloads: four at once, 60 seconds without progress
+(Proposed; HO-2, HO-8).** At most 4 downloads at once service-wide and one
+per household, else `503 busy` (the ticket stays valid); a reader that takes
+nothing for 60 seconds ends the download. A real ticket spends nothing; a
+wrong one spends `archive-bad` (30 then 10 a minute per address, 300 then
+100 in all).
+
+**D-260 Fair reminder sending and hard caps (Proposed; HO-3).** At most 5
+due reminders per household per minute's round (500 in all, then by due
+time). A reminder more than 10 minutes in the past is refused (`400`);
+reminder uploads are limited per destination (20, then 2 a minute). Daily
+caps: 50 sends per destination, 200 per household (past them that day's
+reminders are dropped). Service-wide daily ceilings: 20,000 e-mails
+(fallbacks from texts count) and 100,000 push messages; at a ceiling an
+`ALERT` is logged once a day and reminders wait unsent (the 6-hour stale
+rule still applies). A full round logs an `ALERT` once a day. Owner numbers
+(price, trial, quota, monthly caps, 60 days read-only) are untouched.
+
+**D-261 A household has one payment customer, fixed at the first checkout
+(Proposed; HO-4).** The server makes (or finds) the customer at the payment
+service from the account's verified e-mail, stores it and names it on every
+checkout; a checkout without one is refused. An event can never replace the
+stored customer (the rest of the event applies and an `ALERT` is logged).
+"Manage billing" opens only the subscription's own payment-method page, and
+answers `409` without a paid subscription. The Paddle calls have never run.
+Open: Q-66.
+
+**D-262 One free trial per mailbox, a daily limit on new trials, and a
+disk watermark (Proposed; HO-5).** Supersedes D-209's "one trial per
+account" (the trial length, 2 GB and the other Owner numbers stand). A
+mailbox's trial is remembered as a keyed hash, also after the account is
+deleted: signing in again makes a household with no trial (`402 plan_needed`,
+"This e-mail address has already had a free trial") and the account can pay.
+At most 300 new trials a UTC day, then `503 trials_paused`. Below 10 GB free
+disk, trial households can no longer add data; below 2 GB nobody can (`507
+server_full`; the device keeps the change and sends it later). Open: Q-73.
+
+**D-263 Strict e-mail addresses and one key per mailbox (Proposed; HO-6).**
+Only plain addresses are accepted (no quotes, comments, spaces or
+non-ASCII local parts; international domains become `xn--`). For counting
+limits, the `+tag` is dropped and, for gmail.com and googlemail.com, so are
+the dots. The mailbox key is used for sign-in mail counters, reminder code
+counters, wrong codes and trials; it is never mailed.
+
+**D-264 Sign-in mail per network, and sign-in routes only for the app and
+its pages (Proposed; HO-7).** Each network (IPv6 /48, IPv4 /24) may cause
+200 sign-in e-mails a UTC day (past it the sign-in is made without mail,
+with the same answer). The sign-in routes need `content-type:
+application/json` (`415 json_only`), and only the app's own origins and
+`--app-origin` may start a sign-in from a browser. A web app on its own
+origin must be named with `--app-origin` in the hosted service file.
+
+**D-265 Billing calls are limited, a household paying at the last second is
+not deleted, and wrong codes are capped per mailbox (Proposed; HO-9, HO-10,
+HO-11).** Per account: 10 checkouts a day, 30 billing-page sessions an hour,
+20 plan changes a day (`429 rate_limited`). A monthly or yearly checkout
+opened in the last hour is offered again; checkouts are pruned after 90
+days. The deletion tick claims a household before deleting it, and a
+payment for a household being deleted gets `503` so Paddle retries and the
+household starts fresh. Each code try is counted before it is compared;
+wrong codes are capped at 50 a UTC day per mailbox (the e-mailed link still
+works).
+
+**D-266 Refunds take top-ups back, and a changed subscription keeps its
+cancellation (Proposed; HO-13, HO-14).** An approved refund or chargeback of
+a top-up takes its units back (never below zero) and is flagged; each top-up
+credit is kept 400 days. A purchase holding a top-up and anything else
+credits nothing and is flagged. For a subscription whose items are not
+exactly one plan price, the status (cancelled, paused, past due) still
+applies, never the period or blocks. The refund fields are from Paddle's
+documentation, not run.
+
+**D-267 Test mode must be asked for (Proposed; HO-15).** A settings file
+naming a fake provider is refused unless the public address is this machine
+or `test_mode = true`; `paddle.environment` must be exactly `sandbox` or
+`live`.
+
+**D-268 Addresses are stored only as keyed hashes, and not in backups
+(Proposed; HO-12).** Addresses (IPv4, IPv6 /64), networks, mailboxes and
+phone numbers in counters and sign-in records are HMAC-SHA-256 under a
+server key, `hash-key` in the data folder (made at first start, mode 0600,
+not copied by a snapshot). A snapshot empties the sign-in and counter
+tables. On upgrade every counter resets once. If the key is lost, counters
+reset and the one-trial memory is lost; keep an offline copy with the backup
+password. The privacy policy wording is corrected to match.
+
+**D-269 Hosting's deployment files are hardened (Proposed; HO-16).** At most
+128 connections at once per address to ports 80 and 443; Caddy header and
+body timeouts; the firewall rules checked before they are installed and an
+IPv6 admin address; automatic reboot at 04:30 when an update needs it;
+tighter sandbox settings for both services. None of these files has been
+run.
+
+### Core data
+
+**D-270 The household, its members and its properties cannot be deleted,
+and unreadable ones are read with safe defaults (Proposed; CO-1).** A
+deletion of one of these is logged and ignored on every device (the app has
+no command that sends one). A record that no longer decodes is rebuilt from
+safe defaults plus whatever still decodes: household "Household" in UTC,
+member "Member" with role *limited*, property "Home" in UTC. A time zone
+that is not real is read as UTC. "Limited" is chosen because showing someone
+with less than they were given is safer than more. Open: Q-70.
+
+**D-271 A rule that refuses an operation looks only at the operation
+(Proposed; CO-1, CO-2, CO-7).** Every device must end in the same state
+from the same operations in any order, so a new refusal may depend only on
+the operation's kind, field and value, never on what the device holds or
+its clock. Refused operations are not stored, exported or re-sent. A test
+(`hostile_convergence.rs`) checks this with honest and hostile operations in
+any order.
+
+**D-272 Values are at most 32 levels deep, and every backup is read back
+(Proposed; CO-2).** Why 32: the deepest value the app writes is under 10;
+an export adds 5 levels and the reader stops at 128. An export, and a
+backup file, is read back before it is offered; if it would not restore,
+there is an error and nothing to save. A database already holding a
+too-deep value gets that error on every backup (no repair command).
+
+**D-273 Attachment records: a real hash, and only photos and PDFs
+(Proposed; SY-3, CO-7, WE-1).** An attachment record's `sha256` and
+`thumb_sha256` must be 64 lowercase hex characters and its type exactly
+`image/jpeg` or `application/pdf` (what the app makes: photos re-encoded as
+JPEG, PDFs, manuals). Refused on every path. Adding a type later needs every
+device updated first, because an older device refuses a type it does not
+know.
+
+**D-274 Restoring a backup is bounded (Proposed; CO-5).** One file inside
+at most 25 MB; all files together at most twice the zip's size; the export
+at most 40 times the zip's size, capped at 512 MB; a small backup always
+gets 64 MB of each. Read as it is inflated, whatever the header claims.
+
+**D-275 An import is all or nothing, and checks clocks (Proposed; CO-6).**
+The whole import is one transaction. A change dated more than 5 minutes
+after the file's own `exported_at` is left out and counted; a file whose
+`exported_at` is more than a day ahead of this device's clock is refused.
+`exported_at` is never earlier than the newest change in the file.
+
+**D-276 Work on attacker-sized data is bounded (Proposed; CO-9, CO-12).**
+Room suggestions look at no more than 2,000 walls (a large house has a few
+hundred; past it "name this room" suggestions stop, rooms can still be
+drawn). A completion dated more than one day after "now" does not count
+until its date is within a day. Plan records out of range are dropped or
+clamped on read (wall thickness 10 to 2000 mm, a background 500 to 200,000
+mm wide).
+
+**D-277 Today says when it left tasks out (Proposed; CO-1).** One quiet
+line, only when above zero: "N tasks could not be shown because part of
+their records could not be read. Everything else here is up to date."
+
+### Appliance library
+
+**D-278 Model patterns have at most 3 stars and 40 characters (Proposed;
+CO-3, TL-3).** The matcher also remembers partial answers, so its work no
+longer grows with the number of stars. A longer model (over 40) never
+matches. The bundled library has at most 1 star and 14 characters, so
+nothing real is refused. A library update with such a pattern is refused
+like any bad update.
+
+**D-279 Brand and shared domains are public names only (Proposed; SH-7).**
+Refused: a single label, anything whose last label is all digits (so any IP
+address), `localhost`, and names that are or end in `.local`, `.lan`,
+`.home.arpa`, `.internal`, `.localhost`, `.test`, `.invalid`, `.example`.
+
+**D-280 A library version must be a real recent date (Proposed; TL-2).**
+Form `YYYY.M.D` or `YYYY.M.D.N` (a real date in 2000 to 9999, release number
+1 to 999), at most 7 days after the device's clock and at most 3653 days
+(about ten years) after the version the app shipped with. A kept update
+that fails is ignored at start and the shipped library is used. A device
+whose date is set more than a week in the past cannot take updates until the
+date is right.
+
+**D-281 Library updates are signed (Proposed; TL-1).** Supersedes the "no
+signing" of D-148 and answers Q-24. The release note carries `not_after`,
+`sig` and `key`; the owner signs offline with an Ed25519 key kept for this
+alone (never the tenant page key). The app accepts a note only when its key
+is exactly one of at most two keys compiled into the app (a main key and an
+offline spare). `published` may be at most 7 days after the device's clock;
+`not_after` is from `published` to 180 days after it (90 by default); a
+device does not re-check `not_after` for a library it already uses. The
+kept update is stored exactly as downloaded and checked again at every
+start against the app's current key list. Until the owner makes the key and
+ships it, the list is empty and the app accepts and looks for no update
+("Library updates are not available in this version of the app yet"). A
+test key exists only in builds with a feature that cannot compile for
+release. Open: Q-63, Q-64.
+
+**D-282 Some things only an app release may change (Proposed; TL-1).** An
+update may not add a domain to a brand the app shipped with, change or add
+its support phone number, add a shared domain, or add a brand named like a
+shipped brand or alias (removing a domain or phone is fine). An update that
+does is refused whole. Why: with a stolen signing key, links, manual
+downloads and phone numbers of known brands still cannot be moved. If the key
+is stolen the owner ships an app release without it.
+
+**D-283 Stored photos print with the link budget, and a missing photo is a
+note (Proposed; CO-7, CO-8, CO-4).** Photos are decoded as JPEG only, at
+most 2,048 px a side and 64 MB; a photo that is missing, damaged or too big
+is left out and the section ends with a quiet note ("N photos in this
+section could not be printed: ..."). The household currency is printed only
+when it is three capital letters (else USD), and the insurance CSV's Total
+line is escaped like every other cell.
+
+**D-284 What an attachment is called comes from its bytes (Proposed; WE-1).**
+Only `image/jpeg` and `application/pdf` are reported as such; any other
+stored type is reported as `application/octet-stream`. Bytes are checked by
+their first bytes when handed out: a thumbnail must be a JPEG, a photo or a
+PDF must be one, or the app says "this file is not the photo or PDF its
+record says it is" and refuses.
+
+### Links
+
+**D-285 Link pages are signed by the household, and the fingerprint is in
+the link (Proposed; CR-2, CR-3).** Each link has its own ECDSA P-256
+signing key made on the household device. The link's fragment is 64
+characters: the secret plus a 16-byte fingerprint of the signing key. The
+page uses nothing from a manifest until its key matches the fingerprint and
+its signature verifies. A manifest has a number that only grows (time in
+milliseconds at creation, then the larger of the previous plus one and the
+time); the page keeps the highest it has accepted in `localStorage` and
+refuses a lower one ("This page is out of date"). ECDSA P-256 is used
+because Web Crypto has it in every browser. A browser that never saw the
+link, cleared its storage or uses a private window can still be served an
+older genuine manifest. The tenant page is release 2.
+
+**D-286 Links made before signing must be made again (Proposed; CR-2).**
+Links from test builds show "needs making again", cannot be extended and can
+still be stopped; reports already sent through them are still imported. The
+page refuses a 43-character link ("It was made by an earlier version of the
+app. Ask for a new one."). Nothing has shipped, so only test builds are
+affected.
+
+**D-287 Job links take only the task's own thing's photos (Proposed;
+CO-10).** A photo goes in only if it is an image, not marked sensitive, and
+attached to the task's own thing, which is not marked sensitive. A thing
+whose location note is marked sensitive is treated as sensitive for "where
+it is": the place is left out, at creation and again at Extend. A photo that
+cannot be read is left out and the screen says how many. A PNG photo of the
+thing is left out (links take JPEG only). Open: Q-71.
+
+### App shell and interface
+
+**D-288 Another app is handed only a file from the app's own shared folder,
+by name (Proposed; SH-2, SH-4, SH-5).** The shell gives the plugin a file
+name, never a path; the plugin looks only in its own `shared` folder and
+refuses links and anything that is not a plain file in it. Names are
+letters, digits, `.`, `-`, `_`, at most 120 characters, and an openable type
+gets its extension added (`receipt.html` as `image/png` becomes
+`receipt.html.png`). Viewing accepts only PDF, JPEG, PNG and WebP with a
+matching extension. The folder is emptied at start and when the viewer or
+share sheet closes; on Android, where no "closed" signal exists, files older
+than 2 minutes are deleted on return to the app. The file provider covers
+only that folder.
+
+**D-289 The app's window stays on the app (Proposed; SH-6).** A navigation
+guard allows only the app's own addresses (`tauri://localhost`,
+`http(s)://tauri.localhost`), `about:blank`, and the development server in
+debug builds. Links that open outside the app are limited again on the
+native side: https with a host, `mailto`, `tel`, plain `http` only to this
+device, never with a user name.
+
+**D-290 The manual downloader reaches only public addresses (Proposed;
+SH-7).** A link written as an IP address is refused; the name is looked up
+and only public addresses are used (private, carrier-NAT, link-local,
+loopback, multicast, documentation and similar ranges are refused; IPv6 forms
+that carry an IPv4 address are judged by it). The downloader uses no proxy,
+so a desktop person behind an HTTP proxy can no longer save manuals through
+it.
+
+**D-291 Secret screens are hidden from screenshots and the app switcher
+(Proposed; SH-8).** While a recovery key, a pairing code or QR, or a
+revealed sensitive value is on screen: Android blocks screenshots, screen
+recording and the recents thumbnail; iOS covers the window in the app
+switcher (iOS cannot block a screenshot). A screenshot on those screens is
+refused on Android.
+
+**D-292 Other apps cannot steer the main screen or overlay it (Proposed;
+SH-9, SH-10).** Notifications open the app with a secret token made once per
+install; "open this task" requests without it are ignored. A notification
+posted by the version before the update opens the home screen instead of the
+task. The main screen has no shared task affinity, and touches are dropped
+while another app draws over it, so with a screen-dimming or chat-head
+overlay on top, taps do nothing until it is moved.
+
+**D-293 The window may call only the commands the app uses; the desktop
+database is private (Proposed; SH-14, SH-16).** Five app commands and the
+reminders plugin are granted; the general core permission set is gone (a
+missed permission shows as a console error naming it). On desktop Unix the
+database folder is 0700 and the file 0600. No guard stops two desktop windows
+opening the same database. Open: Q-72.
+
+**D-294 The web build refuses its own address, framing and unusual files
+(Proposed; WE-1, WE-2, WE-3, WE-4, WE-5, WE-7).** The web app refuses a
+sync server at its own origin ("Use a different address for the sync server,
+so the two stay apart"); it does not stop a sync already set up there. If it
+finds itself in a frame it shows "Open Housewright in its own tab" and starts
+nothing. Only `image/jpeg`, `image/png`, `image/webp` and `application/pdf`
+open; anything else downloads under a cleaned name, and opening uses
+`opener = null`. A crash inside the WebAssembly core stops further calls and
+shows "Housewright stopped. Reload this page to carry on. Anything already
+saved is kept." Downloads check their size before reading (recall page 2
+MiB, library file 2 MiB, library note 4096 bytes); the worker's sync answers
+are checked as soon as they arrive. A "Website" button shows only for links
+the app will open.
+
+**D-295 A stricter content policy for the web build (Proposed; WE-6).**
+`worker-src 'self'`, `frame-src 'none'`, and no `'unsafe-inline'` for
+styles (the one inline style became a style binding). Chosen from reading
+the code, not from a browser run; the revert is one line. The host must also
+send `frame-ancestors 'none'`, `X-Frame-Options: DENY`,
+`Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`
+and `Referrer-Policy: no-referrer` (a page's own policy cannot forbid
+framing).
+
+**D-296 Reminder text can be hidden on the lock screen (Owner,
+2026-11-29).** The owner's words: "Reminder text should be offered as a
+setting to be able to hide it on the lock screen. The default setting
+should be for it to stay on the notification lock screen." Built as a
+checkbox, "Hide reminder details on the lock screen", shown only in the
+phone apps, off unless switched on, kept on this device (never synced, not
+in a backup file). When on, a reminder shows "Housewright" and "A reminder
+is due. Open Housewright to see it." and the buttons keep working. On
+Android the app uses the "secret" visibility, so nothing shows on a locked
+phone when the setting is on: "private" notifications still show in full
+under most phones' default settings, so "private" would change almost
+nothing. The cost is that no plain line shows on the lock screen itself
+(the reminder still sounds and appears in full after unlocking). On the
+iPhone an app cannot hide text on the lock screen only, so reminders say "A
+reminder is due" everywhere; the help text points to the iPhone's own
+"Show Previews" setting for lock-screen-only hiding. Closes the question
+SH-13 raised. The Android choice (secret rather than private) is the
+stream's reading of Android's documented behaviour, not checked on a phone,
+and the owner has been asked to confirm it (Q-68).
+
+### Home Assistant
+
+**D-297 The add-on keeps its tokens in files, not in its log (Proposed;
+BR-1).** Supersedes the part of D-105 that says the server prints the
+registration token (when run by the add-on). The add-on makes the
+registration token itself (15 random bytes, shown as `XXXX-XXXX-...`), keeps
+it in its data folder and hands it to the server alone; it writes the bridge
+token and the registration token (mode 0600) into a folder `housewright/`
+(mode 0700) inside Home Assistant's own configuration folder, and the log
+says where they are. The integration's setup reads the bridge token from
+there when the box is left empty. This needs the add-on to have write access
+to Home Assistant's configuration folder (`homeassistant_config:rw`). The
+server, run on its own, still prints a registration token it makes. Open:
+Q-67.
+
+**D-298 The bridge's writes are bounded (Proposed; BR-2, BR-6).** Floor
+between readings on one meter 5 minutes; at most 100 readings or events per
+meter in any 24 hours; at most 16 meters and alert counters per thing; an
+event name is accepted only if a task on the thing, or its kind of thing,
+follows it; at most 300 changes per clock hour (marked done, snoozed,
+readings, events, bought); at most 250 devices imported per UTC day. The
+hour and day budgets are fixed windows kept in the bridge's own local table,
+so a restart does not reset them. A refusal is `429 too_many` (the event name
+and meter cap are `400`), and the status shows a warning for 24 hours. A
+completion may be at most 7 days back. Why: every stored change syncs to
+every phone for ever.
+
+**D-299 Bridge hardening (Proposed; BR-3, BR-4, BR-5, BR-7).** A sensitive
+thing can no longer be found by guessing its name (a device named like one is
+added as a new, ordinary thing). The bridge's data folder is 0700 and its
+token file 0600 from the start. The add-on adds `--behind-proxy` only when
+the new option `behind_proxy` (off by default) is on; someone who uses a
+proxy and leaves it off shares the limits among the household. The bridge
+serves at most 64 connections and closes one that sends its request head
+slowly (30 seconds) or sits idle; a panic message never reaches an answer;
+diagnostics redact `warnings` and `last_error`.
+
+### Build pipeline and tools
+
+**D-300 Build steps use fixed versions (Proposed; CI-2, CI-6).** Every
+GitHub Action in CI is pinned to a full commit with its version in a
+comment; Rust is pinned to 1.99.1 (raised deliberately, in one commit),
+wasm-pack 0.15.1, tauri-cli 2.12.6, cargo-deny 0.22.2; the Gradle download
+has a checksum and the wrapper is validated; `ruff` 0.17.6 and `mypy` 2.4.1.
+Dependabot proposes updates weekly. CI now builds with an older compiler than
+"stable" did.
+
+**D-301 The app's own dependencies are checked for known flaws (Proposed;
+CI-4).** A new job, `deny-app`, runs cargo-deny over the app's own lock file
+(727 packages never read before), and the web job runs `npm audit
+--omit=dev --audit-level=high`. `deny-app` has never run and may be red on
+its first run; it is not to be a required check until it has been green once.
+
+**D-302 Release signing will live in one protected place (Proposed; CI-5;
+needs the owner's yes, Q-65).** Store signing and API keys go in a GitHub
+environment named `release`, with the owner as required reviewer, reachable
+only from protected `v*` tags. Android uses Play App Signing (CI holds only
+an upload key). iOS uses an App Store Connect API key with the lowest role
+that can upload, and no stored certificates if automatic signing will do.
+The release job uses only pinned actions, no cache restore, exact tool
+versions, publishes each artifact's SHA-256 and adds build provenance
+attestations. Not built.
+
+**D-303 The library tool and `hw export` are safer by default (Proposed;
+TL-4, TL-5).** `library-sync` refuses any symbolic link in the library
+files, and `fetch --tag T --expect-commit <40 characters>` stops if the
+download is another commit. `hw export` writes the file readable by its owner
+only (0600), does not replace an existing file without `--force`, never
+follows a symbolic link, and says the file holds sensitive values in plain
+text.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -2594,6 +3251,9 @@ accept as is (Q-58).
   Proposed: an Ed25519 key kept offline by the owner, the public key
   compiled into the app, before automatic checks are switched on by
   default.
+  *Superseded by D-281 (2026-11-29, Proposed): built as proposed, with a spare
+  key and expiry dates. Until the owner makes the key (Q-63) no update is
+  accepted.*
 - **Q-25** Automatic library checks: off by default (as built, D-148), or
   on once releases are signed?
 - **Q-26** Some manufacturers serve their PDFs from another company's
@@ -2722,6 +3382,10 @@ accept as is (Q-58).
   to end only with Advanced Data Protection on. Keep them in the backup
   (as built), or exclude them so only Housewright's own sync and export
   hold copies?
+  *See also (2026-11-29, SH-1): the same question applies to Android's
+  cloud backup and phone-to-phone transfer. The keys that let a phone act as a
+  household device are no longer in those copies (D-304 to D-309); only the
+  household's data is. Answering this one answers that.*
 - **Q-58** Buying hosting from the iOS app (D-240). App Review guideline
   3.1.1 asks for in-app purchase for digital subscriptions bought inside
   an app; on the US storefront, since the 2025 court ruling in Epic v.
@@ -2741,3 +3405,119 @@ accept as is (Q-58).
   rules), then set `ITSAppUsesNonExemptEncryption` in `Info.ios.plist`.
 - **Q-61** Minimum iOS version (D-236): 16.4 as built. Lower means
   testing the interface on older Safari; higher drops iPhone 8 and X.
+
+*Added after the security review fixes (2026-11-29). Each is something only
+the owner can decide or do. The fix notes and the reasons are in
+[security-reviews/2026-11-29-fixes/](security-reviews/2026-11-29-fixes/).*
+
+- **Q-62** Protect the GitHub branches and tags (CI-1, the review's
+  highest-ranked item for the owner). Today anything can be pushed straight to
+  `main`, or to the library's `published` branch, and no check has to pass.
+  The settings are in `ci-supply.md`, in plain steps: a passkey or two-step
+  login first; a ruleset for `main` that needs a pull request and the checks
+  `check`, `deny`, `web`, `home-assistant` and `ios` (not `deny-app` until it
+  has been green once, never `android`); a ruleset for release tags `v*`;
+  "require actions pinned to a commit"; Dependabot and secret scanning; and
+  fine-grained tokens for agents. Choice: do them (proposed), or leave some
+  off. One caution: do not require review from code owners while you are the
+  only maintainer, because GitHub would not let you approve your own pull
+  request. Repeat the same on `housewright-library`, where `published` should
+  also be writable only by the GitHub Actions app.
+- **Q-63** Create the library signing key and adopt the offline signing
+  routine (TL-1, D-281; answers Q-24). Nothing in the app can take a library
+  update until this is done. You make two keys on a computer you trust (a
+  main key and a spare), copy both files to a second USB stick kept
+  elsewhere, never put them in GitHub, CI, e-mail or a cloud drive, paste the
+  two printed public lines into `crates/crypto/src/library.rs`, and ship an
+  app release. After that, every library release is read (`diff`), signed
+  offline (`sign`), checked (`verify`) and uploaded by you, about every few
+  weeks, and renewed within 90 days if nothing new is ready. Choice: take on
+  that routine (proposed), or ship without library updates for now (the app
+  keeps the library that came with it). Also decide who holds the second USB
+  stick.
+- **Q-64** May the library repository's publishing job be changed (CI-3,
+  TL-1)? Today the job in `holdTheDoorHoid/housewright-library` builds about
+  200 crates, without a locked list, while holding a token that can write to
+  `published`. Proposed: it only builds the files and keeps them as a
+  download; you sign and push them; a second small job may check a signed
+  note and needs no secret. Its checker (`libcheck`) also needs the same
+  pattern and domain rules the app now applies. This is a change to a
+  repository outside this one, so it needs your go-ahead.
+- **Q-65** How store signing keys will be kept (CI-5, SH-11, D-302). Proposed:
+  a GitHub environment named `release` with you as required reviewer and
+  releases only from protected `v*` tags; Google keeps the real Android
+  signing key (Play App Signing) and CI holds only an upload key; an App Store
+  Connect key with the lowest upload role for iOS. Choice: adopt that (then
+  GO-LIVE and IOS-RELEASE already say so), or keep the keys somewhere else
+  (say where, so the plan can be redrawn). The export-compliance answer for
+  iOS stays Q-60.
+- **Q-66** Confirm in Paddle's sandbox how customers are matched (HO-4,
+  D-261). The server now makes one payment customer per household from the
+  account's e-mail and names it on every checkout. The risk it answers
+  (someone typing another person's e-mail at checkout and reaching their
+  billing page) depends on how Paddle reuses customers by e-mail, which only
+  your sandbox account can show. Steps are in GO-LIVE ("Paddle sandbox").
+  Choice: run the check before launch (proposed), or accept the risk.
+- **Q-67** May the Home Assistant add-on write to Home Assistant's own
+  configuration folder (BR-1, D-297)? This is how its two tokens stay out of
+  its log (the log is shown to every Home Assistant administrator and pasted
+  into bug reports). Proposed: yes (`homeassistant_config:rw`; the add-on
+  already holds the household's keys). The alternative is a read-only mount
+  and the person copying the token by hand from the add-on's data folder,
+  which on Home Assistant OS is hard to reach. Not yet seen working under
+  Home Assistant's Supervisor.
+- **Q-68** Confirm the Android lock-screen choice (D-296). You asked for a
+  setting to hide reminder text on the lock screen, off by default. On
+  Android it is built with the "secret" visibility (nothing at all on a locked
+  phone), because "private" notifications still show in full under most
+  phones' default settings. The cost is that no plain "a reminder is due" line
+  shows on the lock screen itself. Choice: keep "secret" (proposed), or use
+  "private" (a plain line on the lock screen, but some phones would still show
+  the details); the change is one line. Seen on an Android 15 emulator on
+  2026-11-29: with a PIN set and the setting on, the locked screen showed no
+  Housewright reminder, and after unlocking it was there in full with both
+  buttons (security-reviews/2026-11-29-emulator). Not checked on a real phone.
+- **Q-69** Titles of sensitive things in hosted reminders (SY-2, D-244). A
+  person who ticks "include titles" for an address sends the titles of every
+  reminder there, including a task named after something marked sensitive.
+  Proposed: leave as built (the person reads what is shared and ticks it per
+  address). Alternative: always leave out the title of a task on a sensitive
+  thing.
+- **Q-70** Should a household always keep at least one owner on read (CO-1,
+  D-270)? An unreadable role is read as *limited*. If the only owner's role
+  becomes unreadable, nobody can change roles in the app until a device
+  rewrites it. A member can already cause the same with a valid change
+  (roles are an interface rule, D-98), so this is no new hole, but it is the
+  one state the person cannot leave inside the app.
+- **Q-71** Job links and photos of a hidden place (CO-10, D-287). When a
+  thing's location note is sensitive, "where it is" is left out of a job link,
+  but its photos can still go in, and a photo can show where the thing is.
+  Leave photos out too (safer, fewer photos), or keep as built?
+- **Q-72** A desktop guard against two windows (SH-16, D-293). Two desktop
+  windows would open one database, which the core does not allow across
+  processes. Fixing it needs a new dependency (`tauri-plugin-single-instance`).
+  Desktop is not a shipped target today. Add it now, or when desktop ships?
+- **Q-73** Trial size (HO-5, D-262). The disk guards stop a flood of free
+  trials from filling the server, but each trial still has the 2 GB quota
+  (D-201, Owner) and there is no cap on all trial storage together. Keep as
+  built, or choose a smaller trial quota or a service-wide cap?
+- **Q-74** Postmark bounce handling (HO-7). Bounced and complained-about
+  sign-in e-mails should be fed back so the service stops sending to them.
+  Needs your Postmark account; to be set up before launch or accepted as is.
+  The sign-in mail harassment question is still Q-55.
+- **Q-75** A build for the Home Assistant add-on image (CI-8). The add-on
+  names an image that no workflow builds; its Dockerfile copies the whole
+  folder and runs as root. Build it in CI (needs the choice in Q-12 about where
+  it is published), or leave it to the first release.
+- **Q-76** Which address serves the web app? The web app now refuses to be set
+  up against its own address (WE-2), and hosting accepts sign-ins from a
+  browser only from named origins (`--app-origin`, HO-7). Both need to know the
+  web app's final address, and it must not be the sync server's own.
+
+- **Q-77** Should a phone restored from a backup (or moved to a new phone) be
+  able to join the household again without being emptied first, keeping its
+  records and merging them? Today the steps are: back up, remove Housewright,
+  install it again, join (D-307), because joining and restoring refuse a phone
+  that already has a household. Merging needs a sync-protocol design of its own
+  (re-sending records written by other members is refused by every device,
+  D-104). The Android side of backups is Q-57 (SH-1).

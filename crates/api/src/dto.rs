@@ -267,6 +267,10 @@ pub struct TodayOut {
     /// Things with no model that share a brand and kind with a recall
     /// (one quiet card each, D-153).
     pub recall_quiet: usize,
+    /// Tasks left off because their status could not be worked out
+    /// (review finding CO-1; counted over every property, switched on or
+    /// not).
+    pub skipped_tasks: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -492,6 +496,28 @@ pub struct ReminderOut {
     /// For a notice: what tapping it opens (`item/<id>`, `contractor/<id>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+}
+
+/// What a reminder may show where anyone holding the phone can see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LockScreenText {
+    pub title: String,
+    pub body: String,
+}
+
+/// A reminder as the phone schedules it (`reminder_plan`, `test_reminder`).
+#[derive(Clone, Debug, Serialize)]
+pub struct ScheduledReminderOut {
+    #[serde(flatten)]
+    pub reminder: ReminderOut,
+    /// Set when this device hides reminder details on the lock screen (the
+    /// owner's decision of 2026-11-29; off by default): the only text that
+    /// may be shown there. Android hides the reminder from the secure lock
+    /// screen; iOS, which cannot do that per app, shows this text instead
+    /// of the details everywhere. Absent: the reminder shows in full, as
+    /// before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public: Option<LockScreenText>,
 }
 
 impl From<PlannedReminder> for ReminderOut {

@@ -1,16 +1,24 @@
 //! What this device remembers about sync, kept in the `sync_state` table
 //! of its own database (D-95). Never exported, never synced.
 //!
-//! Keys at rest: the device secret and the household key chain are kept
-//! there too, base64-encoded, protected only by the platform's app-private
-//! storage (Android's app data folder; the browser's origin-private file
-//! system). Android Keystore and WebCrypto wrapping are TODO (D-95).
+//! Keys at rest (review SH-1): the secret values ([`SECRET_KEYS`]: the
+//! device secret, the household key chain and the hosting sign-in) are
+//! sealed with XChaCha20-Poly1305 under the device-local key the platform
+//! hands the store ([`DeviceKey`]), which never leaves the device and is
+//! never in a backup. A copy of the database restored on another phone
+//! therefore holds no working identity: [`settle_device_key`] notices,
+//! drops the sealed values and the sync settings (the household's data
+//! stays), and leaves a plain notice. Builds without a device-local key
+//! (the web build, the Home Assistant bridge, the CLI) keep these values
+//! base64-encoded as before, protected only by the platform's app-private
+//! storage.
 
 use std::collections::BTreeMap;
 
-use housewright_core::store::Store;
+use housewright_core::store::{DeviceKey, Store};
 use housewright_crypto::batch::SealedBatch;
 use housewright_crypto::encoding::{b64, unb64};
+use housewright_crypto::primitives::{open, seal, transcript};
 use housewright_crypto::roster::{DeviceRole, RosterBody, SignedRoster, verify_chain};
 use housewright_crypto::{DeviceId, DeviceSecret, KeyChain, SpaceId};
 use serde::{Deserialize, Serialize};
@@ -163,17 +171,215 @@ pub(crate) fn save_status(store: &Store, s: &SyncStatus) -> Result<()> {
     Ok(())
 }
 
+// -- secrets at rest (review SH-1) -------------------------------------------
+
+/// Sync-state values that are secrets or capabilities: the device's
+/// signing and key-agreement seeds, the household's key chain, the
+/// hosting sign-in (a bearer session) and a sign-in still being finished
+/// (its poll secret). Everything else in `sync_state` is either public
+/// (settings, the signed device list, counters, hashes) or already sealed
+/// under the household's keys (saved batches).
+pub const SECRET_KEYS: &[&str] = &[
+    "device_secret",
+    "chain",
+    "hosting:session",
+    "hosting:pending",
+];
+
+/// How a sealed value starts; anything else is the old plain form.
+const SEALED: &str = "hwdk1:";
+const SEALED_LABEL: &str = "housewright/sync-state/device-key/v1";
+
+/// Left behind when a copy from another device was found (the sync
+/// settings themselves are gone): which server it used, for the notice.
+const MOVED_KEY: &str = "moved_copy";
+
+pub const KEY_WAITING_WORDS: &str = "Sync is paused on this device until it can open its own secure key storage. This usually clears once the phone has been unlocked. Everything here keeps working.";
+pub const MOVED_COPY_WORDS: &str = "This phone's copy came from a backup or another phone. Your home's records are all here. To sync again, add this phone as a new device from a phone that is already syncing.";
+
+/// What [`settle_device_key`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKeyOutcome {
+    /// No key, or nothing to change.
+    Nothing,
+    /// This many plain values from an earlier build were sealed.
+    Sealed(usize),
+    /// The values were sealed by another device's key: they were removed
+    /// and sync is off here.
+    MovedCopy,
+}
+
+/// The note left when a copy from another device was found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedCopy {
+    pub at_ms: u64,
+    /// The server the other device synced with, when it was known.
+    pub server: Option<String>,
+}
+
+fn ad(name: &str) -> Vec<u8> {
+    transcript(SEALED_LABEL, &[name.as_bytes()])
+}
+
+fn is_sealed(v: &str) -> bool {
+    v.starts_with(SEALED)
+}
+
+enum Opened {
+    Plain(Zeroizing<String>),
+    /// Sealed, and no key now: leave it alone.
+    Waiting,
+    /// Sealed under another key (or damaged): a copy from elsewhere.
+    WrongKey,
+}
+
+fn open_value(store: &Store, name: &str, stored: &str) -> Opened {
+    let Some(body) = stored.strip_prefix(SEALED) else {
+        return Opened::Plain(Zeroizing::new(stored.to_string()));
+    };
+    let Some(key) = store.device_key().key() else {
+        return Opened::Waiting;
+    };
+    let Ok(data) = unb64(body) else {
+        return Opened::WrongKey;
+    };
+    match open(key, &data, &ad(name)) {
+        Ok(p) => {
+            let p = Zeroizing::new(p);
+            match std::str::from_utf8(&p) {
+                Ok(t) => Opened::Plain(Zeroizing::new(t.to_string())),
+                Err(_) => Opened::WrongKey,
+            }
+        }
+        Err(_) => Opened::WrongKey,
+    }
+}
+
+/// The stored form of a secret: sealed when the platform gave a key,
+/// plain (as earlier builds kept it) otherwise.
+fn seal_value(store: &Store, name: &str, plain: &str) -> Result<String> {
+    match store.device_key().key() {
+        Some(key) => Ok(format!(
+            "{SEALED}{}",
+            b64(&seal(key, plain.as_bytes(), &ad(name))?)
+        )),
+        None => Ok(plain.to_string()),
+    }
+}
+
+/// Read a secret sync-state value. A sealed value with no key now is
+/// `KeyWaiting`; under another device's key, `MovedCopy`. Nothing is
+/// changed either way.
+pub fn get_secret(store: &Store, name: &str) -> Result<Option<Zeroizing<String>>> {
+    let Some(v) = store.sync_get(name)?.map(Zeroizing::new) else {
+        return Ok(None);
+    };
+    match open_value(store, name, &v) {
+        Opened::Plain(p) => Ok(Some(p)),
+        Opened::Waiting => Err(SyncError::KeyWaiting),
+        Opened::WrongKey => Err(SyncError::MovedCopy),
+    }
+}
+
+/// Write a secret sync-state value (sealed when there is a key).
+pub fn put_secret(store: &Store, name: &str, plain: &str) -> Result<()> {
+    let v = Zeroizing::new(seal_value(store, name, plain)?);
+    store.sync_set(name, &v)?;
+    Ok(())
+}
+
+/// Sync is set up here, its keys are sealed, and the platform could not
+/// give the key this time.
+pub(crate) fn waiting_for_key(store: &Store) -> Result<bool> {
+    if store.device_key().key().is_some() || !is_set_up(store)? {
+        return Ok(false);
+    }
+    for name in ["device_secret", "chain"] {
+        if store.sync_get(name)?.is_some_and(|v| is_sealed(&v)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The note about a copy from another device, until dismissed.
+pub fn moved_copy(store: &Store) -> Result<Option<MovedCopy>> {
+    get(store, MOVED_KEY)
+}
+
+pub(crate) fn dismiss_moved_copy(store: &Store) -> Result<()> {
+    store.sync_remove(MOVED_KEY)?;
+    Ok(())
+}
+
+/// Run once the platform has handed the store its device-local key (and
+/// again whenever it hands one over): seal what an earlier build left
+/// plain, or, when the sealed values do not open with this key, treat the
+/// database as a copy from another device.
+///
+/// Without a key (`NotUsed`, `NotNow`) nothing is read or changed: only a
+/// key that is really there and really does not open the values may lead
+/// to removing them (review SH-1, point 5).
+pub fn settle_device_key(store: &Store) -> Result<DeviceKeyOutcome> {
+    let DeviceKey::Key(_) = store.device_key() else {
+        return Ok(DeviceKeyOutcome::Nothing);
+    };
+    let mut plain: Vec<(&str, Zeroizing<String>)> = Vec::new();
+    let mut wrong = false;
+    for name in SECRET_KEYS {
+        let Some(v) = store.sync_get(name)?.map(Zeroizing::new) else {
+            continue;
+        };
+        match open_value(store, name, &v) {
+            Opened::Plain(p) if !is_sealed(&v) => plain.push((name, p)),
+            Opened::Plain(_) => {}
+            Opened::WrongKey => wrong = true,
+            Opened::Waiting => unreachable!("a key is set"),
+        }
+    }
+    if wrong {
+        // The household's data stays; this device keeps no identity and
+        // no sync settings, so nothing half-works. The note says which
+        // server it was, when the settings were readable.
+        let server = get::<SyncConfig>(store, "config")
+            .ok()
+            .flatten()
+            .map(|c| c.server);
+        let had_sync = store.sync_get("config")?.is_some();
+        crate::client::forget_state(store)?;
+        if had_sync {
+            store.sync_set(
+                MOVED_KEY,
+                &put(&MovedCopy {
+                    at_ms: store.now().as_millisecond().max(0) as u64,
+                    server,
+                }),
+            )?;
+        }
+        return Ok(DeviceKeyOutcome::MovedCopy);
+    }
+    if plain.is_empty() {
+        return Ok(DeviceKeyOutcome::Nothing);
+    }
+    // An earlier build's plain values: seal them in one transaction, with
+    // the old bytes zeroed in the file (`secure_delete`) and pushed out of
+    // the write-ahead log.
+    let sealed: Vec<(&str, Zeroizing<String>)> = plain
+        .iter()
+        .map(|(n, p)| Ok((*n, Zeroizing::new(seal_value(store, n, p)?))))
+        .collect::<Result<_>>()?;
+    let pairs: Vec<(&str, &str)> = sealed.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    store.sync_set_many(&pairs)?;
+    store.sync_scrub();
+    Ok(DeviceKeyOutcome::Sealed(sealed.len()))
+}
+
 impl State {
     pub fn load(store: &Store) -> Result<State> {
         let config: SyncConfig = get(store, "config")?.ok_or(SyncError::NotSetUp)?;
-        let secret_b64: Zeroizing<String> = Zeroizing::new(
-            store
-                .sync_get("device_secret")?
-                .ok_or(SyncError::NotSetUp)?,
-        );
+        let secret_b64 = get_secret(store, "device_secret")?.ok_or(SyncError::NotSetUp)?;
         let secret = DeviceSecret::from_bytes(&Zeroizing::new(unb64(&secret_b64)?))?;
-        let chain_b64: Zeroizing<String> =
-            Zeroizing::new(store.sync_get("chain")?.ok_or(SyncError::NotSetUp)?);
+        let chain_b64 = get_secret(store, "chain")?.ok_or(SyncError::NotSetUp)?;
         let chain = KeyChain::from_bytes(&Zeroizing::new(unb64(&chain_b64)?))?;
         let rosters: Vec<SignedRoster> = get(store, "rosters")?.ok_or(SyncError::NotSetUp)?;
         // Re-check what we stored: a damaged or edited file is refused.
@@ -202,8 +408,16 @@ impl State {
 
     /// Write everything (one transaction).
     pub fn save(&self, store: &Store) -> Result<()> {
-        let secret = Zeroizing::new(b64(&self.secret.to_bytes()));
-        let chain = Zeroizing::new(b64(&self.chain.to_bytes()));
+        let secret = Zeroizing::new(seal_value(
+            store,
+            "device_secret",
+            &Zeroizing::new(b64(&self.secret.to_bytes())),
+        )?);
+        let chain = Zeroizing::new(seal_value(
+            store,
+            "chain",
+            &Zeroizing::new(b64(&self.chain.to_bytes())),
+        )?);
         let config = put(&self.config);
         let rosters = put(&self.rosters);
         let cursor = put(&self.cursor);

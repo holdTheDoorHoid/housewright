@@ -46,7 +46,7 @@ addresses, codes and anything you type.
 | Your plan: trial, paid, ended; dates; extra storage bought | To provide the service | Until you delete your account |
 | Billing references from our payment provider (a customer and subscription number), never your card | To match payments to your household | Until you delete your account; the payment provider keeps its own records (below) |
 | How much encrypted data your household stores, how many devices it has, and when they connect | To enforce storage limits and run the service | While the household is hosted |
-| The internet address a request comes from | To limit abuse (rate limits) | Not stored; held in memory for minutes |
+| The internet address a request comes from | To limit abuse (rate limits) | Held in memory for minutes. For limits that must last a day (how many sign-in e-mails one network or address has caused), we keep a keyed hash of the address (or of its network: the first three parts of an IPv4 address, the first three groups of an IPv6 one), with a sign-in request for up to an hour and in counters for two days. The key is kept apart from the databases and the backups, so the stored hash cannot be turned back into the address by trying addresses. These records are not in backups. |
 | Counts of texts sent and labels read each month | To count your included allowance | 13 months |
 
 We cannot see which device belongs to whom, what changed, or when you
@@ -66,9 +66,11 @@ services that deliver messages for us keep their own records of messages
 they sent (the recipient and the text, which includes a task title if you
 chose titles) for their own periods: Postmark about
 {{POSTMARK_RETENTION_DAYS}} days (we set the shortest it offers), Twilio
-about {{TWILIO_RETENTION_DAYS}} days. We also keep, for a day or two,
-counts of codes sent to each address or number (as a one-way hash, not
-the address) to stop the service being used to message strangers.
+about {{TWILIO_RETENTION_DAYS}} days. We also keep, for a day or two, counts
+of codes sent to each address or number, and of sign-in e-mails and wrong
+codes per mailbox, as a keyed hash (not the address itself). To allow one free
+trial per mailbox, we keep a keyed hash of each mailbox that has had a trial,
+also after the account is deleted.
 
 ## Who else processes data for us
 

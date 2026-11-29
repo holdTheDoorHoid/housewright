@@ -183,15 +183,19 @@ pub fn prepare(
         .collect();
     let mut doc = doc.clone();
     for s in &mut doc.sections {
+        let mut missing = 0;
         for b in &mut s.blocks {
             match b {
                 doc::Block::Photos { photos } | doc::Block::Emergency { photos, .. } => {
+                    let before = photos.len();
                     photos.retain(|p| images.contains_key(&p.file));
+                    missing += before - photos.len();
                 }
                 doc::Block::Inventory { entries } => {
                     for e in entries {
                         if e.photo.as_ref().is_some_and(|f| !images.contains_key(f)) {
                             e.photo = None;
+                            missing += 1;
                         }
                     }
                 }
@@ -200,6 +204,13 @@ pub fn prepare(
         }
         s.blocks
             .retain(|b| !matches!(b, doc::Block::Photos { photos } if photos.is_empty()));
+        // Say so where the photos would have been (CO-7), so a missing
+        // photo is noticed rather than silently absent.
+        if missing > 0 {
+            s.blocks.push(doc::Block::Note {
+                text: missing_photos_note(missing),
+            });
+        }
     }
     let files = doc
         .photo_files()
@@ -216,6 +227,17 @@ pub fn prepare(
             printed_on: printed,
             sections,
         },
+    }
+}
+
+/// The note printed in a section whose photos could not all be printed.
+pub fn missing_photos_note(n: usize) -> String {
+    if n == 1 {
+        "1 photo in this section could not be printed: its file is not on this device yet, or is damaged.".into()
+    } else {
+        format!(
+            "{n} photos in this section could not be printed: their files are not on this device yet, or are damaged."
+        )
     }
 }
 

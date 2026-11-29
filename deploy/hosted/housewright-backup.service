@@ -23,6 +23,36 @@ ExecStartPre=/usr/bin/rm -rf /var/backups/housewright/snapshot
 ExecStartPre=/usr/local/bin/housewright-server snapshot --data-dir /var/lib/housewright --out /var/backups/housewright/snapshot
 ExecStart=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password backup --tag housewright /var/backups/housewright/snapshot /var/lib/housewright/blobs
 ExecStartPost=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
-ExecStartPost=/usr/bin/rm -rf /var/backups/housewright/snapshot
+# Always removed, also when a step above failed (review HO-16):
+# ExecStartPost does not run after a failure, ExecStopPost does.
+ExecStopPost=/usr/bin/rm -rf /var/backups/housewright/snapshot
 Nice=10
 IOSchedulingClass=idle
+# Review HO-16: root, but boxed in. Everything is read-only except the
+# snapshot folder, restic's cache, and the data folder (SQLite needs to
+# write its shared-memory file to read a database in WAL mode while the
+# server runs; the snapshot changes nothing else there).
+ProtectSystem=strict
+ReadWritePaths=/var/backups/housewright /var/lib/housewright
+CacheDirectory=restic
+Environment=RESTIC_CACHE_DIR=/var/cache/restic
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Not validated here: run `systemd-analyze verify` and one real backup
+# (docs/GO-LIVE.md, step 9) after changing this file.

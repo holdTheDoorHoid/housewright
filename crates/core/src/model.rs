@@ -255,6 +255,12 @@ impl EntityKind {
 
     /// Whether a tombstone may hide this kind. Completions are never deleted;
     /// a mistaken one is voided by a later completion record instead.
+    ///
+    /// The household, its members and its properties are never deleted
+    /// either: the app has no command that deletes them, and every screen
+    /// needs them, so a tombstone for one (from a faulty or hostile device)
+    /// would stop the app working for everyone. The rule depends only on
+    /// the operation's kind, so every device ignores the same tombstones.
     pub fn deletable(self) -> bool {
         !matches!(
             self,
@@ -264,6 +270,20 @@ impl EntityKind {
                 | EntityKind::CompletionDetail
                 | EntityKind::BinderPrint
                 | EntityKind::LinkReply
+                | EntityKind::Household
+                | EntityKind::Member
+                | EntityKind::Property
+        )
+    }
+
+    /// The kinds every screen depends on, read leniently: a record of one
+    /// of these whose fields no longer decode (a wrong type from a faulty
+    /// or newer device) reads with defaults for the bad fields instead of
+    /// disappearing (see [`crate::store::Store::get`]).
+    pub fn read_leniently(self) -> bool {
+        matches!(
+            self,
+            EntityKind::Household | EntityKind::Member | EntityKind::Property
         )
     }
 }
@@ -908,6 +928,15 @@ pub enum AttachmentKind {
     Other,
 }
 
+/// The media types an attachment may have: exactly the ones the app's own
+/// `attach` command and manual download make (a photo is always re-encoded
+/// as JPEG; a document must be a PDF). Anything else, from sync or a file,
+/// is refused (review finding WE-1): the web app opens a file by its stored
+/// type, so `text/html` there would be a page in the app's own origin.
+/// Adding a type here needs every device updated first: an older device
+/// refuses records of a type it does not know.
+pub const ATTACHMENT_MEDIA_TYPES: [&str; 2] = ["image/jpeg", "application/pdf"];
+
 /// A file, by content hash only. Phase 1 stores no file bytes (D-17: files
 /// will live encrypted beside the database).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -943,16 +972,16 @@ pub struct Attachment {
 entity!(Attachment, Attachment);
 
 impl Attachment {
+    /// The same check every device applies to an attachment record that
+    /// arrives by sync or import ([`crate::oplog::attachment_problem`]).
     pub fn validate(&self) -> Result<(), String> {
-        if !crate::blobs::is_hash(&self.sha256)
-            || self
-                .thumb_sha256
-                .as_deref()
-                .is_some_and(|t| !crate::blobs::is_hash(t))
-        {
-            return Err("sha256 must be 64 lowercase hex characters".into());
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(m)) => match crate::oplog::attachment_problem(&m) {
+                Some(p) => Err(p),
+                None => Ok(()),
+            },
+            _ => Err("an attachment did not serialise to an object".into()),
         }
-        Ok(())
     }
 }
 

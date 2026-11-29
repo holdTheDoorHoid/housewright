@@ -159,6 +159,7 @@ impl SyncClient {
             commit: hex(&commitment(&r)),
             household_name: store.household()?.name,
             expires_ms,
+            household: store.meta("household_id")?,
         };
         let sealed = code.seal(
             Part::Offer,
@@ -274,12 +275,15 @@ impl SyncClient {
                 Ok(PairState::Compare {
                     other_confirmed,
                     safety_number: safety_number(&id, &inv.r, &st.secret.public(), &j.device),
-                    other_name: j.label.clone(),
+                    // As typed on the other device, made safe to show
+                    // (review SY-7).
+                    other_name: housewright_core::landlord::clean_text(&j.label, 64, false),
                 })
             }
             "accepted" => Ok(PairState::Done),
-            other => Ok(PairState::Failed {
-                reason: format!("Unexpected invitation state '{other}'."),
+            // Not the server's word (review SY-7).
+            _ => Ok(PairState::Failed {
+                reason: "The sync server answered in a way this app doesn't understand.".into(),
             }),
         }
     }
@@ -362,7 +366,12 @@ impl SyncClient {
                 member: inv.member.clone(),
                 role: inv.role,
                 added_in: next.version,
-                label: seal_label(&chain, latest.space, joiner.device.id, &joiner.label)?,
+                label: seal_label(
+                    &chain,
+                    latest.space,
+                    joiner.device.id,
+                    &housewright_core::landlord::clean_text(&joiner.label, 64, false),
+                )?,
             });
             next.sort();
             match self.publish_roster(store, &mut st, next, &chain, None, Some(id.clone()), None) {
@@ -661,6 +670,12 @@ impl SyncClient {
             },
         };
         st.save(store)?;
+        // The household the inviting device named, for the first sync to
+        // adopt (review finding CO-1). An offer from an older build has
+        // none; the first sync then chooses by merge order, as before.
+        if let Some(h) = &j.offer.household {
+            store.sync_set(crate::client::ADOPT_KEY, h)?;
+        }
         let _ = unhex_array::<16>;
         let _ = &j.label;
         self.sync(store, blobs)

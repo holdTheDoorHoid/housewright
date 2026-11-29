@@ -50,6 +50,26 @@ function saved(link) {
   }
 }
 
+// The newest manifest version this browser has seen for the link, so the
+// server cannot quietly serve an older one (review CR-3).
+function seenVersion(link) {
+  try {
+    const v = Number(localStorage.getItem(storeKey(link) + '-version'));
+    return Number.isSafeInteger(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function noteVersion(link, version) {
+  try {
+    const seen = seenVersion(link);
+    if (seen === null || version > seen) localStorage.setItem(storeKey(link) + '-version', String(version));
+  } catch {
+    /* private browsing: nothing kept */
+  }
+}
+
 function save(link, list) {
   try {
     localStorage.setItem(storeKey(link), JSON.stringify(list.slice(-20)));
@@ -402,7 +422,13 @@ async function start() {
   try {
     link = await lc.openLink(token);
   } catch {
-    fail('This link is not complete', 'Part of the link seems to be missing. Open the whole link you were given, or scan the code again.');
+    // A link from a test version of the app, made before manifests were
+    // signed, is exactly as long as the secret alone.
+    if (/^[A-Za-z0-9_-]{43}$/.test(token.trim())) {
+      fail('This link does not work', 'It was made by an earlier version of the app. Ask for a new one.');
+    } else {
+      fail('This link is not complete', 'Part of the link seems to be missing. Open the whole link you were given, or scan the code again.');
+    }
     return;
   }
   let r;
@@ -420,13 +446,28 @@ async function start() {
     fail('This link does not work', 'Check you have the whole link, or ask for a new one.');
     return;
   }
+  // Nothing from the manifest is used unless it is signed by the key the
+  // link names (lc.openManifest checks that before it returns anything).
   let m;
+  let version;
   try {
-    m = await lc.openManifest(link, lc.unb64u(r.body.manifest));
+    ({ manifest: m, version } = await lc.openManifest(link, lc.unb64u(r.body.manifest)));
   } catch {
     fail('This link does not work', 'Check you have the whole link, or ask for a new one.');
     return;
   }
+  if (!m || typeof m !== 'object' || (m.kind !== 'report' && m.kind !== 'job') || typeof m.pk !== 'string') {
+    fail('This link does not work', 'Check you have the whole link, or ask for a new one.');
+    return;
+  }
+  if (lc.isRollback(seenVersion(link), version)) {
+    fail(
+      'This page is out of date',
+      'The server sent an older copy of this page than this browser has already seen, so it is not shown. Try again later, or contact them another way.',
+    );
+    return;
+  }
+  noteVersion(link, version);
   link.kind = m.kind;
   clear();
   const title = String(m.title || '');

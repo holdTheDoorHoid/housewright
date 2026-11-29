@@ -1,4 +1,26 @@
 # Housewright hosting (D-219). Caddy gets and renews the certificate.
+#
+# Not validated here (no Caddy on the build machine): run
+# `caddy validate --config /etc/caddy/Caddyfile` before reloading.
+{
+	servers {
+		# Review HO-16 (and the server review's SV-3 hand-off). Headers
+		# must arrive within 10 s. read_body is the whole request
+		# including its body, so it stays above the slowest upload the
+		# server itself allows (26 MB at 64 kbit/s, about 55 minutes);
+		# the server's own 30 s idle limit cuts stalled bodies sooner.
+		# No write timeout: a household's full download can take hours,
+		# and the server ends one whose reader stops (60 s) itself. Idle
+		# kept-alive connections close after 2 minutes. Connections at
+		# once per address are capped by nftables (nftables.conf).
+		timeouts {
+			read_header 10s
+			read_body 65m
+			idle 2m
+		}
+	}
+}
+
 {{HOSTING_DOMAIN}} {
 	encode zstd gzip
 	# The tenant page sets its own strict CSP; add nothing that loosens it.
@@ -9,6 +31,15 @@
 	request_body {
 		max_size 30MB
 	}
+	# Optional, defence in depth (review HO-1): only Paddle's published
+	# webhook addresses may reach the webhook (the server checks every
+	# signature first anyway). Fill in Paddle's current list for the
+	# environment in use (docs/GO-LIVE.md) before uncommenting.
+	# @webhook_elsewhere {
+	# 	path /v1/billing/webhook
+	# 	not remote_ip {{PADDLE_WEBHOOK_ADDRESSES}}
+	# }
+	# respond @webhook_elsewhere 403
 	reverse_proxy 127.0.0.1:8787
 	log {
 		output file /var/log/caddy/access.log {

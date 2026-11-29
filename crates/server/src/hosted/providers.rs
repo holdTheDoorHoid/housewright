@@ -112,6 +112,17 @@ pub enum BillingKind {
         what: String,
         quantity: u32,
     },
+    /// A refund, credit or chargeback on a transaction (review HO-13).
+    Adjustment {
+        transaction: String,
+        /// `refund`, `credit`, `chargeback`, `chargeback_reverse`, ...
+        action: String,
+        /// `approved`, `pending_approval`, `rejected`, `reversed`.
+        status: String,
+    },
+    /// Signed and understood, but not applied: written to
+    /// `billing_flags` for the operator (review HO-13).
+    Refused(String),
     Ignored,
 }
 
@@ -140,8 +151,15 @@ pub trait Billing: Send + Sync {
     /// (`active`, `past_due`, `canceled`, `paused`, ...), for when the
     /// server's record may be stale (review L3).
     fn subscription_status(&self, subscription: &str) -> Result<String, String>;
-    /// An address for the customer's own billing page (cards, invoices).
-    fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String>;
+    /// The payment service's customer for this account's verified e-mail
+    /// address, made if there is none (review HO-4). Every checkout names
+    /// it, so the person paying never types an address the payment
+    /// service could match to someone else's customer.
+    fn customer(&self, email: &str) -> Result<String, String>;
+    /// An address for the household's own subscription at the payment
+    /// service (its payment method; review HO-4: never the customer's
+    /// whole account page).
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String>;
     /// Cancel at the end of the period, or now (account deletion).
     fn cancel(&self, subscription: &str, now: bool) -> Result<(), String>;
     /// Take back a scheduled cancellation.
@@ -155,6 +173,19 @@ pub trait Billing: Send + Sync {
         body: &[u8],
         now_ms: u64,
     ) -> Result<BillingEvent, WebhookError>;
+    /// The payment service's own record of a subscription, read the way
+    /// an event about it would be, and the transactions billed on it
+    /// (review HO-1). Used when an event names a subscription the server
+    /// has no record of (its `subscription.created` was lost), and by the
+    /// daily check for checkouts that never became a plan. `None`: the
+    /// payment service does not know it.
+    fn lookup_subscription(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<(BillingEvent, Vec<String>)>, String>;
+    /// The subscription a checkout's transaction created, if it has
+    /// (review HO-1).
+    fn subscription_of(&self, transaction: &str) -> Result<Option<String>, String>;
 }
 
 /// Every provider the hosted server uses.
@@ -167,6 +198,8 @@ pub struct Providers {
     pub labels: Arc<dyn Labels>,
     /// What the fakes recorded (tests read it).
     pub outbox: Outbox,
+    /// What the fake payment service knows (tests fill it; unused by Paddle).
+    pub book: FakeBook,
 }
 
 // -- the fakes --------------------------------------------------------------
@@ -184,6 +217,9 @@ pub struct OutboxItem {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reference: String,
 }
+
+/// Items the fakes keep in memory; older ones are dropped.
+const OUTBOX_MAX: usize = 10_000;
 
 /// What the fake providers would have sent.
 #[derive(Clone, Default)]
@@ -213,10 +249,13 @@ impl Outbox {
         {
             let _ = writeln!(fh, "{}", serde_json::to_string(&item).unwrap_or_default());
         }
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(item);
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        // Bounded (review HO-15): a test server left running must not
+        // grow without end, and its mail holds sign-in links.
+        if items.len() >= OUTBOX_MAX {
+            items.drain(..OUTBOX_MAX / 10);
+        }
+        items.push(item);
     }
 
     pub fn items(&self) -> Vec<OutboxItem> {
@@ -294,6 +333,74 @@ impl Labels for FakeLabels {
     }
 }
 
+/// Paddle's `data` object for a subscription, and its transaction ids.
+type FakeSubscription = (Value, Vec<String>);
+
+/// What the fake payment service "knows" besides what it was asked to do:
+/// subscriptions and the transactions billed on them, as Paddle's API
+/// would return them. Tests fill it to stand for payments whose webhook
+/// never arrived (review HO-1).
+#[derive(Clone, Default)]
+pub struct FakeBook {
+    /// Subscription id to (Paddle's `data` object, transaction ids).
+    subscriptions: Arc<Mutex<std::collections::HashMap<String, FakeSubscription>>>,
+    /// E-mail address to customer id.
+    customers: Arc<Mutex<std::collections::HashMap<String, String>>>,
+}
+
+impl FakeBook {
+    /// Record a subscription as Paddle's `GET /subscriptions/{id}` would
+    /// return its `data`, with the transactions billed on it.
+    pub fn set_subscription(&self, data: Value, transactions: Vec<String>) {
+        let id = data["id"].as_str().unwrap_or("").to_string();
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (data, transactions));
+    }
+
+    fn get(&self, id: &str) -> Option<(Value, Vec<String>)> {
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// The customer for an address, made on first use (as Paddle would).
+    pub fn customer_for(&self, email: &str) -> String {
+        self.customers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(email.to_string())
+            .or_insert_with(|| format!("ctm_test_{}", super::random_hex::<8>()))
+            .clone()
+    }
+
+    fn of_transaction(&self, txn: &str) -> Option<String> {
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(_, (_, t))| t.iter().any(|x| x == txn))
+            .map(|(id, _)| id.clone())
+    }
+}
+
+/// A subscription record from the payment service read as an event
+/// (`occurred_at` is when Paddle last changed it), so it goes through
+/// exactly the same checks as a webhook.
+pub fn subscription_record(data: &Value, prices: &PaddlePrices) -> Result<BillingEvent, String> {
+    let id = data["id"].as_str().unwrap_or("");
+    let v = json!({
+        "event_id": format!("lookup:{id}"),
+        "event_type": "subscription.lookup",
+        "occurred_at": data["updated_at"],
+        "data": data,
+    });
+    paddle_event(v.to_string().as_bytes(), prices).map_err(|e| format!("{e:?}"))
+}
+
 /// Paddle's webhook format with a local secret; checkout and portal
 /// addresses point at a test page on this server. Nothing is charged.
 pub struct FakeBilling {
@@ -301,10 +408,14 @@ pub struct FakeBilling {
     pub secret: Vec<u8>,
     pub public_url: String,
     pub prices: PaddlePrices,
+    pub book: FakeBook,
 }
 
 impl Billing for FakeBilling {
     fn checkout(&self, p: &CheckoutParams<'_>) -> Result<Checkout, String> {
+        if p.customer.is_none() {
+            return Err("no customer for this checkout".into());
+        }
         let reference = format!("txn_test_{}", super::random_hex::<12>());
         let mut it = item("billing", p.household, "checkout", p.what, &[]);
         it.reference = reference.clone();
@@ -327,9 +438,14 @@ impl Billing for FakeBilling {
             "active".into()
         })
     }
-    fn portal(&self, customer: &str, _s: Option<&str>) -> Result<String, String> {
+    fn customer(&self, email: &str) -> Result<String, String> {
+        let c = self.book.customer_for(email);
+        self.outbox.push(item("billing", &c, "customer", "", &[]));
+        Ok(c)
+    }
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String> {
         self.outbox
-            .push(item("billing", customer, "portal", "", &[]));
+            .push(item("billing", customer, "portal", subscription, &[]));
         Ok(format!(
             "{}/a/test-checkout#portal",
             self.public_url.trim_end_matches('/')
@@ -371,6 +487,18 @@ impl Billing for FakeBilling {
     ) -> Result<BillingEvent, WebhookError> {
         paddle_verify(&self.secret, sig, body, now)?;
         paddle_event(body, &self.prices)
+    }
+    fn lookup_subscription(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<(BillingEvent, Vec<String>)>, String> {
+        match self.book.get(subscription) {
+            Some((data, txns)) => Ok(Some((subscription_record(&data, &self.prices)?, txns))),
+            None => Ok(None),
+        }
+    }
+    fn subscription_of(&self, transaction: &str) -> Result<Option<String>, String> {
+        Ok(self.book.of_transaction(transaction))
     }
 }
 
@@ -536,6 +664,32 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
             blocks,
             ends_ms,
         }
+    } else if kind == "transaction.completed"
+        && items.len() != 1
+        && items
+            .iter()
+            .any(|(p, _)| !p.is_empty() && (*p == prices.texts || *p == prices.labels))
+    {
+        // A top-up must be a transaction of its own: one item, one kind
+        // (review HO-13). The server's checkouts always are.
+        BillingKind::Refused(format!(
+            "a top-up transaction ({}) with {} items; nothing was credited",
+            d["id"].as_str().unwrap_or("?"),
+            items.len()
+        ))
+    } else if kind.starts_with("adjustment.") {
+        match (
+            d["transaction_id"].as_str(),
+            d["action"].as_str(),
+            d["status"].as_str(),
+        ) {
+            (Some(t), Some(a), Some(st)) => BillingKind::Adjustment {
+                transaction: t.to_string(),
+                action: a.to_string(),
+                status: st.to_string(),
+            },
+            _ => BillingKind::Ignored,
+        }
     } else if kind == "transaction.completed" {
         let mut what = None;
         let mut quantity = 0;
@@ -642,6 +796,38 @@ impl Paddle {
         }
         serde_json::from_slice(&b).map_err(|_| "Paddle sent something unexpected".into())
     }
+
+    /// A `GET`; `None` when Paddle answers 404 (it does not know the id).
+    fn get(&self, path_and_query: &str) -> Result<Option<Value>, String> {
+        let (status, b) = send(
+            &self.agent,
+            "GET",
+            &format!("{}{path_and_query}", self.base),
+            &[("authorization", format!("Bearer {}", self.key))],
+            None,
+        )?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("Paddle answered HTTP {status}"));
+        }
+        serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|_| "Paddle sent something unexpected".into())
+    }
+}
+
+/// Percent-encode one URL query or form value.
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 impl Billing for Paddle {
@@ -658,10 +844,13 @@ impl Billing for Paddle {
             "custom_data": {"household": p.household},
             "collection_mode": "automatic",
         });
-        if let Some(c) = p.customer {
-            body["customer_id"] = json!(c);
+        // Always the household's own customer, made by the server from
+        // the account's verified address (review HO-4).
+        match p.customer {
+            Some(c) => body["customer_id"] = json!(c),
+            None => return Err("no customer for this checkout".into()),
         }
-        let _ = p.email; // Paddle's checkout asks for the e-mail itself.
+        let _ = p.email; // The customer already carries it.
         let v = self.call("POST", "/transactions", body)?;
         let url = v["data"]["checkout"]["url"]
             .as_str()
@@ -693,20 +882,37 @@ impl Billing for Paddle {
             .map(str::to_string)
             .ok_or_else(|| "Paddle gave no status".into())
     }
-    fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String> {
-        let body = match subscription {
-            Some(s) => json!({"subscription_ids": [s]}),
-            None => json!({}),
-        };
+    /// Written from Paddle Billing's API reference; never run yet.
+    fn customer(&self, email: &str) -> Result<String, String> {
+        if let Some(v) = self.get(&format!("/customers?email={}", pct(email)))?
+            && let Some(id) = v["data"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|c| c["id"].as_str())
+        {
+            return Ok(id.to_string());
+        }
+        let v = self.call("POST", "/customers", json!({"email": email}))?;
+        v["data"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Paddle gave no customer id".into())
+    }
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String> {
         let v = self.call(
             "POST",
             &format!("/customers/{customer}/portal-sessions"),
-            body,
+            json!({"subscription_ids": [subscription]}),
         )?;
-        v["data"]["urls"]["general"]["overview"]
-            .as_str()
+        // The subscription's own page (its payment method), never
+        // `urls.general.overview`, which is the customer's whole account
+        // (review HO-4).
+        v["data"]["urls"]["subscriptions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["id"].as_str() == Some(subscription)))
+            .and_then(|x| x["update_subscription_payment_method"].as_str())
             .map(str::to_string)
-            .ok_or_else(|| "Paddle gave no portal address".into())
+            .ok_or_else(|| "Paddle gave no portal address for this subscription".into())
     }
     fn cancel(&self, subscription: &str, now: bool) -> Result<(), String> {
         self.call(
@@ -750,6 +956,50 @@ impl Billing for Paddle {
         paddle_verify(&self.secret, sig, body, now)?;
         paddle_event(body, &self.prices)
     }
+    /// Written from Paddle Billing's API reference (`GET
+    /// /subscriptions/{id}`, `GET /transactions?subscription_id=`); never
+    /// run against Paddle yet (review HO-1; GO-LIVE sandbox check).
+    fn lookup_subscription(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<(BillingEvent, Vec<String>)>, String> {
+        if !id_ok(subscription) {
+            return Ok(None);
+        }
+        let Some(v) = self.get(&format!("/subscriptions/{subscription}"))? else {
+            return Ok(None);
+        };
+        let ev = subscription_record(&v["data"], &self.prices)?;
+        let txns = self
+            .get(&format!(
+                "/transactions?subscription_id={}&per_page=30",
+                pct(subscription)
+            ))?
+            .and_then(|t| t["data"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t["id"].as_str().map(str::to_string))
+            .collect();
+        Ok(Some((ev, txns)))
+    }
+    /// `GET /transactions/{id}`, its `subscription_id` (never run yet).
+    fn subscription_of(&self, transaction: &str) -> Result<Option<String>, String> {
+        if !id_ok(transaction) {
+            return Ok(None);
+        }
+        Ok(self
+            .get(&format!("/transactions/{transaction}"))?
+            .and_then(|v| v["data"]["subscription_id"].as_str().map(str::to_string)))
+    }
+}
+
+/// A Paddle id as it may appear in a request path (`sub_01h...`).
+fn id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 // -- Postmark, Twilio, Web Push, Claude ---------------------------------------
@@ -828,19 +1078,9 @@ impl Twilio {
 }
 
 fn form(pairs: &[(&str, &str)]) -> String {
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    };
     pairs
         .iter()
-        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .map(|(k, v)| format!("{}={}", pct(k), pct(v)))
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -1060,6 +1300,7 @@ pub fn parse_claude(b: &[u8]) -> Result<LabelDraft, String> {
 /// Build the providers a settings file names.
 pub fn build(c: &HostedConfig, vapid: Option<Arc<Vapid>>) -> Result<Providers, String> {
     let outbox = Outbox::new(c.providers.outbox.clone());
+    let book = FakeBook::default();
     let fake_secret = || -> Result<Vec<u8>, String> {
         // A local test secret: from the configured file when there is one
         // (so a test harness can sign webhooks), else made up now.
@@ -1081,6 +1322,7 @@ pub fn build(c: &HostedConfig, vapid: Option<Arc<Vapid>>) -> Result<Providers, S
             secret: fake_secret()?,
             public_url: c.public_url.clone(),
             prices: PaddlePrices::from_config(c),
+            book: book.clone(),
         }),
         "paddle" => Arc::new(Paddle::new(c)?),
         o => return Err(format!("unknown billing provider {o}")),
@@ -1113,6 +1355,7 @@ pub fn build(c: &HostedConfig, vapid: Option<Arc<Vapid>>) -> Result<Providers, S
         push,
         labels,
         outbox,
+        book,
     })
 }
 

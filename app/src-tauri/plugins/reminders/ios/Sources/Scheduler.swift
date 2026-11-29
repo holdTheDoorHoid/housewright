@@ -47,7 +47,7 @@ enum Scheduler {
     static func content(_ r: PlannedReminder) -> UNMutableNotificationContent {
         let c = UNMutableNotificationContent()
         c.title = r.displayTitle
-        c.body = r.body
+        c.body = r.displayBody
         c.sound = .default
         c.categoryIdentifier = Plan.category(for: r)
         c.threadIdentifier = r.taskId

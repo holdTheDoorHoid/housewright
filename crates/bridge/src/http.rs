@@ -49,25 +49,86 @@ pub fn token_matches(expected_hash: &[u8; 32], presented: &str) -> bool {
     bool::from(h.ct_eq(expected_hash))
 }
 
+/// Make the data folder (and any missing parents) so that only its owner
+/// can enter it, with no moment when it is open to others; an existing
+/// one is tightened. It holds the household's keys (D-95) and the token.
+pub fn private_dir(dir: &Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+        .map_err(|e| format!("data folder {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("data folder {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// A warning when the token file can be read by other users of this
+/// computer (made by an older version, or changed by hand).
+pub fn token_file_warning(p: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p).ok()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Some(format!(
+                "warning: {} could be read by other users of this computer (mode {:o}). It is now private, but someone may have copied it: delete the file and restart the bridge to make a new token, then enter the new one in Home Assistant.",
+                p.display(),
+                mode & 0o777
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    None
+}
+
 /// The token kept in the data folder (`api-token`), made on first use:
-/// 32 random bytes as Base32. Only the folder's owner can read it.
+/// 30 random bytes as Base32. The file is created readable by its owner
+/// only (never with the umask first).
 pub fn stored_token(dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("data folder: {e}"))?;
+    private_dir(dir)?;
     let p = dir.join("api-token");
     if let Ok(t) = std::fs::read_to_string(&p) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
+            if let Some(w) = token_file_warning(&p) {
+                eprintln!("housewright-bridge: {w}");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| format!("the token file: {e}"))?;
+                }
+            }
             return Ok(t);
         }
+        // Too short to be ours: replace it.
+        std::fs::remove_file(&p).map_err(|e| format!("the token file: {e}"))?;
     }
-    let raw = housewright_crypto::primitives::random::<32>().map_err(|e| e.to_string())?;
+    // 30 bytes: Base32 needs a multiple of 5 bits (240 bits, 48 letters).
+    let raw = housewright_crypto::primitives::random::<30>().map_err(|e| e.to_string())?;
     let t = housewright_crypto::encoding::base32(&raw);
-    std::fs::write(&p, format!("{t}\n")).map_err(|e| format!("writing the token: {e}"))?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
     }
+    let mut f = o.open(&p).map_err(|e| format!("writing the token: {e}"))?;
+    use std::io::Write;
+    f.write_all(format!("{t}\n").as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("writing the token: {e}"))?;
     Ok(t)
 }
 
@@ -86,6 +147,8 @@ impl IntoResponse for Failure {
             "not_found" => StatusCode::NOT_FOUND,
             "not_paired" | "not_initialized" => StatusCode::CONFLICT,
             "invalid" | "bad_request" => StatusCode::BAD_REQUEST,
+            // A limit on writes from Home Assistant (security review BR-2).
+            "too_many" => StatusCode::TOO_MANY_REQUESTS,
             "internal" => StatusCode::INTERNAL_SERVER_ERROR,
             // Sync's own codes: the server could not be reached, refused...
             _ => StatusCode::BAD_GATEWAY,
@@ -108,11 +171,20 @@ async fn with<T: Send + 'static>(
         f(&mut g)
     })
     .await
-    .map_err(|e| Failure(ApiError::internal(e.to_string())))?;
+    .map_err(join_failed)?;
     if changes && out.is_ok() {
         s.changed.notify_one();
     }
     Ok(Json(out?))
+}
+
+/// A request that failed inside the bridge (a panic). What went wrong goes
+/// to the log, never into the answer: a panic message can hold data.
+pub(crate) fn join_failed(e: tokio::task::JoinError) -> Failure {
+    eprintln!("housewright-bridge: a request failed inside the bridge: {e}");
+    Failure(ApiError::internal(
+        "Something went wrong inside the bridge. Its log has the details.".to_string(),
+    ))
 }
 
 async fn auth(State(s): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
@@ -268,6 +340,77 @@ pub fn router(s: Shared) -> Router {
         .with_state(s)
 }
 
+/// Limits for the local API's server.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Connections served at once; more wait until one closes.
+    pub max_connections: u32,
+    /// A connection that has not sent a whole request head in this time
+    /// (or sits idle this long between requests) is closed.
+    pub header_timeout: std::time::Duration,
+}
+
+impl Default for Limits {
+    /// Home Assistant uses a handful of connections and sends each
+    /// request at once; 64 and 30 seconds leave room for many times that.
+    fn default() -> Self {
+        Self {
+            max_connections: 64,
+            header_timeout: std::time::Duration::from_secs(30),
+        }
+    }
+}
+
+/// Serve `app` on `listener` (HTTP/1.1) until `shutdown` finishes, then
+/// give requests in progress a few seconds to end.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limits: Limits,
+    shutdown: impl std::future::Future<Output = ()> + Send,
+) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(
+        limits.max_connections.max(1) as usize
+    ));
+    tokio::pin!(shutdown);
+    loop {
+        let slot = tokio::select! {
+            s = slots.clone().acquire_owned() => match s {
+                Ok(s) => s,
+                Err(_) => break,
+            },
+            _ = &mut shutdown => break,
+        };
+        let stream = tokio::select! {
+            r = listener.accept() => match r {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    // Out of file handles and the like: wait a little.
+                    eprintln!("housewright-bridge: accepting a connection: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            _ = &mut shutdown => break,
+        };
+        let service = hyper_util::service::TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            let _slot = slot;
+            let mut b = hyper::server::conn::http1::Builder::new();
+            b.timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(limits.header_timeout);
+            let _ = b
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
+        });
+    }
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        slots.acquire_many(limits.max_connections.max(1)),
+    )
+    .await;
+}
+
 /// Sync every `every`, and soon after each change.
 pub async fn sync_loop(s: Shared, every: std::time::Duration) {
     loop {
@@ -283,5 +426,25 @@ pub async fn sync_loop(s: Shared, every: std::time::Duration) {
             b.lock().unwrap_or_else(|p| p.into_inner()).sync_quietly();
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    /// A panic's message stays in the log (security review BR-7).
+    #[tokio::test]
+    async fn a_panic_message_never_reaches_the_answer() {
+        let e = tokio::task::spawn_blocking(|| panic!("SECRET-IN-A-PANIC"))
+            .await
+            .unwrap_err();
+        let r = join_failed(e).into_response();
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(text.contains("internal"), "{text}");
     }
 }

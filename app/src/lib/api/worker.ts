@@ -15,6 +15,8 @@ import init, {
   has_ocr,
 } from '../../../../web/pkg/housewright_web.js';
 import type { FromWorker, ToWorker } from './protocol';
+import { MAX_SYNC_ANSWER } from '../limited';
+import { guardedRunner, isTrap } from './worker-guard';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -41,6 +43,10 @@ declare const self: DedicatedWorkerGlobalScope;
     throw String((e as Error)?.message ?? e);
   }
   if (x.status === 0) throw 'no answer from the server';
+  // A synchronous request cannot be stopped part way, so this is checked
+  // as soon as it arrives, before the bytes are copied or given to the core.
+  const got = (x.response as ArrayBuffer | null)?.byteLength ?? 0;
+  if (got > MAX_SYNC_ANSWER) throw 'the server sent more than expected';
   return {
     status: x.status,
     headers: x.getAllResponseHeaders(),
@@ -60,20 +66,26 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   run(e.data);
 };
 
-function run(m: ToWorker) {
+// Every call goes through `run`, which answers a failed call instead of
+// letting it escape and leave the page waiting (security review WE-4).
+const { run, fail } = guardedRunner(dispatch, post);
+
+function dispatch(m: ToWorker) {
   if (m.kind === 'upload') {
     if (m.cmd === 'read_label') {
       // Label reading needs the models; fetch them from the app's own
       // files the first time (never from anywhere else, D-74).
-      void ocrReady().then(
-        () => post({ type: 'result', id: m.id, text: call_upload(m.cmd, m.args, m.bytes) }),
-        (e) =>
-          post({
-            type: 'result',
-            id: m.id,
-            text: JSON.stringify({ error: { code: 'ocr_unavailable', message: String(e?.message ?? e) } }),
-          }),
-      );
+      void ocrReady()
+        .then(() => post({ type: 'result', id: m.id, text: call_upload(m.cmd, m.args, m.bytes) }))
+        .catch((e) =>
+          isTrap(e)
+            ? fail(m.id, e)
+            : post({
+                type: 'result',
+                id: m.id,
+                text: JSON.stringify({ error: { code: 'ocr_unavailable', message: String(e?.message ?? e) } }),
+              }),
+        );
       return;
     }
     post({ type: 'result', id: m.id, text: call_upload(m.cmd, m.args, m.bytes) });
@@ -81,6 +93,7 @@ function run(m: ToWorker) {
     void (m.cmd === 'binder_pdf' ? binderPdf(m.args) : otherPdf(m.cmd === 'insurance_pdf' ? 'insurance_bundle' : 'inspection_bundle', m.args)).then(
       (bytes) => self.postMessage({ type: 'bytes', id: m.id, bytes } satisfies FromWorker, [bytes.buffer]),
       (e) => {
+        if (isTrap(e)) return fail(m.id, e);
         const text = String(e?.message ?? e);
         post({
           type: 'result',
@@ -94,6 +107,7 @@ function run(m: ToWorker) {
       const bytes = call_download(m.cmd, m.args);
       self.postMessage({ type: 'bytes', id: m.id, bytes } satisfies FromWorker, [bytes.buffer]);
     } catch (e) {
+      if (isTrap(e)) return fail(m.id, e);
       post({ type: 'result', id: m.id, text: String(e) });
     }
   } else {

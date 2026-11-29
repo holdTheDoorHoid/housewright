@@ -118,6 +118,8 @@ export interface Today {
   recall_matches: number;
   /** Things with no model recorded that share a brand and kind with a recall (quiet cards). */
   recall_quiet: number;
+  /** Tasks left off because their status could not be worked out. */
+  skipped_tasks: number;
 }
 
 export interface CompletionInfo {
@@ -505,6 +507,9 @@ export interface LibraryStatus {
   checked_at: string | null;
   manifest_url: string;
   problems: number;
+  /** False while this version of the app trusts no library signing key
+   * (TL-1): no update can be accepted, so none is looked for. */
+  updates_available: boolean;
 }
 
 export interface LibraryCheck {
@@ -747,6 +752,8 @@ export interface Reminder {
   body: string;
   /** A notice opens this (`item/<id>`, `contractor/<id>`). */
   open?: string;
+  /** Set when this device hides reminder details on the lock screen: the only text shown there. */
+  public?: { title: string; body: string };
 }
 
 /** Answers to the home questions (core `Profile` without its id). Absent = not sure. */
@@ -969,6 +976,9 @@ export interface Commands {
   set_reminder_prefs: [{ member_id?: string; prefs: ReminderPrefs }, Member];
   reminder_plan: [{ horizon_days?: number }, Reminder[]];
   test_reminder: [{ task_id?: string; in_seconds?: number }, Reminder];
+  /** "Hide reminder details on the lock screen" (this device only; off by default). */
+  lock_screen_hidden: [None, boolean];
+  set_lock_screen_hidden: [{ hidden: boolean }, boolean];
   export: [None, { filename: string; json: string }];
   import: [{ json: string }, Status];
   climate_lookup: [{ zip: string }, ClimateInfo | null];
@@ -1114,6 +1124,8 @@ export interface Commands {
   sync_setup: [{ server: string; device_name: string; registration_token?: string }, RecoveryKeyOut];
   sync_confirm_recovery: [None, SyncStatus];
   sync_now: [None, { report: SyncReport; status: SyncStatus }];
+  /** One short step of a sync (review SY-1): call again until `done`. */
+  sync_step: [None, { done: boolean; report: SyncReport; status: SyncStatus }];
   sync_devices: [None, SyncDevice[]];
   sync_invite: [{ who: 'device' | 'person' | 'home_assistant'; name?: string; role?: Role }, Invitation];
   sync_invite_poll: [None, PairState];
@@ -1377,6 +1389,12 @@ export interface SyncStatus {
   /** Changes to the household's devices made on other devices. */
   notices: { at: string | null; text: string }[];
   warnings: string[];
+  /** Sync is on, but its sealed keys wait for this phone's own key storage
+   * (not unlocked since it started; SH-1). */
+  key_waiting: boolean;
+  /** This copy came from a backup or another phone, so sync was turned off
+   * here (SH-1). Shown until OK (`sync_dismiss_notices`). */
+  moved_copy: { text: string; server: string | null; at: string | null } | null;
 }
 
 export interface SyncReport {
@@ -1386,6 +1404,8 @@ export interface SyncReport {
   refused_future_ops: number;
   files_up: number;
   files_down: number;
+  /** This step (or sync) stopped at a clean point; more is to come. */
+  unfinished?: boolean;
 }
 
 export interface RecoveryKeyOut {
@@ -1667,6 +1687,9 @@ export interface LinkInfo {
   task_title: string | null;
   contractor_name: string | null;
   url: string | null;
+  /** Made by a test build before link pages were signed: it no longer
+   * opens and has to be made again. */
+  needs_remaking: boolean;
   qr_svg: string | null;
   created_at: string;
   expires: string;
@@ -1873,6 +1896,8 @@ export const COMMANDS: Command[] = [
   'set_reminder_prefs',
   'reminder_plan',
   'test_reminder',
+  'lock_screen_hidden',
+  'set_lock_screen_hidden',
   'export',
   'import',
   'climate_lookup',
@@ -1946,6 +1971,7 @@ export const COMMANDS: Command[] = [
   'sync_setup',
   'sync_confirm_recovery',
   'sync_now',
+  'sync_step',
   'sync_devices',
   'sync_invite',
   'sync_invite_poll',

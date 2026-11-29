@@ -39,6 +39,7 @@ export function today(over: Partial<Today> = {}): Today {
     suggested_count: 0,
     recall_matches: 0,
     recall_quiet: 0,
+    skipped_tasks: 0,
     ...over,
   };
 }

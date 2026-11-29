@@ -87,6 +87,57 @@ pub fn https_host(raw: &str) -> Result<String, String> {
     Ok(host.to_ascii_lowercase())
 }
 
+/// Endings that name a private network or a name that is never public
+/// (SH-7): a manual saved from one of these would come from the person's
+/// own network, not the manufacturer.
+const LOCAL_SUFFIXES: &[&str] = &[
+    "local",
+    "lan",
+    "home.arpa",
+    "internal",
+    "localhost",
+    "test",
+    "invalid",
+    "example",
+];
+
+/// Why a brand's (or a shared) domain is unusable, if it is: it must be a
+/// bare public host name of at least two labels, never an IP address,
+/// `localhost` or a name only a private network answers (SH-7). The
+/// manual downloader also refuses private addresses when it connects;
+/// this keeps such a name out of the library in the first place.
+pub fn domain_problem(d: &str) -> Option<String> {
+    if d.is_empty()
+        || d.contains('/')
+        || d.contains(':')
+        || d.starts_with('.')
+        || d.ends_with('.')
+        || d.contains("..")
+        || d.chars()
+            .any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'))
+    {
+        return Some("must be a bare host name".into());
+    }
+    if !d.contains('.') {
+        return Some("must be a full domain name, not a single word".into());
+    }
+    // No top-level domain is all digits, so this is an IP address
+    // (192.168.1.1) or something a resolver may treat as one.
+    if d.rsplit('.')
+        .next()
+        .is_some_and(|l| l.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Some("is an IP address, not a domain name".into());
+    }
+    if LOCAL_SUFFIXES
+        .iter()
+        .any(|s| d == *s || d.ends_with(&format!(".{s}")))
+    {
+        return Some("is a local or reserved name, not a public domain".into());
+    }
+    None
+}
+
 /// Is `host` one of `domains` or a subdomain of one?
 pub fn host_allowed(host: &str, domains: &[String]) -> bool {
     let host = host.trim_start_matches("www.").to_ascii_lowercase();
@@ -179,13 +230,8 @@ pub(super) fn check_brand(p: &mut Problems, file: &str, b: &Brand, shared: &[Str
         p.add(file, "domains must list at least one official domain");
     }
     for d in &b.domains {
-        if d.contains('/')
-            || d.contains(':')
-            || !d.contains('.')
-            || d.chars()
-                .any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'))
-        {
-            p.add(file, format!("domain '{d}' must be a bare host name"));
+        if let Some(why) = domain_problem(d) {
+            p.add(file, format!("domain '{d}' {why}"));
         }
     }
     let allowed: Vec<String> = b.domains.iter().chain(shared).cloned().collect();
@@ -435,6 +481,45 @@ mod tests {
         assert!(!host_allowed("notrheem.com", &d));
         assert!(!host_allowed("rheem.com.evil.net", &d));
         assert!(url_problem("https://evil.net/rheem.com", Some(&d)).is_some());
+    }
+
+    /// SH-7: a brand's domains are public names, never addresses on the
+    /// person's own network.
+    #[test]
+    fn sh7_local_and_address_domains_are_refused() {
+        for ok in [
+            "rheem.com",
+            "docs.rheem.com",
+            "3m.com",
+            "a-o-smith.co.uk",
+            "energy.gov",
+        ] {
+            assert_eq!(domain_problem(ok), None, "{ok}");
+        }
+        for bad in [
+            "192.168.1.1",
+            "10.0.0.1",
+            "127.0.0.1",
+            "0x7f.1",
+            "localhost",
+            "nas",
+            "nas.local",
+            "router.lan",
+            "printer.home.arpa",
+            "home.arpa",
+            "corp.internal",
+            "app.localhost",
+            "rheem.test",
+            "rheem.invalid",
+            "rheem.example",
+            "[::1]",
+            "::1",
+            "rheem.com.",
+            ".rheem.com",
+            "",
+        ] {
+            assert!(domain_problem(bad).is_some(), "{bad}");
+        }
     }
 
     #[test]

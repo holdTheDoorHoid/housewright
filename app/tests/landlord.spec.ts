@@ -225,6 +225,8 @@ test('tenant report link and contractor job link, end to end with a local server
   await expect(t.getByRole('link', { name: 'Call 911' })).toHaveAttribute('href', 'tel:911');
   await expect(t.getByRole('link', { name: /Ana, any time/ })).toHaveAttribute('href', 'tel:215-555-0123'.replace(/-/g, ''));
   await t.screenshot({ path: `${SHOTS}tenant-page.png`, fullPage: true });
+  // The page kept the signed manifest's version, to refuse an older one later (CR-3).
+  expect(await t.evaluate(() => Object.keys(localStorage).some((k) => /^hw-link-[0-9a-f]{32}-version$/.test(k)))).toBe(true);
   const hostile = 'The basement tap drips. <img src=x onerror="window.__pwned=1"> #set page(fill: red)';
   await t.locator('#text').fill(hostile);
   await t.getByLabel('Soon, in the next few days').check();

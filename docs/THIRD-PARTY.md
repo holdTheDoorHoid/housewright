@@ -6,6 +6,20 @@ this file lists the Phase 4 and Phase 5 additions (code libraries, model weights
 Earlier dependencies (SQLite, rusqlite, jiff, serde, Tauri, Svelte and so on)
 are permissively licensed (MIT, Apache-2.0, or public domain for SQLite).
 
+## Mozilla Public License crates in the app shell
+
+Found by the dependency check added on 2026-11-29 (`deny-app` in CI), which
+reads the app shell's own lock file for the first time. Tauri depends on a
+few crates under the Mozilla Public License 2.0: `cssparser`,
+`cssparser-macros` and `selectors` (reading HTML and CSS, through
+`dom_query` in `tauri-utils`), `dtoa-short`, and `option-ext` (through
+`dirs`). They have been part of the Android, iOS and desktop apps since
+Phase 2. The MPL is a file-level copyleft: its files stay under the MPL and
+their source must stay available, which it is (unmodified, from crates.io).
+MPL 2.0 section 3.3 allows combining them with AGPL code. They are allowed
+by name in `deny.toml`; any other MPL crate fails the check. They are not in
+the server, the bridge, the command-line tool or the web build.
+
 ## Model weights
 
 | What | Where | Licence | Notes |

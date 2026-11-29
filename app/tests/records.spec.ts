@@ -124,7 +124,12 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   const popup = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Make the sticker sheet (PDF)' }).click();
   const pdf = await popup;
-  expect(pdf.url()).toMatch(/^blob:/);
+  // The tab opens empty while the tap still counts, is cut loose from this
+  // page, and only then goes to the file (review WE-1), so it starts at
+  // about:blank and the blob address comes a moment later.
+  await pdf.waitForURL(/^blob:/);
+  expect(await pdf.evaluate(() => document.contentType)).toBe('application/pdf');
+  expect(await pdf.evaluate(() => window.opener)).toBeNull();
   await pdf.close();
   const photo = await stickerPhoto(page);
 
