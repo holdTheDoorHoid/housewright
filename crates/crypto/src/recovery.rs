@@ -18,7 +18,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::encoding::{base32, group, unbase32};
+use crate::encoding::{base32, group, is_code_separator, unbase32};
 use crate::primitives::{derive_key, open, random_secret, seal, sha256, transcript};
 use crate::{CryptoError, DeviceSecret, Result, SpaceId};
 
@@ -67,9 +67,16 @@ impl RecoveryKey {
     pub fn parse(text: &str) -> Result<Self> {
         let clean: Zeroizing<String> = Zeroizing::new(
             text.chars()
-                .filter(|c| !c.is_whitespace() && *c != '-')
+                .filter(|c| !is_code_separator(*c))
                 .collect(),
         );
+        // Only ASCII is ever part of a key; checking first also means the
+        // split below always falls between characters.
+        if !clean.is_ascii() {
+            return Err(CryptoError::Malformed(
+                "a recovery key has only letters and digits".into(),
+            ));
+        }
         if clean.len() != 36 {
             return Err(CryptoError::Malformed(
                 "a recovery key has 36 letters and digits".into(),
@@ -142,6 +149,24 @@ mod tests {
         let typo: String = chars.into_iter().collect();
         assert!(RecoveryKey::parse(&typo).is_err());
         assert!(RecoveryKey::parse("ABCD").is_err());
+    }
+
+    /// CR-6: odd characters are refused, never a crash, and the dashes a
+    /// phone or word processor substitutes for '-' are read as dashes.
+    #[test]
+    fn non_ascii_input_is_refused_or_read_as_a_dash() {
+        // 30 + 3 (an en dash) + 3 = 36 bytes, with byte 32 inside the dash.
+        let odd = format!("{}\u{2013}BBB", "A".repeat(30));
+        assert_eq!(odd.len(), 36);
+        assert!(RecoveryKey::parse(&odd).is_err());
+        assert!(RecoveryKey::parse(&format!("{}é", "A".repeat(34))).is_err());
+        assert!(RecoveryKey::parse(&"ä".repeat(18)).is_err());
+        let k = RecoveryKey::generate().unwrap();
+        let shown = k.display();
+        for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'] {
+            let typed = shown.replace('-', &dash.to_string());
+            assert_eq!(RecoveryKey::parse(&typed).unwrap(), k, "dash {dash:?}");
+        }
     }
 
     #[test]

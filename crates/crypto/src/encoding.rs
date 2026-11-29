@@ -90,6 +90,14 @@ pub fn base32(bytes: &[u8]) -> String {
     out
 }
 
+/// True for the characters a person may put between groups of a typed
+/// code: spaces and dashes, including the dashes phones and word
+/// processors put in place of '-' (hyphen, non-breaking hyphen, figure,
+/// en and em dash, horizontal bar, minus sign, full-width hyphen).
+pub fn is_code_separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FF0D}')
+}
+
 /// Parse Base32 typed by a person: case, spaces and dashes are ignored, and
 /// the digits 0, 1 and 8 are read as O, I and B.
 pub fn unbase32(s: &str, len: usize) -> Result<Vec<u8>> {
@@ -97,7 +105,7 @@ pub fn unbase32(s: &str, len: usize) -> Result<Vec<u8>> {
     let mut bits = 0;
     let mut out = Vec::with_capacity(len);
     for c in s.chars() {
-        if c.is_whitespace() || c == '-' {
+        if is_code_separator(c) {
             continue;
         }
         let c = match c.to_ascii_uppercase() {
