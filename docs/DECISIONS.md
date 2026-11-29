@@ -3158,6 +3158,61 @@ only (0600), does not replace an existing file without `--force`, never
 follows a symbolic link, and says the file holds sensitive values in plain
 text.
 
+## Feature review follow-up (2026-11-29)
+
+From the feature review (docs/research/feature-review/: 21 apps compared,
+nine simulated personas, an expert UX review) and the owner's answers the
+same day.
+
+**D-310 The emergency page never cuts text short (Proposed; PR #16).**
+Refines D-81. Body text never goes below 11pt (13pt at 85%) and no entry is
+cut with an ellipsis (a hard bound of 1,000 characters per entry, far above
+real use, from the security review of PR #16). A crowded page carries on overleaf and its
+front says "This page continues on the back." An ordinary household's page
+is still one sheet.
+
+**D-311 The weekly digest (Proposed; PR #18).** Implements P5's digest,
+left unbuilt by D-59. Once a week, on Sunday or the first weekend day of the
+person's maintenance window (else its first day), at the window's start and
+never in quiet hours: one notice naming the person's own tasks whose
+reminder and follow-up have both passed, at most three by name, most
+important first ("and 2 more"); no count of what is late (P10). Skipped when
+nothing waits; snoozed tasks are left out. It is a notice (D-140), so it
+opens Today and needs no platform code. `ReminderPrefs.weekly_digest`:
+absent means on; Settings has a switch.
+
+**D-312 Calendar files now, a live feed later (Owner, 2026-11-29).**
+Answers R12. Files: one task (its next due date, or the day and time picked
+when rescheduling, P6) and the next 12 months, as iCalendar (RFC 5545):
+all-day unless a time was picked, no alarms (the app reminds), event ids
+stable per task and day so a newer file updates rather than doubles. A file
+leaves the app, so the many-month file leaves out the tasks of things marked
+private, and a single task names neither a private thing nor its place
+(security review, PR #18). An opt-in live feed comes later, on hosting
+only: it shows the server task titles and dates, so switching it on carries
+a plain warning (D-16). Not built.
+
+**D-313 Four areas: Today, House, Plan, More (Owner, 2026-11-29; PR #19).**
+The owner approved the mockup. Today: what to do now, with Later under Done,
+and cards for a warranty ending soon or things to buy, only when there is
+something to act on. House (was Things): things by room, home facts at the
+top, a List / Floor plan switch. Plan: every task, switched on or
+suggested. More: Records, Supplies, Rentals, Settings in labelled groups;
+History becomes "Activity" there. Every old address still works. Rental
+tools (reports, links, inspections) appear only once there is a second
+property or a unit, once one has been used, or on request (P3 for features).
+
+**D-314 A Helper role (Owner, 2026-11-29).** Refines D-23. A fourth role
+for family who help from afar: a helper sees everything that is due, can add
+tasks and contractors, and is told when something is ignored; a helper
+cannot remove people, change roles, or open the sealed volume. Not built.
+
+**D-315 Publishing (Owner, 2026-11-29).** Answers part of Q-12. The
+self-hosting server is published as a public container image from CI on
+tagged releases (D-302's release path). The Home Assistant integration is
+not submitted to HACS until it has been tried on a real Home Assistant.
+Not built.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
