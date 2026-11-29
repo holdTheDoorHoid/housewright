@@ -89,7 +89,19 @@
       }
     };
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    // The iOS plugin says when a notification was answered while the app
+    // was already on screen (Done recorded, or a tap to open something).
+    const onNative = () => {
+      if (app.status?.initialized) {
+        refresh();
+        pending();
+      }
+    };
+    window.addEventListener('housewright:native', onNative);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('housewright:native', onNative);
+    };
   });
 
   const tabs = [

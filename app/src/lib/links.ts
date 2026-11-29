@@ -1,10 +1,11 @@
 // Links that leave the app: the phone's dialer, the mail app, and official
 // web pages (a recall notice, a registration page, a contractor's site).
 //
-// On the web these are ordinary links. Inside the Android app the WebView
-// does not open them itself, so the reminders plugin hands them to the
-// phone (ACTION_DIAL for a number, ACTION_SENDTO for mail, ACTION_VIEW for
-// https); it accepts only those three kinds.
+// On the web these are ordinary links. Inside the Android and iOS apps the
+// WebView does not open them itself, so the reminders plugin hands them to
+// the phone (on Android ACTION_DIAL for a number, ACTION_SENDTO for mail,
+// ACTION_VIEW for https; on iOS UIApplication.open, which asks before
+// calling); it accepts only those three kinds.
 import { currentBackend } from './api';
 
 /** "tel:+12155550101" from "(215) 555-0101 ext 4"; null when there is no number. */

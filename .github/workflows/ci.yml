@@ -112,6 +112,147 @@ jobs:
           npm ci
           cargo tauri android build --debug --target x86_64 --apk
 
+  # iOS (Phase 10; D-236, D-239). GitHub's macOS runners are free for this
+  # public repository, so this runs on every push: a Simulator build with
+  # no signing, the Swift unit tests, Rust checks for the Apple targets, and
+  # a smoke test in the Simulator with screenshots. Nothing is signed or
+  # sent to Apple; signing waits for the owner's account (docs/IOS-RELEASE.md).
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 100
+    env:
+      # Swift in the plugins is built by cargo's build scripts too (clippy).
+      IPHONEOS_DEPLOYMENT_TARGET: "16.4"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode and Simulator runtimes
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+          # llvm-tools: swift-rs needs llvm-objcopy with Xcode 27's SwiftPM.
+          components: clippy, llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/src-tauri
+            .
+          cache-on-failure: true
+      # Built for Apple silicon: the only prebuilt macOS tauri-cli is for
+      # Intel, and under Rosetta it cannot install its Homebrew tools.
+      # Kept by rust-cache with ~/.cargo/bin.
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version "~2.12" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: XcodeGen and the tools Tauri's iOS commands check for
+        run: brew install xcodegen libimobiledevice
+      - name: Interface dependencies
+        working-directory: app
+        run: npm ci
+      # The Xcode project is generated once by `cargo tauri ios init` and
+      # committed (D-236). If it is missing, generate it here; the artifact
+      # below is what gets committed.
+      - name: Xcode project (generate only if missing)
+        working-directory: app
+        run: |
+          if [ ! -d src-tauri/gen/apple ]; then
+            cargo tauri ios init --ci
+            cargo tauri icon src-tauri/icons/icon.png
+          fi
+      - name: Upload the Xcode project as generated
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-gen-apple
+          path: |
+            app/src-tauri/gen/apple
+            !app/src-tauri/gen/apple/build
+            !app/src-tauri/gen/apple/Externals
+      - name: Swift unit tests (reminders plugin rules)
+        working-directory: app/src-tauri/plugins/reminders/ios/RemindersCore
+        run: swift test
+      - name: Rust tests on macOS (core and API)
+        run: cargo test -p housewright-core -p housewright-api --locked
+      - name: Clippy for the iOS Simulator target
+        working-directory: app/src-tauri
+        run: cargo clippy --target aarch64-apple-ios-sim --locked -- -D warnings
+      - name: Build for the Simulator (debug, no signing)
+        working-directory: app
+        run: cargo tauri ios build --target aarch64-sim --debug --no-sign --ci
+      - name: Boot a Simulator and install the app
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          best = None
+          for rt, devs in json.load(sys.stdin)["devices"].items():
+              if "SimRuntime.iOS-" not in rt:
+                  continue
+              ver = tuple(int(x) for x in rt.split("iOS-")[1].split("-"))
+              for d in devs:
+                  if d["name"].startswith("iPhone") and (best is None or ver > best[0]):
+                      best = (ver, d["udid"], d["name"])
+          print(best[1])
+          print(best[2], best[0], file=sys.stderr)')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          # The keyboard's one-time "slide to type" tip covers the screen.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true || true
+          APP=$(ls -d app/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)
+          echo "installing $APP"
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p ios-shots
+          xcrun simctl launch "$UDID" app.housewright
+          sleep 25
+          xcrun simctl io "$UDID" screenshot ios-shots/00-first-launch.png
+          xcrun simctl terminate "$UDID" app.housewright
+      - name: Smoke test (XCUITest in the Simulator)
+        working-directory: app/src-tauri/ios-uitests
+        run: |
+          xcodegen generate
+          # TEST_RUNNER_* variables reach the test process only from the
+          # environment, not as build settings.
+          TEST_RUNNER_SHOT_DIR="$GITHUB_WORKSPACE/ios-shots" xcodebuild test \
+            -project HousewrightUITests.xcodeproj \
+            -scheme HousewrightUITests \
+            -destination "id=$UDID" \
+            -resultBundlePath "$RUNNER_TEMP/smoke.xcresult" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: A sticker link through simctl
+        if: always() && env.UDID != ''
+        run: |
+          xcrun simctl openurl "$UDID" "housewright://item/01a21fbc-5607-72ea-b419-dc88b45dcfbf"
+          sleep 6
+          xcrun simctl io "$UDID" screenshot ios-shots/13-simctl-openurl.png
+      - name: The app's own log
+        if: always() && env.UDID != ''
+        run: |
+          mkdir -p ios-shots
+          xcrun simctl spawn "$UDID" log show --last 60m --style compact --info --debug \
+            --predicate 'subsystem == "app.housewright"' > ios-shots/app-log.txt || true
+          grep -E "scheduled|test reminder|sticker|done|permission" ios-shots/app-log.txt | tail -40 || true
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: ios-shots
+          if-no-files-found: warn
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-smoke-xcresult
+          path: ${{ runner.temp }}/smoke.xcresult
+          if-no-files-found: ignore
+
   home-assistant:
     # The Home Assistant integration (Python, D-117): ruff, mypy and its
     # tests, which run against a real housewright-bridge.

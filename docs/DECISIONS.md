@@ -2361,6 +2361,146 @@ overwrite attack followed by a point-in-time restore from account 2 with
 a staleness alert (a B2 event notification to a dead-man's-switch service)
 must e-mail the owner when account 2 receives nothing for 2 days.
 
+## Phase 10: iOS (proposed by the Phase 10 build, 2026-11-29)
+
+The owner has no Mac and no paid Apple developer account yet, so this
+phase builds and tests on GitHub's macOS runners, in the iOS Simulator,
+with nothing signed. What waits on the owner is in
+[IOS-RELEASE.md](IOS-RELEASE.md).
+
+**D-233 Swift for iOS native code, only in the plugins' `ios/` folders
+(Proposed; needs the owner's confirmation, Q-56).** iOS native code has to
+be Swift: Tauri's iOS plugins are Swift packages, and the notification,
+Quick Look, share sheet and background task APIs are Apple frameworks.
+The owner has been told and accepts it; this entry records the rule, the
+way D-117 does for Python. Swift is allowed only (1) in a Tauri plugin's
+`ios/` folder, today only `app/src-tauri/plugins/reminders/ios/`, and only
+for what strictly needs native iOS; and (2) in the Simulator smoke test,
+`app/src-tauri/ios-uitests/`, which drives the app from outside and ships
+in nothing. Every Housewright rule stays in Rust: the Swift code asks the
+core for the reminder plan, records Done through the same command surface
+the interface uses (D-63), and decides nothing about what to remind or
+when. The few choices it does make (which of the plan's reminders fit
+iOS's limit, what a tapped button means, which links may leave the app)
+mirror the Kotlin code's, and sit in a Foundation-only package
+(`ios/RemindersCore`) with unit tests. No other Apple language
+(Objective-C, SwiftUI app code) is added; the Objective-C `main.mm` in the
+generated project is Tauri's and is not edited.
+
+**D-234 Reminders on iOS (Proposed).** The iOS twin of D-62, in the same
+custom plugin, using `UNUserNotificationCenter`.
+- The plan comes from the core (`reminder_plan`); the Swift side turns
+  each entry into a local notification at that moment (a calendar trigger,
+  so a changed clock still fires it on time; a few-second timer for a
+  test reminder).
+- Notifications carry **Done** and **Reschedule**. Done runs in the
+  background without opening the app: iOS wakes the app if it is not
+  running, the notification delegate records the completion through the
+  core over a C bridge (`app/src-tauri/src/ios.rs`), removes the task's
+  delivered notifications and re-plans (P1). Reschedule opens the app at
+  the reschedule choices (P6, P7), exactly as on Android. A notice
+  (warranty, licence) has no buttons; tapping it opens what it is about.
+  Notifications also show while the app is open, as on Android. No badge
+  number is ever set (P10).
+- A **test reminder** carries a test flag; its Done records nothing.
+- **Permission** is asked only from Settings ("Allow reminders", "Try a
+  reminder now"), never at launch. Planning never prompts.
+- **The 64 limit.** iOS keeps at most 64 pending local notifications per
+  app and silently drops the rest. The core already caps its plan at 64
+  over 60 days (D-62's horizon); the plugin hands iOS only the nearest 62
+  and keeps two free (a test reminder, one spare). The plan is refilled
+  whenever the app runs (start, return to the app, a Done, a clock or
+  time zone change) and from a background app refresh that iOS runs when
+  it chooses, which also runs the daily recall check while recalls are on
+  (D-154), as Android's daily alarm does. iOS has no boot receiver and
+  needs none: pending notifications survive a restart and an app update.
+- **Limits, said plainly.** If the person does not open the app for about
+  two months and iOS never grants a background refresh, reminders past
+  the ones already handed over do not arrive (the same horizon Android
+  has). Swiping the app away does not cancel notifications on iOS (unlike
+  Android's force-stop), but it stops background refresh until the app is
+  opened again. Settings says: "Your iPhone holds the next few weeks of
+  reminders at a time; opening Housewright now and then tops them up."
+- Done works on a locked phone after it has been unlocked once since
+  starting, because the database keeps iOS's default file protection
+  ("until first unlock").
+
+**D-235 Storage on iOS (Proposed).** The database and its photos and
+documents (D-71) live in the app's sandbox, in
+`Application Support/app.housewright/`, beside each other as on Android.
+The Swift side tells the core this path before anything runs, so the
+interface's commands and the notification delegate open the same file.
+Files the phone opens or shares (PDFs, backups) are written to
+`Library/Caches/app.housewright/shared/`, as on Android. As built, the
+folder is included in the phone's own backup (iCloud or a computer), like
+any app's data, so moving to a new iPhone keeps the household; whether to
+exclude it is Q-57.
+
+**D-236 How the iOS project is made and built (Proposed).** The Xcode
+project (`app/src-tauri/gen/apple`) is generated once by `cargo tauri ios
+init` on a macOS CI runner and committed, as `gen/android` is. We chose
+this over writing the files by hand because the generated project then
+matches the Tauri version exactly and can be regenerated the same way
+(delete the folder; the CI job regenerates it and uploads it as the
+`ios-gen-apple` artifact). Everything Housewright adds lives outside the
+generated folder so regenerating never loses it: `app/src-tauri/Info.ios.plist`
+(merged into the project's `Info.plist` at every build: display name,
+camera and photo usage text, the `housewright` URL scheme, background
+refresh) and `bundle.iOS` in `tauri.conf.json`. Bundle id `app.housewright`
+(the Tauri identifier), display name "Housewright", minimum iOS 16.4 (the
+interface is built for ES2022; 16.4 runs on every iPhone that 16.0 does).
+Signing settings stay empty: no team is committed; the owner's team id
+goes in the `APPLE_DEVELOPMENT_TEAM` secret or `bundle.iOS.developmentTeam`
+later (`{{APPLE_TEAM_ID}}` in the docs). Simulator builds are unsigned
+(`cargo tauri ios build --target aarch64-sim --debug --no-sign`).
+
+**D-237 Links on iOS (Proposed).** Stickers keep the custom scheme
+`housewright://item/<id>` (D-30), registered in `Info.ios.plist`; the
+Camera app opens it. Rust passes the opened link to the plugin, which
+checks it as Android does (scheme, host, a 36-character id) and reports it
+through `pending`. No universal links (associated domains): they need the
+paid account's entitlement and a domain, and printed stickers do not use
+one. Links that leave the app follow the safe-link rules (security review
+H1) and then the plugin's own check: only `tel:` (iOS shows the number and
+asks before calling), `mailto:` and `https:` (plus `http:` to this device,
+for a local test server) go to `UIApplication.open`.
+
+**D-238 Push on iOS (Proposed; blocked on the owner).** The iOS app does
+not need push for reminders: it schedules its own (D-234), as Android
+does (D-215). Web push already covers Safari on iOS 16.4 and later for
+the web app added to the home screen, through Apple's web push service,
+which D-215 allows. Push to the native app would need APNs, which needs
+the paid account (a key and the `aps-environment` entitlement); nothing
+in Housewright needs it today. Q-59 asks whether it is wanted at all.
+
+**D-239 iOS checks in CI (Proposed).** An `ios` job on GitHub's macOS
+runner, on every push and pull request (free for public repositories):
+the Swift unit tests (`swift test` in `ios/RemindersCore`); the core and
+API Rust tests on macOS; clippy for `aarch64-apple-ios-sim` with `-D
+warnings`; an unsigned Simulator build; then a smoke test in a booted
+iPhone Simulator. The smoke test is an XCUITest bundle in its own small
+project (`app/src-tauri/ios-uitests`, generated with XcodeGen) that drives
+the installed app by bundle id: first run, all ten home questions skipped,
+the starting plan, Today, Settings, the system's notification prompt, the
+count of reminders iOS holds (read back from the notification centre's
+pending requests), a test reminder arriving with Done and Reschedule after
+the app is sent home, a sticker link from cold and from the
+background, and the binder opening in Quick Look. Screenshots and the app's log are uploaded as the
+`ios-screenshots` artifact, and the result bundle as `ios-smoke-xcresult`.
+
+**D-240 Photos, files and sync on iOS (Proposed).** Nothing new in Rust.
+Photos and label photos come through the WebView's file inputs, which
+open iOS's own camera or photo picker (the usage texts are in
+`Info.ios.plist`); label reading and QR reading run on the device in the
+core (D-74), compiled in as on Android. PDFs (the binder, inspections,
+sticker sheets, manuals) open in Quick Look, which has its own share and
+print button; backups and sticker sheets go to the share sheet (Files,
+AirDrop, Mail). Sync and hosting sign-in use the core's own HTTPS (ureq
+with rustls, D-96), which App Transport Security does not touch; the
+hosting sign-in number is typed, so no mail link has to reach the app.
+Buying hosting opens the web checkout in Safari, which App Review may not
+accept as is (Q-58).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -2573,3 +2713,31 @@ must e-mail the owner when account 2 receives nothing for 2 days.
   revoked by "sign out everywhere" or deletion) with its own small budget
   (3 e-mails an hour, 6 a day per key) outside the shared totals. Build it
   before launch, after launch, or not at all?
+- **Q-56** Swift for iOS (D-233): confirm the rule as written (only in
+  the plugins' `ios/` folders and the Simulator smoke test; every rule
+  stays in Rust), so it can be marked *Owner*.
+- **Q-57** iPhone backups (D-235): the household's database and photos
+  are in the phone's own backup (iCloud or a computer), as for any app,
+  so a new iPhone keeps them. iCloud backups are encrypted by Apple, end
+  to end only with Advanced Data Protection on. Keep them in the backup
+  (as built), or exclude them so only Housewright's own sync and export
+  hold copies?
+- **Q-58** Buying hosting from the iOS app (D-240). App Review guideline
+  3.1.1 asks for in-app purchase for digital subscriptions bought inside
+  an app; on the US storefront, since the 2025 court ruling in Epic v.
+  Apple, apps may also link to an outside checkout. Options: (a) keep the
+  link to the Paddle checkout, US storefront only at first (D-06); (b) add
+  Apple in-app purchase beside Paddle (Apple's commission, a second
+  billing system); (c) no buying in the iOS app, sign-in only, and say
+  that plans are bought on the web. Proposed: (a), checked by the lawyer
+  and against the guidelines current at submission. Not built either way:
+  the iOS app shows today's hosting screen.
+- **Q-59** Push to the iOS app through APNs (D-238): wanted at all?
+  Proposed: not for the first release; local reminders cover the promise.
+- **Q-60** Export compliance. The app uses encryption beyond HTTPS
+  (end-to-end encryption, D-15), so App Store Connect will ask whether it
+  uses non-exempt encryption. Proposed: answer with the lawyer (likely the
+  mass-market, publicly available open source route of the US export
+  rules), then set `ITSAppUsesNonExemptEncryption` in `Info.ios.plist`.
+- **Q-61** Minimum iOS version (D-236): 16.4 as built. Lower means
+  testing the interface on older Safari; higher drops iPhone 8 and X.

@@ -15,13 +15,14 @@ pub const DB_FILE: &str = "housewright.db";
 static DB_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CORE: Mutex<Option<(PathBuf, Api)>> = Mutex::new(None);
 
-/// Where the database lives, when the platform told us (Android: the
-/// reminders plugin passes the app's files directory before anything runs).
+/// Where the database lives, when the platform told us (the reminders
+/// plugin passes the app's own folder before anything runs: the files
+/// directory on Android, Application Support in the sandbox on iOS).
 pub fn db_path() -> Option<PathBuf> {
     DB_PATH.get().cloned()
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub fn set_db_path(p: PathBuf) {
     let _ = DB_PATH.set(p);
 }

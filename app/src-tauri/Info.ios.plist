@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into gen/apple/housewright-app_iOS/Info.plist by `cargo tauri ios build`
+  (D-236). Kept here, not in the generated project, so regenerating the
+  Xcode project never loses it.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Housewright</string>
+	<!-- Taking a photo of a thing, a label, a receipt, a sticker (D-29, D-30, D-71). -->
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo of a thing, its label, a receipt or a sticker. Photos stay on this iPhone unless you sync them, end-to-end encrypted, to your household.</string>
+	<!-- Choosing an existing photo, for a thing or to trace a floor plan. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a photo to add to a thing, a task or a floor plan. Housewright sees only the photos you pick.</string>
+	<!-- QR stickers (D-30): the Camera app opens housewright://item/<id>. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.housewright.sticker</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>housewright</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Topping up reminders and checking recalls in the background (D-234). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>app.housewright.refresh</string>
+	</array>
+</dict>
+</plist>

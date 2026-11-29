@@ -1,9 +1,10 @@
 // Files in and out of the core: reading a picked file, showing stored
 // photos, and handing PDFs and backups to the platform (D-71, D-75).
 //
-// On the web a file is opened as a blob URL or downloaded. On Android the
-// WebView cannot show a PDF or download a file, so the core writes it to
-// the app's cache and the phone's own viewer or share sheet opens it.
+// On the web a file is opened as a blob URL or downloaded. On Android and
+// iOS the WebView cannot show a PDF or download a file, so the core writes
+// it to the app's cache and the phone's own viewer (Quick Look on iOS) or
+// share sheet opens it.
 
 import { download, currentBackend, type DownloadCommands } from './api';
 
