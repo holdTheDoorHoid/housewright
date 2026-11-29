@@ -161,7 +161,8 @@ fn to_json<T: Serialize>(v: &T) -> Vec<u8> {
 
 pub(crate) fn from_json<T: DeserializeOwned>(r: &HttpResponse) -> Result<T> {
     serde_json::from_slice(&r.body)
-        .map_err(|e| SyncError::Invalid(format!("the server sent something unexpected: {e}")))
+        // No parser detail: it quotes the server's own text (review SY-7).
+        .map_err(|_| SyncError::Invalid("The sync server sent an answer this app doesn't understand. Try again later; if it keeps happening, check the server address.".into()))
 }
 
 pub(crate) fn role_of(r: Role) -> DeviceRole {
@@ -980,7 +981,11 @@ impl SyncClient {
         // missing by number (review SY-5).
         let founder = st.rosters[0].signer;
         if founder != st.config.device
-            && Self::is_history(st, founder, st.heads.get(&founder).map(|h| h.seq).unwrap_or(0) + 1)
+            && Self::is_history(
+                st,
+                founder,
+                st.heads.get(&founder).map(|h| h.seq).unwrap_or(0) + 1,
+            )
             && !store.sync_keys(&format!("hist:{founder}:"))?.is_empty()
             && let Author::Current(entry) = author_of(st.latest(), founder)
         {
@@ -1159,7 +1164,8 @@ impl SyncClient {
                 if store.sync_get(&key)?.is_some() {
                     return Ok(());
                 }
-                let json = serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
+                let json =
+                    serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
                 if store.sync_keys(&format!("held:{dev}:{seq:020}:"))?.len() as u64
                     >= HELD_PER_NUMBER
                     || store.sync_keys(&format!("held:{dev}:"))?.len() as u64 >= room
@@ -1320,7 +1326,15 @@ impl SyncClient {
         r: &RemovedEntry,
         report: &mut SyncReport,
     ) -> Result<()> {
-        self.resolve_chain(store, st, &r.entry, r.last_seq, &r.last_hash, "held", report)
+        self.resolve_chain(
+            store,
+            st,
+            &r.entry,
+            r.last_seq,
+            &r.last_hash,
+            "held",
+            report,
+        )
     }
 
     /// The founding device's history batches (D-110), held until the whole
@@ -1997,8 +2011,8 @@ impl SyncClient {
                 store.member_name(e.member.parse().unwrap_or(MemberId(Default::default())));
             out.push(DeviceInfo {
                 id: e.device.id.to_string(),
-                name: open_label(&st.chain, latest.space, e.device.id, &e.label)
-                    .unwrap_or_else(|_| "A device".into()),
+                name: label_text(&st.chain, latest.space, e.device.id, &e.label)
+                    .unwrap_or_else(|| "A device".into()),
                 member: e.member.clone(),
                 member_name,
                 role: e.role,
@@ -2404,13 +2418,25 @@ fn hold_room(store: &Store, dev: DeviceId, json: &str) -> Result<bool> {
     Ok(mine <= HOLD_BYTES_PER_DEVICE && all <= HOLD_BYTES_TOTAL)
 }
 
+/// Longest device name shown (review SY-7).
+const DEVICE_NAME_MAX: usize = 64;
+
+/// A device's name as any member wrote it, made safe to show: one line,
+/// no control or direction-changing characters, at most 64 characters
+/// (review SY-7). `None` if it cannot be opened or is empty.
+fn label_text(chain: &KeyChain, space: SpaceId, dev: DeviceId, label: &[u8]) -> Option<String> {
+    let raw = open_label(chain, space, dev, label).ok()?;
+    let clean = housewright_core::landlord::clean_text(&raw, DEVICE_NAME_MAX, false);
+    (!clean.trim().is_empty()).then(|| clean.trim().to_string())
+}
+
 fn device_name(st: &State, dev: DeviceId) -> String {
     let latest = st.latest();
     let e = latest
         .find(dev)
         .cloned()
         .or_else(|| latest.find_removed(dev).map(|r| r.entry.clone()));
-    e.and_then(|e| open_label(&st.chain, latest.space, dev, &e.label).ok())
+    e.and_then(|e| label_text(&st.chain, latest.space, dev, &e.label))
         .unwrap_or_else(|| "a device".into())
 }
 
@@ -2493,8 +2519,8 @@ fn describe_change(
     signed: &SignedRoster,
 ) -> Vec<String> {
     let name = |e: &RosterEntry| {
-        open_label(&st.chain, next.space, e.device.id, &e.label)
-            .unwrap_or_else(|_| "a device".into())
+        label_text(&st.chain, next.space, e.device.id, &e.label)
+            .unwrap_or_else(|| "a device".into())
     };
     let by = prev
         .find(signed.signer)

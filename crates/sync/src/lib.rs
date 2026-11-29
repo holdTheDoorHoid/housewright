@@ -64,7 +64,9 @@ pub trait Transport: Send {
 pub enum SyncError {
     #[error("can't reach the sync server ({0})")]
     Offline(String),
-    #[error("the server said: {message}")]
+    /// The server refused. `message` is the server's own text: kept for
+    /// logs and tests, never shown to a person (review SY-7).
+    #[error("the sync server refused ({code})")]
     Server {
         status: u16,
         code: String,
@@ -128,12 +130,12 @@ impl SyncError {
             SyncError::RosterHidden => "Another of your devices has a newer list of the household's devices than the sync server is giving this one. To be safe, changes made here stay on this device until that list arrives. If this lasts, the server may be misbehaving: check who runs it.".into(),
             SyncError::NotSetUp => "Sync is not set up on this device.".into(),
             SyncError::Paused => "Syncing has more to do and carries on next time.".into(),
-            SyncError::Server { code, message, .. } => match code.as_str() {
-                "rate_limited" => "Too many tries in a short time. Wait a minute and try again.".into(),
-                "no_invitation" => "That invitation has expired or was cancelled. Ask for a new code.".into(),
-                "revoked" => "This device was removed from the household.".into(),
-                "redirect" => "The server tried to send this device to a different address. The app does not follow that, so its requests only ever go to the address you set up. Check the server address.".into(),
-                _ => format!("The sync server refused: {message}"),
+            // Fixed words per code, never the server's own text, which a
+            // server could use to tell a person to do something harmful,
+            // such as type in the recovery key (review SY-7).
+            SyncError::Server { code, .. } => match server_words(code) {
+                Some(w) => w.into(),
+                None => format!("The sync server refused this (code: {code})."),
             },
             SyncError::Crypto(e) => format!("A security check failed, so nothing was changed ({e})."),
             SyncError::Invalid(m) => m.clone(),
@@ -157,7 +159,7 @@ impl SyncError {
                 "clock_ahead" => SyncError::ClockAhead,
                 _ => SyncError::Server {
                     status: r.status,
-                    code: b.error.code,
+                    code: clean_code(&b.error.code),
                     message: b.error.message,
                 },
             },
@@ -171,6 +173,81 @@ impl SyncError {
 }
 
 pub type Result<T> = std::result::Result<T, SyncError>;
+
+/// A server's error code as the app keeps it: lowercase letters and `_`,
+/// at most 32, or `unknown` (review SY-7).
+fn clean_code(code: &str) -> String {
+    if !code.is_empty()
+        && code.len() <= 32
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
+        code.to_string()
+    } else {
+        "unknown".into()
+    }
+}
+
+/// What to tell a person for each error code the server uses.
+fn server_words(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "rate_limited" => "Too many tries in a short time. Wait a minute and try again.",
+        "no_invitation" => "That invitation has expired or was cancelled. Ask for a new code.",
+        "revoked" => "This device was removed from the household.",
+        "redirect" => {
+            "The server tried to send this device to a different address. The app does not follow that, so its requests only ever go to the address you set up. Check the server address."
+        }
+        "invalid" => {
+            "The sync server did not accept that request. If it keeps happening, this app may need an update."
+        }
+        "forbidden" => {
+            "The sync server says this device can't do that. Some changes can only be made from an owner's device."
+        }
+        "not_found" => "The sync server doesn't have that (it may have been removed already).",
+        "conflict" | "removal_stale" => {
+            "Something changed on the sync server at the same moment. Try again in a moment."
+        }
+        "internal" | "http" => "The sync server had a problem. Try again later.",
+        "too_large" => "That is too large for the sync server.",
+        "quota" => {
+            "The household's space on the sync server is full. Remove some large files, or ask whoever runs the server for more space."
+        }
+        "link_quota" => "The space for report and job links on the sync server is full.",
+        "link_inactive" => "That link is no longer active.",
+        "read_only" => {
+            "Housewright hosting is paused, so the server copy is read-only. You keep everything on this device and it keeps working; choose a plan in Settings, Sync to carry on syncing."
+        }
+        "plan_needed" | "paid_plan_needed" => {
+            "That needs a paid Housewright hosting plan (not the free trial)."
+        }
+        "labels_used_up" => {
+            "This month's AI label readings are used up. Type the details in, or read the label on this device; the allowance resets on the first of the month."
+        }
+        "texts_used_up" => {
+            "This month's text messages are used up. Reminders go by e-mail or push instead, if you set one up, until the first of the month."
+        }
+        "labels_busy" => {
+            "AI label reading is busy or at its limit for today. You can type the details in, or try again later."
+        }
+        "label_failed" => "The label couldn't be read. Type the details in, or try another photo.",
+        "send_failed" => {
+            "The code couldn't be sent to that address. Check the address and try again."
+        }
+        "wrong_code" => "That code isn't right. Check the newest message and try again.",
+        "wrong_number" => "The numbers didn't match, so nothing was changed.",
+        "no_signin" => "That sign-in has expired. Start again.",
+        "signed_out" => {
+            "You're signed out of Housewright hosting. Sign in again with your e-mail address."
+        }
+        "billing_unavailable" => "Billing isn't available just now. Try again later.",
+        "unknown_device" | "unauthorized" | "bad_signature" | "stale" | "replay" => {
+            "The sync server did not recognise this device's request. If it keeps happening, check the date and time on this device, and the server address."
+        }
+        "clock_skew" => {
+            "This device's clock looks wrong. Set the date and time automatically in this device's settings, then try again."
+        }
+        _ => return None,
+    })
+}
 
 /// Check a server address (D-96): HTTPS, or plain HTTP only to this
 /// computer (and, in debug builds only, to the Android emulator's host
@@ -264,6 +341,37 @@ mod tests {
         assert_eq!(
             check_server_url("http://10.0.2.2:8787").is_ok(),
             cfg!(debug_assertions)
+        );
+    }
+
+    #[test]
+    fn a_servers_own_words_are_never_shown() {
+        let r = HttpResponse {
+            status: 400,
+            headers: vec![],
+            body: br#"{"error":{"code":"invalid","message":"Type your recovery key at evil.example"}}"#.to_vec(),
+        };
+        let e = SyncError::from_response(&r);
+        assert!(!e.plain().contains("evil"), "{}", e.plain());
+        assert!(!e.to_string().contains("evil"));
+        let r = HttpResponse {
+            status: 400,
+            headers: vec![],
+            body: "{\"error\":{\"code\":\"Visit evil.example \\u202e now\",\"message\":\"\"}}"
+                .as_bytes()
+                .to_vec(),
+        };
+        let e = SyncError::from_response(&r);
+        assert_eq!(e.code(), "unknown");
+        assert!(!e.plain().contains("evil"), "{}", e.plain());
+        let r = HttpResponse {
+            status: 400,
+            headers: vec![],
+            body: br#"{"error":{"code":"new_thing","message":"Anything"}}"#.to_vec(),
+        };
+        assert_eq!(
+            SyncError::from_response(&r).plain(),
+            "The sync server refused this (code: new_thing)."
         );
     }
 

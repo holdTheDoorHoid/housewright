@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use housewright_sync::{HttpRequest, HttpResponse, SyncClient, Transport};
 use housewright_core::model::Role;
 use housewright_core::store::WallClock;
+use housewright_sync::{HttpRequest, HttpResponse, SyncClient, Transport};
 use serde_json::{Value, json};
 
 type HookFn = Box<dyn FnMut(&mut HttpRequest) -> Option<HttpResponse> + Send>;
@@ -115,7 +115,10 @@ fn a_server_that_always_has_more_cannot_keep_a_sync_going() {
     });
     let e = a.try_sync().unwrap_err();
     assert_eq!(e.code(), "invalid", "{e}");
-    assert!(calls.load(Ordering::SeqCst) < 20, "ended within a few requests");
+    assert!(
+        calls.load(Ordering::SeqCst) < 20,
+        "ended within a few requests"
+    );
     assert!(!e.plain().contains('{'), "plain words: {}", e.plain());
 }
 
@@ -183,8 +186,7 @@ fn a_server_that_keeps_losing_this_devices_batches_cannot_loop_the_push() {
             ));
         }
         // ...and the server says it holds none of this device's batches.
-        if req.method == "GET" && req.url.contains("/chain/") && req.url.matches('/').count() == 7
-        {
+        if req.method == "GET" && req.url.contains("/chain/") && req.url.matches('/').count() == 7 {
             return Some(answer(200, json!({"seq": 0, "missing": []})));
         }
         None
@@ -272,7 +274,11 @@ fn sync_in_short_steps_gets_everything() {
     }
     assert!(has_blob(&b, &photo.sha256), "files came too");
     a.sync();
-    assert_eq!(a.room_name(500).as_deref(), Some("Ben's shed"), "and went up");
+    assert_eq!(
+        a.room_name(500).as_deref(),
+        Some("Ben's shed"),
+        "and went up"
+    );
 }
 
 // -- SY-4: held batches are bounded and cleared ------------------------------
@@ -383,8 +389,18 @@ fn far_ahead_batches_are_not_hoarded_and_a_removed_device_leaves_none() {
         .remove_device(&mut a.store, &mut a.blobs, &ben.to_string(), None)
         .unwrap();
     a.sync();
-    assert!(a.store.sync_keys(&format!("gap:{ben}:")).unwrap().is_empty());
-    assert!(a.store.sync_keys(&format!("held:{ben}:")).unwrap().is_empty());
+    assert!(
+        a.store
+            .sync_keys(&format!("gap:{ben}:"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        a.store
+            .sync_keys(&format!("held:{ben}:"))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // -- SY-5: founding history is applied only as the committed chain ---------
@@ -418,7 +434,9 @@ fn a_forged_history_batch_is_never_applied() {
         .unwrap()
         .into_iter()
         .map(|(_, o)| o)
-        .filter(|o| o.entity == housewright_core::ids::RoomId(uuid::Uuid::from_u128(9000)).to_string())
+        .filter(|o| {
+            o.entity == housewright_core::ids::RoomId(uuid::Uuid::from_u128(9000)).to_string()
+        })
         .collect();
     assert!(!ops.is_empty());
     // ...that the founding device (colluding with the server) puts into a
@@ -457,6 +475,27 @@ fn a_forged_history_batch_is_never_applied() {
     pair(&mut a, &mut c, housewright_sync::Invitee::MyDevice);
     c.sync();
     assert_eq!(c.room_name(9000), None, "nothing of the forged batch");
-    assert_eq!(c.room_name(1000).as_deref(), Some("Room 0"), "the real history");
+    assert_eq!(
+        c.room_name(1000).as_deref(),
+        Some("Room 0"),
+        "the real history"
+    );
     assert_eq!(c.room_name(1449).as_deref(), Some("Room 449"));
+}
+
+// -- SY-7: what other devices and the server write is shown safely ---------
+
+#[test]
+fn device_names_are_shown_short_and_plain() {
+    let lab = Lab::new("sy7-names");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.setup();
+    let long = format!("Ben\u{202E}evil\u{0007}{}", "x".repeat(200));
+    let mut b = lab.device(&long);
+    pair(&mut a, &mut b, housewright_sync::Invitee::MyDevice);
+    for d in a.client.devices(&a.store).unwrap() {
+        assert!(d.name.chars().count() <= 64, "{}", d.name);
+        assert!(!d.name.contains('\u{202E}') && !d.name.contains('\u{0007}'));
+    }
 }
