@@ -164,60 +164,58 @@ weaknesses").
 
 ## Design for a reviewer
 
-### Not yet run (2026-11-29)
+### Not yet run (2026-11-29, after the first CI runs)
 
 The fixes after the full review were made in parallel streams, each testing
-what its machine could. Everything below is written and, where it says so,
-compiled or type-checked, but **has not been run**. A claim in this document
-that rests on one of these is marked "(not yet run)". Do not read it as tested.
+what its machine could, and then run together: on one machine (every Rust
+package's tests, the interface tests, the browser tests against the installed
+Chrome) and in GitHub's CI on pull request 17, where every job passed on
+commit `c84cb68`: formatting, lint and the whole Rust test suite; both
+dependency checks; the Home Assistant integration's pytest, ruff and mypy;
+the web job (type check, unit tests, bundle, Playwright in Chromium); the iOS
+job (the Swift rules package's tests, the Rust tests on macOS, the Simulator
+build of the whole app with the Swift plugin, and the Simulator smoke test);
+and the Android job (a debug APK built by Gradle, so all the Kotlin compiles).
 
-- **Swift (iOS).** Not compiled anywhere yet (no Swift toolchain on the
-  machine). First run: CI's `swift test` (the new RemindersCore tests, among
-  them `PlanTests.testHiddenDetailsShowOnlyThePlainLine`), CI's iOS build and
-  the Simulator smoke test (opens a binder in Quick Look through the new
-  `view_file`). Also not compiled (SH-1): `NativeCore.swift` (`DeviceKeyStore`,
-  `protectDataFolder`), `RemindersPlugin.swift`, `RemindersCore/DeviceKeyRule.swift`
-  and `DeviceKeyRuleTests`.
-- **Kotlin (Android) on a device.** The plugin compiled locally against Tauri's
-  Android sources, but not through Gradle, and nothing was run on a phone or
-  emulator. The Kotlin unit tests in `GuardsTest` ran against a small stand-in
-  for JUnit; CI does not run Android unit tests. The lock-screen changes
-  (`Scheduler.kt`, `AlarmReceiver.kt`) were not compiled. Also not compiled or
-  run (SH-1): `DeviceKey.kt`, `NativeCore.kt`, `RemindersPlugin.kt`, the two
-  Android backup rule files and the manifest attributes that name them (read,
-  not built), real Keystore and StrongBox behaviour, a restore from a Google
-  backup, a phone-to-phone transfer, and a launch before first unlock. The
-  iOS side of this (a restore from an iCloud or Finder backup, a new phone,
-  an early launch) is likewise untried. The shell's `ios.rs` and desktop
-  branch were not compiled either.
-- **Python (Home Assistant).** The integration changes, the add-on files and
-  their tests were syntax-checked only. First run: CI's pytest, ruff and mypy.
-  The add-on image was never built or run under Supervisor.
-- **Playwright and real browsers.** `app/tests/library.spec.ts`,
-  `app/tests/landlord.spec.ts` and `app/tests/web-security.spec.ts` were
-  written or edited and not run. No browser except Node's Web Crypto has
-  verified a link signature; Safari and Firefox are untested. The stricter
-  content policy (D-295) was reasoned from the code, not seen in a browser.
+What is below is written, and compiled where that is said, but **has not been
+run**. A claim in this document that rests on one of these is marked
+"(not yet run)". Do not read it as tested.
+
+- **Android on a device.** The app has been built but never started on a
+  phone or an emulator since these changes: the narrower set of commands the
+  page may call, the page staying on the app's own address, files handed over
+  by name, the screenshot cover, the launch token, the boot receiver's filter,
+  the lock-screen setting ("secret" visibility), the two backup rule files.
+  CI does not run the Kotlin unit tests (`GuardsTest`).
+- **Real key stores and real backups, on both phones.** Android Keystore and
+  StrongBox, the iPhone Keychain item, a restore from a Google, iCloud or
+  Finder backup, a phone-to-phone transfer, and a launch before the first
+  unlock (SH-1). The Simulator smoke test starts the app and so runs the
+  hand-over of the device key once, on a Simulator.
+- **iOS on a real iPhone.** The Simulator ran; no phone did. The cover view
+  in the app switcher, Quick Look's dismissal and the share sheet's
+  completion are compiled and not exercised by the smoke test.
+- **Browsers other than Chromium.** Safari and Firefox are untested, for link
+  signatures, the content policy and attachment handling alike.
+- **The library update test with a signing key.** One Playwright test
+  (`library.spec.ts`, "library updates (test-key build)") needs a web build
+  made with the `library-test-key` feature and is skipped everywhere; the
+  same path is covered in Rust (`crates/api/tests/library.rs`, the `tl1_`
+  tests).
+- **The Home Assistant add-on.** Its image was never built or run under
+  Supervisor; the integration's tests run against the bridge, not the add-on.
 - **Deployment files.** The Caddyfile, `nftables.conf`, `cloud-init.yaml`, and
   the systemd units for hosting and backup were re-read for syntax and the YAML
   parsed; none was run (no Caddy, nft, systemd or cloud-init on the machine).
 - **Real Paddle.** `lookup_subscription`, `subscription_of`, the customer
   calls, the billing-page link and the refund (`adjustment`) fields are written
   from Paddle's documentation and have never run against Paddle or its sandbox
-  (Q-66).
-- **GitHub.** Nothing in `.github/` has run: the pinned workflow, the new
-  `deny-app` job (it may be red on its first run), the `npm audit` step, the
-  Gradle wrapper check, `dependabot.yml` and `CODEOWNERS`.
-- **Some Rust.** The test `job_links_take_only_the_tasks_own_thing_photos_and_skip_unreadable_ones`
-  was last edited and not compiled or run; `cargo clippy` was not run for some
-  crates in the library-signing, link-signing and app-integration streams;
-  `the_desktop_database_is_the_users_alone` runs only in a desktop build; the
-  whole desktop shell could not be built on the machine that changed it. The
-  notes do not record one full `cargo test --workspace` of the combined
-  branch.
-- **TypeScript.** `npx vitest run` and `svelte-check` for the library-signing
-  changes were not run; the app-integration stream's vitest run and check
-  were (28 files, 145 tests).
+  (Q-66). The same goes for real Postmark and Twilio.
+- **GitHub settings.** `dependabot.yml` and `CODEOWNERS` do nothing until the
+  owner turns the features on (Q-62).
+- **The desktop app.** `the_desktop_database_is_the_users_alone` runs only in
+  a desktop build, and the desktop shell is not built by CI or on the machine
+  that changed it.
 - **The library repository.** Its publishing job and its checker still need the
   changes in "Library hookup" below; none was made.
 - **A real race** for the sign-in attempt counter (HO-11): the check is one SQL

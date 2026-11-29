@@ -273,6 +273,36 @@ Q-77).
 | The library repository's publish job and checker changes | Not written; need the owner's go-ahead (Q-64) |
 | A real race on the sign-in attempt counter (HO-11) | Not planned; the check is one SQL statement |
 
+### What the first full runs showed (later the same day)
+
+The table above was written before the branch had been run as a whole. It
+then was: every Rust package's tests on one machine, the browser tests against
+the installed Chrome, and GitHub's CI on pull request 17. On commit `c84cb68`
+every CI job passed: formatting, lint and the Rust tests; both dependency
+checks; Home Assistant's Python tests; the web job with Playwright; the iOS
+job (Swift tests, the Simulator build of the whole app, the smoke test); and
+the Android build.
+
+Getting there turned up these, all fixed on the branch:
+
+| Found by | What | Kind |
+|---|---|---|
+| The full Rust run | Two tests written by different streams disagreed with each other's fixes (a job-link photo count; a file-sync test that could no longer write its bad record) | Tests corrected |
+| Lint on all targets | Two test tables with over-long types | Tidied |
+| The new app dependency check | Five crates that come with Tauri are under the Mozilla Public License 2.0, which was not on the allowed list | Allowed by name, noted in THIRD-PARTY.md |
+| Both dependency checks | An advisory published that day against `curve25519-dalek` 5.0.0 (RUSTSEC-2026-0620; an optional code path Housewright never switched on) | Raised to 5.1.0 |
+| The Android job | A set-up step asked for an SDK package that no longer exists | Fixed |
+| Playwright | Four tests needed updating for deliberate changes (meter reading limit, the web app's origin for hosted sign-in, a tab that opens before it navigates, a test page Chrome refused to frame) | Tests corrected |
+| Playwright | Turning on sync without the server's registration token no longer said a token was needed (the app shows fixed words per error code, and that refusal shared a generic code) | Real regression: new error codes and plain sentences |
+| Playwright | The web content policy named an address form browsers reject | Removed |
+
+Still never run, after all that: the Android app on a phone or emulator; real
+key stores and real backups on either phone; a real iPhone; Safari and
+Firefox; the one library-update browser test that needs a test-key build; the
+Home Assistant add-on image; the hosting set-up files; real Paddle, Postmark
+and Twilio; the desktop app. `docs/SECURITY.md` ("Not yet run") keeps this
+list current.
+
 ### The owner's list
 
 Each is a question in `docs/DECISIONS.md` (Q-62 to Q-77), with the choice spelled out.
