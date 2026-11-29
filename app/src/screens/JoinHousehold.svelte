@@ -2,6 +2,7 @@
   // A new device joins an existing household (pairing, D-94), or gets
   // everything back with the recovery key (D-91). Both start on a device
   // with nothing on it yet.
+  import { ownSiteProblem } from '../lib/origin';
   import { onDestroy } from 'svelte';
   import { call, currentBackend, type PairState, type Status } from '../lib/api';
   import { errorText } from '../lib/actions';
@@ -39,7 +40,11 @@
   async function join(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       await step(await call('sync_join', { server, code, device_name: deviceName }));
       poll = setInterval(async () => {
@@ -80,7 +85,11 @@
   async function restore(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       ondone(await call('sync_restore', { server, recovery_key: key, device_name: deviceName }));
     } catch (err) {

@@ -2,6 +2,7 @@
   // Sync and devices (Phase 6). Off by default (D-11); self-hosted servers
   // only for now (the hosted service is Phase 11). Merging is automatic:
   // nothing here ever asks anyone to choose between two versions (D-12).
+  import { ownSiteProblem } from '../lib/origin';
   import { onDestroy } from 'svelte';
   import {
     call,
@@ -70,7 +71,11 @@
   async function setup(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       const r = await call('sync_setup', {
         server,
@@ -234,6 +239,8 @@
   let moveTo = $state('');
   async function moveServer(e: SubmitEvent) {
     e.preventDefault();
+    error = ownSiteProblem(moveTo);
+    if (error) return;
     busy = true;
     try {
       status = await call('sync_move_server', { server: moveTo });
