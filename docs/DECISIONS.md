@@ -797,6 +797,30 @@ and on "Sync now". Pushes are batched, sealed and saved before sending
 files up to 4 MB come with sync, bigger ones when opened. On the web, sync
 runs in the database worker with synchronous requests. Background sync on
 Android (WorkManager) is not built: reminders never depend on it (D-18).
+Superseded in part by D-316.
+
+**D-316 Background sync on Android (Proposed, 2026-11-29).** Refines D-97.
+While sync is on and the device is still in the household, an inexact,
+non-waking hourly alarm gives the core up to 25 seconds of `sync_step`
+(at most 20 steps; each stops at a clean point, so nothing is ever left
+half done), then re-plans this phone's reminders. It is the recall check's
+pattern (D-154), so no new library (WorkManager) is needed. Each of those
+steps is a background step (review B1): the phone gives it at most 5
+seconds (`{"background": true, "allowance_ms": n}`, n from 1 to 10
+seconds), and the core holds the whole step to that time: every request is
+given only what is left of it, no request starts with under half a second
+left, at most 8 requests are made, and a request that runs out of time
+leaves the sync to resume at the next step. A background step never does
+the work after a sync (fetching tenants' reports and their photos, posting
+replies, the hosting plan, reminder uploads and the tenant page check):
+that waits for the next time the app is open. So a slow or hostile server
+can hold the phone, and the core's lock, for seconds, not minutes. A server
+sees each phone connect about once an hour while sync is on, even with the
+app closed; whether this needs its own switch is Q-78. Also, in the app,
+a sync that brings another device's changes now re-plans reminders, and so
+does the first sync of each session (which switches the alarm on or off): a
+task finished on another phone stops reminding here. Reminders still never
+depend on sync (D-18).
 
 **D-98 Limited members are limited in the interface only (Proposed).**
 D-23's "limited (sees only tasks assigned to them)" cannot be enforced with
@@ -3521,3 +3545,8 @@ the owner can decide or do. The fix notes and the reasons are in
   that already has a household. Merging needs a sync-protocol design of its own
   (re-sending records written by other members is refused by every device,
   D-104). The Android side of backups is Q-57 (SH-1).
+- **Q-78** Background sync (D-316) is on whenever sync is on: each Android
+  phone then connects to the sync server about once an hour even while the
+  app is closed, so the server can tell roughly when that phone is on and
+  online. Should background sync have its own switch on each phone (for
+  example under Sync, on by default or off by default)?
