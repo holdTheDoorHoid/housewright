@@ -5,6 +5,7 @@
 
 import { call, type Command, type SyncStatus } from './api';
 import { refresh } from './state.svelte';
+import { resync } from './reminders';
 
 /** Commands that only read; anything else may have changed data. */
 const READS = new Set<string>([
@@ -69,16 +70,33 @@ export const MAX_RUN_MS = 5 * 60_000;
 /** Let other work (other commands, the screen) run between two steps. */
 const pause = () => new Promise<void>((r) => setTimeout(r, 0));
 
+/** The first sync of each app session re-plans reminders even when it
+ * brought nothing, so the phone's background sync (D-316) is switched on
+ * or off to match. */
+let planned = false;
+
 async function runSteps(): Promise<SyncStatus | null> {
   const mine = generation;
   const started = Date.now();
+  let pulled = false;
   try {
     for (let step = 1; ; step++) {
       const r = await call('sync_step');
       if (mine !== generation) return null;
-      if (r.report.pulled_ops > 0 || r.report.files_down > 0) refresh();
+      if (r.report.pulled_ops > 0 || r.report.files_down > 0) {
+        pulled = true;
+        refresh();
+      }
       tell(r.status);
-      if (r.done || step >= MAX_STEPS || Date.now() - started >= MAX_RUN_MS) return r.status;
+      if (r.done || step >= MAX_STEPS || Date.now() - started >= MAX_RUN_MS) {
+        // Someone else's change (a task done or moved on another phone)
+        // changes this phone's reminders too.
+        if (pulled || !planned) {
+          planned = true;
+          resync();
+        }
+        return r.status;
+      }
       await pause();
       if (mine !== generation) return null;
     }

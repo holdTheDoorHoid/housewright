@@ -797,6 +797,18 @@ and on "Sync now". Pushes are batched, sealed and saved before sending
 files up to 4 MB come with sync, bigger ones when opened. On the web, sync
 runs in the database worker with synchronous requests. Background sync on
 Android (WorkManager) is not built: reminders never depend on it (D-18).
+Superseded in part by D-316.
+
+**D-316 Background sync on Android (Proposed, 2026-11-29).** Refines D-97.
+While sync is on and the device is still in the household, an inexact,
+non-waking hourly alarm gives the core up to 25 seconds of `sync_step`
+(at most 20 steps; each stops at a clean point, so nothing is ever left
+half done), then re-plans this phone's reminders. It is the recall check's
+pattern (D-154), so no new library (WorkManager) is needed. Also, in the app,
+a sync that brings another device's changes now re-plans reminders, and so
+does the first sync of each session (which switches the alarm on or off): a
+task finished on another phone stops reminding here. Reminders still never
+depend on sync (D-18).
 
 **D-98 Limited members are limited in the interface only (Proposed).**
 D-23's "limited (sees only tasks assigned to them)" cannot be enforced with

@@ -61,6 +61,7 @@ function stepper(steps: number, opts: { failAt?: number } = {}) {
       log.push('today');
       return {};
     },
+    reminder_plan: () => [],
     sync_step: () => {
       running++;
       most = Math.max(most, running);
@@ -113,6 +114,22 @@ describe('sync in short steps', () => {
     expect(out?.enabled).toBe(true);
     expect(s.log).toEqual(['step 1', 'today', 'step 2', 'step 3']);
     expect(s.fake.calls.filter((c) => c.cmd === 'sync_now')).toEqual([]);
+  });
+
+  it("re-plans this phone's reminders once a sync brings someone else's changes", async () => {
+    const s = stepper(2);
+    const resync = vi.fn();
+    vi.resetModules();
+    vi.doMock('./reminders', () => ({ resync }));
+    api = await import('./api');
+    api.useBackend(s.fake);
+    const sync = await import('./sync');
+    const run = sync.syncNow();
+    await s.release();
+    await s.release();
+    await run;
+    expect(resync).toHaveBeenCalledTimes(1);
+    vi.doUnmock('./reminders');
   });
 
   it('"Stop syncing" between steps ends the sync quietly', async () => {
