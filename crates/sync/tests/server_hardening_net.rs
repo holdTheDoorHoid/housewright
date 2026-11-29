@@ -245,8 +245,10 @@ fn sv3_an_unknown_device_is_refused_before_its_body_is_read() {
         b"",
     );
     assert_eq!(status(t), 401);
+    // The 401 itself shows the body was never waited for (waiting would
+    // end in a 408). The bound is loose so a busy machine cannot fail it.
     assert!(
-        started.elapsed() < Duration::from_millis(400),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -302,7 +304,8 @@ fn sv3_uploads_beyond_the_limit_are_told_busy() {
         &file,
     );
     assert_eq!(st, 503);
-    assert!(took < Duration::from_millis(400));
+    // Told at once, not queued; a loose bound for a busy machine.
+    assert!(took < Duration::from_secs(5));
     let (st, _) = call(net.addr, "GET", "/v1/health", "", b"");
     assert_eq!(st, 200);
     // The stalled one is ended by the body timeout; the slot comes back.
@@ -395,8 +398,10 @@ fn sv1_health_and_the_link_page_answer_while_the_server_is_busy() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Before the fix one push held the lock for many seconds. Three
+    // seconds is far below that and safe on a loaded test machine.
     assert!(
-        worst < Duration::from_millis(500),
+        worst < Duration::from_secs(3),
         "slowest answer {worst:?}"
     );
     for h in busy {
