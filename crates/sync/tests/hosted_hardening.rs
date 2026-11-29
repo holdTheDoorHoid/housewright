@@ -596,3 +596,56 @@ fn ho4_an_event_cannot_hand_a_household_someone_elses_customer() {
     assert_eq!(webhook(&lab, &e).status, 200);
     assert_eq!(customer_of(&lab, "cy@example.org"), None);
 }
+
+// -- HO-12 ---------------------------------------------------------------------
+
+fn sha256_hex(s: &str) -> String {
+    housewright_crypto::encoding::hex(&housewright_crypto::primitives::sha256(s.as_bytes()))
+}
+
+/// Addresses, networks and mailboxes are kept as keyed hashes, the key is
+/// never in a backup, and backups hold no sign-ins or counters.
+#[test]
+fn ho12_no_plain_hashes_and_no_sign_in_records_in_backups() {
+    let lab = Lab::hosted("ho12", |_| {});
+    behind_proxy(&lab);
+    let r = post_from(
+        &lab,
+        "198.51.100.77",
+        "/v1/account/signin",
+        json!({"email": "pat@example.org"}),
+    );
+    assert_eq!(r.status, 200);
+    let db = std::fs::read(lab.dir.join("accounts.db")).unwrap();
+    let wal = std::fs::read(lab.dir.join("accounts.db-wal")).unwrap_or_default();
+    for plain in [
+        sha256_hex("198.51.100.77"),
+        sha256_hex("198.51.100.0/24"),
+        sha256_hex("pat@example.org"),
+    ] {
+        let p = plain.as_bytes();
+        assert!(
+            !db.windows(p.len()).any(|w| w == p) && !wal.windows(p.len()).any(|w| w == p),
+            "a plain SHA-256 is stored"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(lab.dir.join("hash-key")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert_eq!(m.len(), 32);
+    }
+    let out = lab.dir.join("snapshot-test");
+    housewright_server::snapshot(&lab.dir, &out).unwrap();
+    assert!(!out.join("hash-key").exists());
+    let c = rusqlite::Connection::open(out.join("accounts.db")).unwrap();
+    for t in ["signins", "counters"] {
+        let n: i64 = c
+            .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{t}");
+    }
+    let copy = std::fs::read(out.join("accounts.db")).unwrap();
+    assert!(!copy.windows(15).any(|w| w == b"pat@example.org"));
+}

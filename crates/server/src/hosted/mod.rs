@@ -79,6 +79,9 @@ pub(crate) struct Hosted {
     pub archive_slots: Arc<tokio::sync::Semaphore>,
     pub archive_busy: Mutex<std::collections::HashSet<String>>,
     pub page_release: PageRelease,
+    /// The key for [`Hosted::keyed`] (review HO-12): a file beside the
+    /// databases, never in them and never in a backup snapshot.
+    hash_key: [u8; 32],
 }
 
 impl Hosted {
@@ -102,7 +105,9 @@ impl Hosted {
             }
             None => PageRelease::unsigned(PageManifest::current()),
         };
+        let hash_key = load_hash_key(data_dir)?;
         Ok(Hosted {
+            hash_key,
             archive_slots: Arc::new(tokio::sync::Semaphore::new(
                 (setup.cfg.limits.archive_streams as usize).max(1),
             )),
@@ -116,10 +121,53 @@ impl Hosted {
         })
     }
 
+    /// A keyed hash (HMAC-SHA-256, hex) of an address, network, mailbox
+    /// or phone number (review HO-12): what counters and sign-ins keep
+    /// instead of the value. Unlike a plain hash it cannot be reversed by
+    /// trying every IPv4 address or a list of e-mail addresses without the
+    /// key, which is not in the databases or the backups.
+    pub(crate) fn keyed(&self, s: &str) -> String {
+        use hmac::{Hmac, KeyInit as _, Mac};
+        let mut m = <Hmac<sha2::Sha256>>::new_from_slice(&self.hash_key).expect("any key length");
+        m.update(s.as_bytes());
+        housewright_crypto::encoding::hex(&m.finalize().into_bytes())
+    }
+
     /// The accounts database. Lock order: the main database may be held
     /// while taking this one, never the other way round.
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The keyed-hash key, `hash-key` in the data folder, made at first start
+/// (32 random bytes, readable by the server's user only). Losing it only
+/// resets counters and the one-trial-per-mailbox memory (review HO-12).
+fn load_hash_key(data_dir: &std::path::Path) -> Result<[u8; 32], String> {
+    let p = data_dir.join("hash-key");
+    match std::fs::read(&p) {
+        Ok(b) => b
+            .try_into()
+            .map_err(|_| "hash-key is damaged (it must be 32 bytes)".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let k = housewright_crypto::primitives::random::<32>().map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::io::Write as _;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&p)
+                    .map_err(|e| format!("hash-key: {e}"))?;
+                f.write_all(&k).map_err(|e| format!("hash-key: {e}"))?;
+            }
+            #[cfg(not(unix))]
+            std::fs::write(&p, k).map_err(|e| format!("hash-key: {e}"))?;
+            Ok(k)
+        }
+        Err(e) => Err(format!("hash-key: {e}")),
     }
 }
 

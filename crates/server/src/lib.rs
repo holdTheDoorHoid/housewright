@@ -1099,7 +1099,20 @@ pub fn snapshot(data_dir: &Path, out: &Path) -> Result<(), String> {
         let conn = Connection::open(&src).map_err(|e| format!("{name}: {e}"))?;
         conn.execute("VACUUM INTO ?1", [dst.to_string_lossy().as_ref()])
             .map_err(|e| format!("{name}: {e}"))?;
+        if name == "accounts.db" {
+            // Sign-ins and rate counters are short-lived records of who
+            // asked from where; backups keep months, so they are left out
+            // (review HO-12). Deleted with secure_delete, then vacuumed,
+            // so no free page of the copy holds them.
+            let copy = Connection::open(&dst).map_err(|e| format!("{name}: {e}"))?;
+            copy.execute_batch(
+                "PRAGMA secure_delete = ON; DELETE FROM signins; DELETE FROM counters; VACUUM;",
+            )
+            .map_err(|e| format!("{name}: {e}"))?;
+        }
     }
+    // `hash-key` is deliberately not copied (review HO-12): the keyed
+    // hashes in the copy cannot be checked against a list of addresses.
     for name in ["registration-token", "vapid-key"] {
         let src = data_dir.join(name);
         if src.exists() {

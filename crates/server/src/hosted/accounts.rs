@@ -109,8 +109,8 @@ pub async fn signin_start(
         // per source and hour; past it the sign-in is made without a
         // mail (the answer is the same). A real person's own source is
         // untouched by anyone else's traffic, so they always get a link.
-        let source = hash(&crate::limit::client_key(&ip.0));
-        let mailbox = hash(&email);
+        let source = h.keyed(&crate::limit::client_key(&ip.0));
+        let mailbox = h.keyed(&email);
         {
             let conn = h.db();
             let ids: Vec<String> = conn
@@ -137,7 +137,7 @@ pub async fn signin_start(
         let may_mail = {
             let conn = h.db();
             let hour = now / 3_600_000;
-            let net = hash(&crate::limit::network_key(&ip.0));
+            let net = h.keyed(&crate::limit::network_key(&ip.0));
             let lim = &h.cfg.limits;
             let checks = [
                 (format!("mail:{mailbox}:{net}:{hour}"), MAILS_PER_SOURCE_HOUR),

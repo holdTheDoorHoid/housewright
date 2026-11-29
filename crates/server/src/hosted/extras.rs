@@ -410,7 +410,7 @@ pub async fn add_destination(
             };
             if let Some(a) = &address {
                 let lim = &h.cfg.limits;
-                let addr = hash(a);
+                let addr = h.keyed(a);
                 let checks: Vec<(String, u32, &'static str)> = {
                     let mut v = vec![
                         (format!("rcpt:{addr}:{}", p.r#ref), lim.codes_per_recipient_day, "That address has been sent as many codes from this household as it can get today. Try again tomorrow."),
