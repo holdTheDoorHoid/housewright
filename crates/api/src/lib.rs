@@ -94,6 +94,7 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "search",
     "attachments",
     "delete_attachment",
     "update_item",
@@ -491,6 +492,18 @@ impl Api {
             "answer_suggestion" => {
                 let a: AnswerArgs = args(a)?;
                 ok(self.answer_suggestion(a)?)
+            }
+            "search" => {
+                // D-320: every word must appear; private values never.
+                let q = a.get("q").and_then(Value::as_str).unwrap_or("").to_string();
+                let me = self.store.author()?;
+                let scope = self.scope()?;
+                ok(housewright_core::search::search(
+                    &self.store,
+                    me,
+                    scope,
+                    &q,
+                )?)
             }
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,

@@ -15,6 +15,7 @@
   import Today from './screens/Today.svelte';
   import TaskDetail from './screens/TaskDetail.svelte';
   import Things from './screens/Things.svelte';
+  import Search from './screens/Search.svelte';
   import Thing from './screens/Thing.svelte';
   import AddThing from './screens/AddThing.svelte';
   import History from './screens/History.svelte';
@@ -132,7 +133,7 @@
   const current = $derived(
     app.route.name === 'task' || app.route.name === 'plan' || app.route.name === 'suggested'
       ? 'today'
-      : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan'
+      : app.route.name === 'thing' || app.route.name === 'add' || app.route.name === 'scan' || app.route.name === 'search'
         ? 'things'
         : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping', 'portfolio', 'properties', 'links', 'joblink', 'reports', 'report', 'inspections', 'inspection'].includes(app.route.name)
           ? 'home'
@@ -168,6 +169,7 @@
     {:else if app.route.name === 'today'}<Today />
     {:else if app.route.name === 'task'}{#key app.route.id}<TaskDetail id={app.route.id} sheet={app.route.sheet} />{/key}
     {:else if app.route.name === 'things'}<Things />
+    {:else if app.route.name === 'search'}<Search />
     {:else if app.route.name === 'thing'}{#key `${app.route.id}/${app.route.edit ?? ''}`}<Thing id={app.route.id} edit={app.route.edit ?? null} />{/key}
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />

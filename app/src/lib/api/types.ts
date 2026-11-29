@@ -925,6 +925,7 @@ type None = Record<string, never> | undefined;
 
 /** Every command: [arguments, result]. */
 export interface Commands {
+  search: [{ q: string }, SearchHit[]];
   status: [None, Status];
   init: [
     { household_name?: string; property_name: string; your_name: string; time_zone: string },
@@ -1831,6 +1832,17 @@ export interface UploadCommands {
 }
 
 /** Commands that return bytes: their arguments. */
+// -- search (D-320) -------------------------------------------------------------
+
+export interface SearchHit {
+  kind: 'thing' | 'task' | 'job' | 'contractor' | 'fact' | 'note';
+  id: string;
+  title: string;
+  detail: string;
+  /** Route without "#/": thing/<id>, task/<id>, contractor/<id>, home. */
+  open: string;
+}
+
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
   full_backup: None;
@@ -1908,6 +1920,7 @@ export const COMMANDS: Command[] = [
   'starting_plan',
   'all_suggested',
   'answer_suggestion',
+  'search',
   'attachments',
   'delete_attachment',
   'update_item',

@@ -34,6 +34,7 @@
     <a class="button primary" href="#/add">Add a thing</a>
   </div>
   <p class="row">
+    <a class="button" href="#/search" data-testid="search-link">Search</a>
     <a class="button" href="#/scan">Scan a sticker</a>
     <a class="button" href="#/labels">Print stickers</a>
   </p>
