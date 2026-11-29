@@ -1837,7 +1837,6 @@ export interface UploadCommands {
   attach_manual: [{ item_id: string; url: string }, AttachmentInfo];
 }
 
-/** Commands that return bytes: their arguments. */
 // -- bringing old records in (D-318) -------------------------------------------
 
 export type HistoryOutcome =
@@ -1865,6 +1864,8 @@ export interface HistoryPreview {
   already: number;
   skipped: number;
   extra_columns: string[];
+}
+
 // -- search (D-320) -------------------------------------------------------------
 
 export interface SearchHit {
@@ -1876,6 +1877,7 @@ export interface SearchHit {
   open: string;
 }
 
+/** Commands that return bytes: their arguments. */
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
   full_backup: None;
