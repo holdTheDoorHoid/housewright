@@ -71,7 +71,59 @@ pub struct Config {
     /// Housewright hosting (Phase 11): `None` for a self-hosted server,
     /// which then behaves exactly as before.
     pub hosted: Option<hosted::HostedSetup>,
+    /// Proxies (besides this machine) whose `X-Forwarded-For` is believed
+    /// when `behind_proxy` is set (review SV-5).
+    pub trusted_proxies: Vec<Cidr>,
+    /// Web app origins that may add a household from a browser when
+    /// registration is open (review SV-7). Unused with a token or hosted.
+    pub app_origins: Vec<String>,
+    /// Timeouts and how many requests may send a body at once (SV-3).
+    pub http: HttpLimits,
 }
+
+/// How long a connection may take, and how many requests may be sending
+/// a body at once (review SV-3). The numbers are chosen so a slow phone
+/// on a poor mobile connection still finishes a 26 MB file:
+#[derive(Clone, Debug)]
+pub struct HttpLimits {
+    /// Reading a request's headers (and, on a new connection, the first
+    /// request's headers). Headers are a few hundred bytes: 15 s is many
+    /// round trips even on a bad line.
+    pub header_read: std::time::Duration,
+    /// The longest pause between two pieces of a request body. It is
+    /// reset by every piece that arrives, so a slow but moving upload is
+    /// never cut off; only a stalled one is.
+    pub body_idle: std::time::Duration,
+    /// The whole of an ordinary request (bodies up to 4 MB): 4 MB at
+    /// 128 kbit/s takes about 4.5 minutes, so 5 minutes.
+    pub request: std::time::Duration,
+    /// The whole of a file request (26 MB): 26 MB at 64 kbit/s takes
+    /// about 55 minutes, so an hour.
+    pub blob_request: std::time::Duration,
+    /// Requests with a body (up to 4 MB each) handled at once; more are
+    /// answered "busy" (503) at once instead of waiting. 64 bodies are at
+    /// most 256 MB of memory.
+    pub bodies: usize,
+    /// File uploads (up to 26 MB each) handled at once; 8 are at most
+    /// 210 MB of memory.
+    pub blob_bodies: usize,
+}
+
+impl Default for HttpLimits {
+    fn default() -> Self {
+        use std::time::Duration;
+        Self {
+            header_read: Duration::from_secs(15),
+            body_idle: Duration::from_secs(30),
+            request: Duration::from_secs(5 * 60),
+            blob_request: Duration::from_secs(60 * 60),
+            bodies: 64,
+            blob_bodies: 8,
+        }
+    }
+}
+
+pub use limit::Cidr;
 
 impl Config {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
@@ -85,6 +137,9 @@ impl Config {
             clock: system_clock(),
             recalls: recalls::RecallFeedConfig::default(),
             hosted: None,
+            trusted_proxies: Vec::new(),
+            app_origins: Vec::new(),
+            http: HttpLimits::default(),
         }
     }
 }
@@ -95,6 +150,9 @@ pub(crate) struct Inner {
     cfg: Config,
     limiter: Mutex<Limiter>,
     hosted: Option<hosted::Hosted>,
+    /// Permits for requests that send a body (SV-3).
+    bodies: Arc<tokio::sync::Semaphore>,
+    blob_bodies: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone)]
@@ -123,6 +181,8 @@ impl AppState {
         Ok(AppState(Arc::new(Inner {
             db: Mutex::new(conn),
             blob_dir,
+            bodies: Arc::new(tokio::sync::Semaphore::new(cfg.http.bodies.max(1))),
+            blob_bodies: Arc::new(tokio::sync::Semaphore::new(cfg.http.blob_bodies.max(1))),
             cfg,
             limiter: Mutex::new(Limiter::default()),
             hosted,
@@ -156,19 +216,47 @@ impl AppState {
             .execute("DELETE FROM nonces WHERE expires_ms < ?1", [now as i64]);
     }
 
+    /// The minute timer's database work: expired nonces, invitations and
+    /// links. Blocking; the timer runs it off the async workers (SV-1).
+    pub fn purge_expired(&self) {
+        self.purge_nonces();
+        let _ = self.db().execute(
+            "DELETE FROM invitations WHERE expires_ms < ?1",
+            [self.now() as i64],
+        );
+        links::purge(self);
+    }
+
+    /// Would `bucket` let this address in, without spending anything?
+    /// Used to refuse an address that is already over its own limit before
+    /// any work is done for it (SV-2).
+    pub(crate) fn limit_peek(&self, bucket: &'static str, ip: &str) -> Result<(), ApiErr> {
+        let now = self.now();
+        let l = self.0.limiter.lock().unwrap_or_else(|e| e.into_inner());
+        if l.peek(bucket, ip, now) {
+            Ok(())
+        } else {
+            Err(rate_limited())
+        }
+    }
+
     pub(crate) fn limit(&self, bucket: &'static str, ip: &str) -> Result<(), ApiErr> {
         let now = self.now();
         let mut l = self.0.limiter.lock().unwrap_or_else(|e| e.into_inner());
         if l.allow(bucket, ip, now) {
             Ok(())
         } else {
-            Err(ApiErr::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "too many attempts; wait a minute and try again",
-            ))
+            Err(rate_limited())
         }
     }
+}
+
+fn rate_limited() -> ApiErr {
+    ApiErr::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many attempts; wait a minute and try again",
+    )
 }
 
 fn init_db(conn: &Connection) -> rusqlite::Result<()> {
@@ -218,7 +306,81 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              size INTEGER NOT NULL, created_ms INTEGER NOT NULL,
              PRIMARY KEY (space, name, device));",
     )?;
+    // The minute timer deletes expired nonces by their expiry (SV-2).
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS nonces_expires ON nonces(expires_ms);")?;
+    init_usage(conn)?;
     Ok(())
+}
+
+/// Each household's stored bytes (batches and file copies), kept as a
+/// running total so a quota check reads one row instead of adding up
+/// every batch (review SV-1).
+///
+/// The total is kept by triggers on the two tables, in the same
+/// transaction as every insert, change and delete, whoever makes it:
+/// pushes and uploads here, and also hosting's archive import and
+/// household deletion, and an operator's own SQL. Nothing can leave it
+/// out of step. Sizes are bytes (`octet_length`), as the quota means.
+fn init_usage(conn: &Connection) -> rusqlite::Result<()> {
+    let existed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'space_usage')",
+        [],
+        |r| r.get(0),
+    )?;
+    if existed {
+        return Ok(());
+    }
+    // First start after the upgrade: create the total and its triggers,
+    // and count what is already stored once, all in one transaction.
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE space_usage (space TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
+         CREATE TRIGGER space_usage_batch_add AFTER INSERT ON batches BEGIN
+             INSERT INTO space_usage (space, bytes) VALUES (NEW.space, octet_length(NEW.data))
+             ON CONFLICT(space) DO UPDATE SET bytes = bytes + excluded.bytes;
+         END;
+         CREATE TRIGGER space_usage_batch_del AFTER DELETE ON batches BEGIN
+             UPDATE space_usage SET bytes = bytes - octet_length(OLD.data) WHERE space = OLD.space;
+         END;
+         CREATE TRIGGER space_usage_batch_upd AFTER UPDATE OF space, data ON batches BEGIN
+             UPDATE space_usage SET bytes = bytes - octet_length(OLD.data) WHERE space = OLD.space;
+             INSERT INTO space_usage (space, bytes) VALUES (NEW.space, octet_length(NEW.data))
+             ON CONFLICT(space) DO UPDATE SET bytes = bytes + excluded.bytes;
+         END;
+         CREATE TRIGGER space_usage_copy_add AFTER INSERT ON blob_copies BEGIN
+             INSERT INTO space_usage (space, bytes) VALUES (NEW.space, NEW.size)
+             ON CONFLICT(space) DO UPDATE SET bytes = bytes + excluded.bytes;
+         END;
+         CREATE TRIGGER space_usage_copy_del AFTER DELETE ON blob_copies BEGIN
+             UPDATE space_usage SET bytes = bytes - OLD.size WHERE space = OLD.space;
+         END;
+         CREATE TRIGGER space_usage_copy_upd AFTER UPDATE OF space, size ON blob_copies BEGIN
+             UPDATE space_usage SET bytes = bytes - OLD.size WHERE space = OLD.space;
+             INSERT INTO space_usage (space, bytes) VALUES (NEW.space, NEW.size)
+             ON CONFLICT(space) DO UPDATE SET bytes = bytes + excluded.bytes;
+         END;
+         CREATE TRIGGER space_usage_space_del AFTER DELETE ON spaces BEGIN
+             DELETE FROM space_usage WHERE space = OLD.id;
+         END;
+         INSERT INTO space_usage (space, bytes)
+             SELECT space, SUM(n) FROM (
+                 SELECT space, octet_length(data) AS n FROM batches
+                 UNION ALL SELECT space, size AS n FROM blob_copies)
+             GROUP BY space;
+         COMMIT;",
+    )
+}
+
+/// Bytes a household stores (batches and file copies): one row (SV-1).
+pub(crate) fn space_usage(conn: &Connection, space: &str) -> rusqlite::Result<u64> {
+    let n: Option<i64> = conn
+        .query_row(
+            "SELECT bytes FROM space_usage WHERE space = ?1",
+            [space],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(n.unwrap_or(0).max(0) as u64)
 }
 
 /// An error as the client sees it: a status and `{"error": {...}}`.
@@ -340,17 +502,37 @@ pub(crate) fn authenticate(
     body: &[u8],
     known: Option<&DevicePublic>,
 ) -> Result<Option<(RequestAuth, Option<DeviceRow>)>, ApiErr> {
+    authenticate_in(state, method, uri, headers, body, known, None)
+}
+
+fn unsigned() -> ApiErr {
+    ApiErr::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "bad signature headers",
+    )
+}
+
+fn unknown_device() -> ApiErr {
+    ApiErr::new(
+        StatusCode::UNAUTHORIZED,
+        "unknown_device",
+        "this device is not part of a household on this server",
+    )
+}
+
+fn other_household() -> ApiErr {
+    ApiErr::forbidden("this device belongs to another household")
+}
+
+/// The signature headers and the clock window: everything that can be
+/// checked without the database or the body.
+fn auth_headers(state: &AppState, headers: &HeaderMap) -> Result<Option<RequestAuth>, ApiErr> {
     let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
     if get(housewright_crypto::request::H_DEVICE).is_none() {
         return Ok(None);
     }
-    let auth = RequestAuth::from_headers(get).map_err(|_| {
-        ApiErr::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "bad signature headers",
-        )
-    })?;
+    let auth = RequestAuth::from_headers(get).map_err(|_| unsigned())?;
     let now = state.now();
     if auth.time_ms.abs_diff(now) > MAX_CLOCK_AHEAD_MS {
         let mut e = ApiErr::new(
@@ -361,18 +543,34 @@ pub(crate) fn authenticate(
         e.server_time_ms = Some(now);
         return Err(e);
     }
-    let conn = state.db();
-    let row = load_device(&conn, auth.device)?;
+    Ok(Some(auth))
+}
+
+/// [`authenticate`], and with `space` also that the device belongs to
+/// that household, checked before the nonce is stored: a request that is
+/// refused leaves nothing behind (SV-2).
+///
+/// The database lock is held only for the two short lookups, never while
+/// the body is hashed or the signature checked (SV-1): a 26 MB body takes
+/// tens of milliseconds to hash, and every other request waits for the
+/// lock.
+fn authenticate_in(
+    state: &AppState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    known: Option<&DevicePublic>,
+    space: Option<SpaceId>,
+) -> Result<Option<(RequestAuth, Option<DeviceRow>)>, ApiErr> {
+    let Some(auth) = auth_headers(state, headers)? else {
+        return Ok(None);
+    };
+    let row = load_device(&state.db(), auth.device)?;
     let public = match (&row, known) {
         (Some(r), _) => r.public.clone(),
         (None, Some(k)) if k.id == auth.device => k.clone(),
-        (None, _) => {
-            return Err(ApiErr::new(
-                StatusCode::UNAUTHORIZED,
-                "unknown_device",
-                "this device is not part of a household on this server",
-            ));
-        }
+        (None, _) => return Err(unknown_device()),
     };
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
     verify_request(&public, &auth, method.as_str(), path, body).map_err(|_| {
@@ -391,8 +589,15 @@ pub(crate) fn authenticate(
             "this device has been removed from the household",
         ));
     }
+    if let (Some(r), Some(sp)) = (&row, space)
+        && r.space != sp
+    {
+        return Err(other_household());
+    }
     // Replay protection: each nonce once per device within the window.
     // (Expired nonces are deleted by a timer; see `serve`.)
+    let now = state.now();
+    let conn = state.db();
     let fresh = conn.execute(
         "INSERT OR IGNORE INTO nonces (device, nonce, expires_ms) VALUES (?1, ?2, ?3)",
         params![
@@ -426,22 +631,100 @@ pub(crate) fn device_of(
     body: &[u8],
     space: SpaceId,
 ) -> Result<Authed, ApiErr> {
-    let Some((auth, Some(row))) = authenticate(state, method, uri, headers, body, None)? else {
+    let Some((auth, Some(row))) =
+        authenticate_in(state, method, uri, headers, body, None, Some(space))?
+    else {
         return Err(ApiErr::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "sign this request",
         ));
     };
-    if row.space != space {
-        return Err(ApiErr::forbidden(
-            "this device belongs to another household",
-        ));
-    }
     Ok(Authed {
         id: auth.device,
         role: row.role,
     })
+}
+
+/// Before a household route reads its body (review SV-3): the signature
+/// headers are there, the time is in the window, and the device exists
+/// and belongs to the household in the path. Junk and unknown devices are
+/// refused here with the same answers the full check gives, before a byte
+/// of the body is buffered. The full check (signature over the body,
+/// nonce, revocation) still runs in the handler. A removed device is let
+/// through: only a valid signature may learn that it was removed.
+async fn precheck(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    params: axum::extract::RawPathParams,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let space = params
+        .iter()
+        .find(|(k, _)| *k == "space")
+        .and_then(|(_, v)| v.parse::<SpaceId>().ok());
+    let Some(space) = space else {
+        return ApiErr::not_found().into_response();
+    };
+    let auth = match auth_headers(&state, req.headers()) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return ApiErr::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "sign this request",
+            )
+            .into_response();
+        }
+        Err(e) => return e.into_response(),
+    };
+    let st = state.clone();
+    let row = tokio::task::spawn_blocking(move || load_device(&st.db(), auth.device)).await;
+    match row {
+        Ok(Ok(Some(r))) if r.space == space => next.run(req).await,
+        Ok(Ok(Some(_))) => other_household().into_response(),
+        Ok(Ok(None)) => unknown_device().into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(_) => {
+            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy").into_response()
+        }
+    }
+}
+
+/// At most so many requests with a body at once (review SV-3). A request
+/// that declares no body (most GETs) never waits for a permit, so health
+/// checks, pulls and the link page answer however busy uploads are. When
+/// none is free the answer is "busy" at once: a client tries again at its
+/// next sync, and nothing queues up in memory.
+async fn body_permit(
+    sem: Arc<tokio::sync::Semaphore>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::body::HttpBody;
+    // Hyper reports a body of known length exactly (0 for none) and a
+    // chunked one as unknown: only a known-empty body skips the permit.
+    if req.body().size_hint().exact() == Some(0) {
+        return next.run(req).await;
+    }
+    match sem.try_acquire_owned() {
+        Ok(permit) => {
+            let res = next.run(req).await;
+            drop(permit);
+            res
+        }
+        Err(_) => {
+            let mut r = ApiErr::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "the server is busy; try again in a moment",
+            )
+            .into_response();
+            r.headers_mut()
+                .insert("retry-after", HeaderValue::from_static("5"));
+            r
+        }
+    }
 }
 
 async fn server_time(
@@ -451,18 +734,56 @@ async fn server_time(
     if let Ok(v) = HeaderValue::from_str(&state.now().to_string()) {
         res.headers_mut().insert(H_SERVER_TIME, v);
     }
-    res.headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
+    let h = res.headers_mut();
+    h.insert("cache-control", HeaderValue::from_static("no-store"));
+    // Every answer, API, file, error or 404 (review SV-6): never sniffed
+    // as something else, never framed. A page (the link page, hosting's
+    // pages) sets its own policy, which is kept; everything else gets one
+    // that allows nothing, so a stored file can never run as a page.
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    if !h.contains_key("x-frame-options") {
+        h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    }
+    if !h.contains_key("content-security-policy") {
+        h.insert(
+            "content-security-policy",
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox"),
+        );
+    }
     res
+}
+
+/// May a web page from `origin` call this route from a browser? Every
+/// route but one: any origin, since authentication is a signature in
+/// headers, never a cookie, and the web app can be served from anywhere.
+/// The exception (review SV-7): adding a household on a server with open
+/// registration, where the request needs no secret at all, so any web
+/// page a person on the home network opens could fill the server. There
+/// only the origins in `--app-origin` may.
+fn cors_allows(cfg: &Config, origin: &HeaderValue, path: &str) -> bool {
+    let open_registration = cfg.registration_token.is_none() && cfg.hosted.is_none();
+    if !open_registration || !path.trim_end_matches('/').ends_with("/v1/spaces") {
+        return true;
+    }
+    let o = origin.to_str().unwrap_or("");
+    cfg.app_origins
+        .iter()
+        .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case(o))
 }
 
 /// The HTTP routes, relative to the server's base path.
 pub fn router(state: AppState) -> Router {
     use handlers::*;
+    use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
+    let cfg = state.cfg().clone();
+    let limits = cfg.http.clone();
     let cors = tower_http::cors::CorsLayer::new()
-        // Authentication is a signature in headers, never a cookie, so any
-        // origin may call (the web app can be served from anywhere).
-        .allow_origin(tower_http::cors::Any)
+        .allow_origin(tower_http::cors::AllowOrigin::predicate(
+            move |origin, parts| cors_allows(&cfg, origin, parts.uri.path()),
+        ))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers(tower_http::cors::Any)
         .expose_headers({
@@ -479,15 +800,27 @@ pub fn router(state: AppState) -> Router {
             }
             h
         });
+    let bodies = state.0.bodies.clone();
+    let blob_bodies = state.0.blob_bodies.clone();
+    let permit = move |sem: Arc<tokio::sync::Semaphore>| {
+        axum::middleware::from_fn(move |req, next| body_permit(sem.clone(), req, next))
+    };
+    let precheck = axum::middleware::from_fn_with_state(state.clone(), precheck);
+    let timeout = |d| TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, d);
     let link_send = Router::new()
         .route("/v1/l/{id}/reports", post(links::submit_report))
-        .layer(DefaultBodyLimit::max(links::SUBMIT_BODY));
+        .layer(DefaultBodyLimit::max(links::SUBMIT_BODY))
+        .layer(permit(bodies.clone()))
+        .layer(timeout(limits.request));
     let blobs = Router::new()
         .route("/v1/s/{space}/blobs/{name}", put(put_blob).get(get_blob))
-        .layer(DefaultBodyLimit::max(MAX_BLOB));
-    Router::new()
-        .route("/v1/health", get(health))
-        .route("/v1/spaces", post(create_space))
+        .layer(DefaultBodyLimit::max(MAX_BLOB))
+        .layer(permit(blob_bodies))
+        .route_layer(precheck.clone())
+        .layer(timeout(limits.blob_request));
+    // Every household route: the device is checked before its body is
+    // read (SV-3).
+    let household = Router::new()
         .route("/v1/s/{space}/roster", get(get_roster).post(update_roster))
         .route("/v1/s/{space}/keys", get(get_keys))
         .route("/v1/s/{space}/ops", get(pull_ops).post(push_ops))
@@ -505,12 +838,6 @@ pub fn router(state: AppState) -> Router {
             "/v1/s/{space}/invitations/{id}/reveal",
             post(reveal_invitation),
         )
-        .route("/v1/invitations/{id}", get(view_invitation))
-        .route("/v1/invitations/{id}/join", post(join_invitation))
-        .route("/v1/invitations/{id}/abort", post(abort_invitation))
-        .route("/v1/invitations/{id}/confirm", post(confirm_invitation))
-        .route("/v1/recovery", get(recovery))
-        .route("/v1/recalls", get(recalls::recall_feed))
         // Report and job links (Phase 12, D-180).
         .route("/v1/s/{space}/links", post(links::create_link))
         .route("/v1/s/{space}/links/inbox", get(links::inbox))
@@ -523,6 +850,16 @@ pub fn router(state: AppState) -> Router {
             "/v1/s/{space}/links/{id}/reports/{report}",
             axum::routing::delete(links::ack_report),
         )
+        .route_layer(precheck);
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/spaces", post(create_space))
+        .route("/v1/invitations/{id}", get(view_invitation))
+        .route("/v1/invitations/{id}/join", post(join_invitation))
+        .route("/v1/invitations/{id}/abort", post(abort_invitation))
+        .route("/v1/invitations/{id}/confirm", post(confirm_invitation))
+        .route("/v1/recovery", get(recovery))
+        .route("/v1/recalls", get(recalls::recall_feed))
         .route("/v1/l/{id}", get(links::view_link))
         .route("/v1/l/{id}/reports/{report}", get(links::report_replies))
         .route("/l", get(links::page_redirect))
@@ -530,14 +867,20 @@ pub fn router(state: AppState) -> Router {
         .route("/l/report.js", get(links::page_js))
         .route("/l/link-crypto.js", get(links::crypto_js))
         .route("/l/report.css", get(links::page_css))
+        .merge(household)
         .merge(if state.hosted().is_some() {
             hosted::routes()
         } else {
             Router::new()
         })
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(permit(bodies))
+        .layer(timeout(limits.request))
         .merge(blobs)
         .merge(link_send)
+        // A request body that stops arriving for this long ends the
+        // request; the timer restarts with every piece received (SV-3).
+        .layer(RequestBodyTimeoutLayer::new(limits.body_idle))
         .layer(axum::middleware::map_response_with_state(
             state.clone(),
             server_time,
@@ -566,16 +909,17 @@ pub enum Listen {
     },
 }
 
-/// Run until Ctrl-C or SIGTERM.
-pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(), String> {
-    // Expired nonces go once a minute (L5).
+/// The minute timer, the hosting timer and the recall downloader.
+fn spawn_timers(state: &AppState) {
+    // Expired nonces, invitations and links go once a minute (L5), off
+    // the async workers: the database lock may be busy (SV-1).
     let st = state.clone();
     tokio::spawn(async move {
         let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             t.tick().await;
-            st.purge_nonces();
-            links::purge(&st);
+            let s2 = st.clone();
+            let _ = tokio::task::spawn_blocking(move || s2.purge_expired()).await;
         }
     });
     // Hosting's timed work: lapses, warnings, deletions, reminders.
@@ -597,6 +941,49 @@ pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(
             std::sync::Arc::new(recalls::UreqFetch::default()),
         ));
     }
+}
+
+/// Header timeouts on a connection (review SV-3): a client gets
+/// `header_read` for each request's headers, including the very first
+/// request on a new connection and the next one on a kept-alive
+/// connection, so a connection that sends nothing is closed.
+fn http_timeouts<A, Acc>(server: &mut axum_server::Server<A, Acc>, limits: &HttpLimits)
+where
+    A: axum_server::Address,
+{
+    server
+        .http_builder()
+        .http1()
+        .header_read_timeout(limits.header_read);
+}
+
+/// Serve plain HTTP on a listener that is already bound, with the same
+/// connection limits as [`serve`] but without its timers or signal
+/// handling (for tests that need real sockets and timeouts). Runs until
+/// its runtime stops.
+pub async fn serve_listener(
+    state: AppState,
+    base_path: &str,
+    listener: std::net::TcpListener,
+) -> Result<(), String> {
+    let limits = state.cfg().http.clone();
+    let app = app(state, base_path).into_make_service_with_connect_info::<SocketAddr>();
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("listener: {e}"))?;
+    let mut server = axum_server::from_tcp(listener).map_err(|e| format!("listener: {e}"))?;
+    http_timeouts(&mut server, &limits);
+    server
+        .first_request_timeout(limits.header_read)
+        .serve(app)
+        .await
+        .map_err(|e| format!("serve: {e}"))
+}
+
+/// Run until Ctrl-C or SIGTERM.
+pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(), String> {
+    spawn_timers(&state);
+    let limits = state.cfg().http.clone();
     let app = app(state, base_path).into_make_service_with_connect_info::<SocketAddr>();
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
@@ -605,17 +992,25 @@ pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(
         h2.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
     });
     match listen {
-        Listen::Plain(addr) => axum_server::bind(addr)
-            .handle(handle)
-            .serve(app)
-            .await
-            .map_err(|e| format!("listen on {addr}: {e}")),
+        Listen::Plain(addr) => {
+            let mut server = axum_server::bind(addr);
+            http_timeouts(&mut server, &limits);
+            server
+                .first_request_timeout(limits.header_read)
+                .handle(handle)
+                .serve(app)
+                .await
+                .map_err(|e| format!("listen on {addr}: {e}"))
+        }
         Listen::Tls { addr, cert, key } => {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
                 .await
                 .map_err(|e| format!("TLS certificate or key: {e}"))?;
-            axum_server::bind_rustls(addr, tls)
+            let mut server = axum_server::bind_rustls(addr, tls);
+            http_timeouts(&mut server, &limits);
+            server
+                .first_request_timeout(limits.header_read)
                 .handle(handle)
                 .serve(app)
                 .await

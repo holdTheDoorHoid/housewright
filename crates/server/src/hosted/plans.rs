@@ -144,6 +144,19 @@ impl AppState {
     }
 }
 
+/// Whether `claim` can still create a household: a cheap lookup made
+/// before any other work on a request to create one (review SV-2).
+pub(crate) fn claim_open(h: &Hosted, claim: &str) -> Result<bool, ApiErr> {
+    if claim.is_empty() {
+        return Ok(false);
+    }
+    Ok(h.db().query_row(
+        "SELECT EXISTS(SELECT 1 FROM households WHERE claim_hash = ?1 AND space IS NULL AND state IN ('trial', 'active', 'past_due'))",
+        [super::hash(claim)],
+        |r| r.get(0),
+    )?)
+}
+
 /// Bind a new household's space to the plan whose claim this is. Returns
 /// the plan's reference (to undo with [`unclaim`] if creating fails).
 pub(crate) fn claim(h: &Hosted, claim: &str, space: &str) -> Result<String, ApiErr> {
