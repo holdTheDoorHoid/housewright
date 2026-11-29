@@ -47,3 +47,7 @@ updates:
     groups:
       pip-minor-patch:
         update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /crates/server/deploy
+    schedule:
+      interval: weekly

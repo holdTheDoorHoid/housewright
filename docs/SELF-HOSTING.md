@@ -76,6 +76,7 @@ From the first tagged release on, every release publishes a ready-made image
 ```sh
 docker pull ghcr.io/holdthedoorhoid/housewright-server:1.0.0
 docker run -d --name housewright --ulimit nofile=65536:65536 \
+  -e HW_BEHIND_PROXY=true \
   -p 127.0.0.1:8787:8787 -v hw-data:/data ghcr.io/holdthedoorhoid/housewright-server:1.0.0
 ```
 
@@ -92,14 +93,17 @@ Or build the image yourself from the source:
 ```sh
 docker build -f crates/server/deploy/Dockerfile -t housewright-server .
 docker run -d --name housewright --ulimit nofile=65536:65536 \
+  -e HW_BEHIND_PROXY=true \
   -p 127.0.0.1:8787:8787 -v hw-data:/data housewright-server
 ```
 
-and put Caddy in front as above. Publish the port only to `127.0.0.1` (or to
-your proxy's network), never to your home network: the image trusts a proxy's
-`X-Forwarded-For` from Docker's own networks (`HW_TRUSTED_PROXY=172.16.0.0/12`),
-and if your Docker networks use other ranges you must set `HW_TRUSTED_PROXY` to
-them (see "The proxy setting" below).
+and put Caddy in front as above. `HW_BEHIND_PROXY=true` is for that proxy:
+the image itself trusts no proxy unless told to. With it on, publish the port
+only to `127.0.0.1` (or your proxy's network), never to your home network: the
+server then believes a proxy's `X-Forwarded-For` from Docker's own networks
+(`HW_TRUSTED_PROXY=172.16.0.0/12`), and if your Docker networks use other
+ranges you must set `HW_TRUSTED_PROXY` to them (see "The proxy setting" below).
+Serving HTTPS from the container itself, with no proxy, leave it out.
 
 ## 5. Or as a Home Assistant add-on
 

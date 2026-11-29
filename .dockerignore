@@ -10,3 +10,10 @@ web-binder/pkg
 **/.env
 **/*.local
 .git
+# Local data and keys, if a server was ever run from this folder (A4).
+**/*.db
+**/*.db-*
+**/*.key
+**/hash-key
+**/vapid-key
+**/api-token

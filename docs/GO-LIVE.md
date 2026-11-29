@@ -357,10 +357,14 @@ page changes.
 
 Independent of hosting: the first `v*` tag publishes the image.
 
-- [ ] Optional: GitHub › Settings › Environments › `release` › add yourself
-  as a required reviewer, so no image is published without your click
-  (D-302). The workflow creates the environment on first use if it is not
-  there.
+- [ ] **Before the first tag, required:** GitHub › Settings › Environments ›
+  New environment `release` › Required reviewers: yourself; Deployment
+  branches and tags: **Selected**, add the tag rule `v*`. Without this,
+  GitHub would create `release` unprotected on first use, and anyone who can
+  push a tag could publish an image (D-302; security review of PR #33, A1).
+  The workflow also refuses a tag whose commit is not on `main`.
+- [ ] Recommended: Settings › Rules › Rulesets › New tag ruleset for `v*`:
+  only you may create, update or delete these tags.
 - [ ] Push the first tag (`git tag v1.0.0 && git push origin v1.0.0`) and
   watch the "Server image" workflow.
 - [ ] GitHub › your profile › Packages › `housewright-server` › Package

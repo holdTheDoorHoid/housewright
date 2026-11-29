@@ -46,6 +46,12 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      # A tag can be pushed on any commit; publish only what is already on
+      # main (security review of PR #33, A1).
+      - name: The tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - name: Image name (registry names must be lower case)
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/housewright-server" >> "$GITHUB_OUTPUT"
