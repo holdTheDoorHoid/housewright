@@ -2,12 +2,15 @@ import type { Status } from './api';
 
 export type Route =
   | { name: 'today' }
+  | { name: 'tasks' }
+  | { name: 'more' }
   | { name: 'task'; id: string; sheet?: 'reschedule' | 'details' }
   | { name: 'things' }
   | { name: 'thing'; id: string; edit?: 'edit' | 'label' | null }
   | { name: 'add' }
   | { name: 'history' }
   | { name: 'settings' }
+  | { name: 'import-history' }
   | { name: 'sync' }
   | { name: 'extras' }
   | { name: 'home-assistant' }
@@ -50,6 +53,10 @@ export function parse(hash: string): Route {
         : { name: 'today' };
     case 'things':
       return { name: 'things' };
+    case 'tasks':
+      return { name: 'tasks' };
+    case 'more':
+      return { name: 'more' };
     case 'thing':
       return parts[1]
         ? { name: 'thing', id: parts[1], edit: parts[2] === 'edit' || parts[2] === 'label' ? parts[2] : null }
@@ -60,6 +67,8 @@ export function parse(hash: string): Route {
       return { name: 'history' };
     case 'settings':
       return { name: 'settings' };
+    case 'import-history':
+      return { name: 'import-history' };
     case 'sync':
       return { name: 'sync' };
     case 'extras':

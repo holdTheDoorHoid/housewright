@@ -229,6 +229,221 @@ fn reminder_plan_respects_quiet_hours() {
 }
 
 #[test]
+fn a_weekly_digest_follows_up_once_a_tasks_own_reminders_run_out() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let title = call(&mut a, "today", Value::Null)["tasks"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    let digests: Vec<&Value> = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["task_id"].as_str().unwrap().starts_with("digest:"))
+        .collect();
+    assert!(!digests.is_empty(), "{plan:#}");
+    let d = digests[0];
+    assert_eq!(d["kind"], "notice");
+    assert_eq!(d["open"], "today");
+    assert!(d["body"].as_str().unwrap().contains(&title), "{d}");
+    // Its own due reminder comes first; the digest only after.
+    let first_own = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "due")
+        .map(|r| r["at_ms"].as_i64().unwrap());
+    if let Some(due_at) = first_own {
+        assert!(d["at_ms"].as_i64().unwrap() > due_at);
+    }
+
+    // Switched off, it is gone.
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"weekly_digest": false}}),
+    );
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert!(
+        !plan
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["task_id"].as_str().unwrap().starts_with("digest:"))
+    );
+}
+
+#[test]
+fn calendar_files_for_one_task_and_the_year_ahead() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let task = call(&mut a, "today", Value::Null)["tasks"][0].clone();
+    let id = task["id"].as_str().unwrap();
+
+    // One task, on the day and time picked when rescheduling (P6).
+    let one = String::from_utf8(
+        a.call_download(
+            "task_ics",
+            json!({"id": id, "date": "2026-12-05", "time": "10:00"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(one.matches("BEGIN:VEVENT").count(), 1);
+    assert!(one.contains("DTSTART:20261205T150000Z"), "{one}");
+    assert!(one.contains(&format!("SUMMARY:{}", task["title"].as_str().unwrap())));
+
+    // The year ahead: a monthly test gives about twelve all-day events,
+    // each with an id that stays the same next time.
+    let year = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    // This task's own events: one a month, give or take the edges.
+    let n = year.matches(&format!("UID:{id}-")).count();
+    let every = task["schedule_text"].as_str().unwrap_or("").to_string();
+    assert!(n >= 1, "{n} events for '{every}'");
+    if every.contains("month") {
+        assert!((11..=14).contains(&n), "{n} events for '{every}'");
+    }
+    assert!(year.contains("DTSTART;VALUE=DATE:"));
+    assert!(year.contains(&format!("UID:{id}-")));
+    let again = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    let uids = |s: &str| {
+        s.lines()
+            .filter(|l| l.starts_with("UID:"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(uids(&year), uids(&again));
+
+    // A thing marked private is not named in a file that leaves the app.
+    let item = added["item_id"].as_str().unwrap();
+    let name = call(&mut a, "item", json!({"id": item}))["row"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(year.contains(&name));
+    call(
+        &mut a,
+        "update_item",
+        json!({"id": item, "sensitive": true}),
+    );
+    let private = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(!private.contains(&name), "{private}");
+    // Its tasks are left out of the many-month file altogether: a task's
+    // own title often says what the thing is.
+    assert_eq!(
+        private.matches(&format!("UID:{id}-")).count(),
+        0,
+        "{private}"
+    );
+    // One task put in a calendar on purpose still goes, without the thing
+    // or the place.
+    let one = String::from_utf8(a.call_download("task_ics", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!(one.matches("BEGIN:VEVENT").count(), 1);
+    assert!(!one.contains(&name) && !one.contains("LOCATION:"), "{one}");
+
+    // Not private itself, but the note saying where it is kept is: the
+    // same rule (the place is the private part).
+    call(
+        &mut a,
+        "update_item",
+        json!({"id": item, "sensitive": false}),
+    );
+    let back = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(back.contains(&format!("UID:{id}-")), "{back}");
+    let mut it: housewright_core::model::Item = a.store().fetch(item).unwrap();
+    it.location_note = Some(housewright_core::model::Flagged {
+        value: "behind the false panel".to_string(),
+        sensitivity: housewright_core::model::Sensitivity::Sensitive,
+    });
+    a.store_mut().put(&it).unwrap();
+    let hidden = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert_eq!(hidden.matches(&format!("UID:{id}-")).count(), 0, "{hidden}");
+    let one = String::from_utf8(a.call_download("task_ics", json!({"id": id})).unwrap()).unwrap();
+    assert!(
+        !one.contains("LOCATION:") && !one.contains("false panel"),
+        "{one}"
+    );
+}
+
+/// A record damaged by another device must not stop the whole calendar
+/// file (security review 2026-11-29, CO-1): an unknown time zone falls back.
+#[test]
+fn a_bad_time_zone_does_not_stop_the_calendar_file() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let task = call(&mut a, "today", Value::Null)["tasks"][0].clone();
+    let id = task["id"].as_str().unwrap();
+    let before = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(before.contains(&format!("UID:{id}-")));
+
+    // The property's time zone becomes a name nobody knows, written the
+    // way a change from another device arrives (no command checks it).
+    let props = a
+        .store()
+        .list::<housewright_core::model::Property>()
+        .unwrap();
+    let mut p = props[0].clone();
+    p.time_zone = "Nowhere/Nope".into();
+    if a.store_mut().put(&p).is_err() {
+        // This build refuses to store it at all, which is protection enough.
+        return;
+    }
+    // One task on a picked day: the zone falls back and the file is made.
+    // (The many-month file also needs the task list to survive the bad
+    // zone, which is the security branch's fix to Today, CO-1.)
+    let one = a.call_download("task_ics", json!({"id": id, "date": "2026-12-05"}));
+    assert!(one.is_ok(), "{:?}", one.err());
+}
+
+#[test]
+fn when_home_assistant_reminds_the_app_plans_no_task_reminders() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let tasks = |p: &Value| {
+        p.as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] != "notice")
+            .count()
+    };
+    let before = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert!(tasks(&before) > 0);
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"via_home_assistant": true}}),
+    );
+    let after = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert_eq!(tasks(&after), 0, "{after:#}");
+    assert!(
+        !after.to_string().contains("digest:"),
+        "no weekly list either"
+    );
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

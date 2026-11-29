@@ -4,6 +4,8 @@
   import { errorText } from '../lib/actions';
   import { categoryLabel } from '../lib/labels';
 
+  // `embedded`: shown inside the Plan tab, which has its own heading.
+  let { embedded = false }: { embedded?: boolean } = $props();
   let groups = $state<SuggestedGroup[] | null>(null);
   let error = $state<string | null>(null);
 
@@ -25,9 +27,11 @@
   }
 </script>
 
-<section aria-labelledby="sug-h">
-  <p><a href="#/plan">← Your plan</a></p>
-  <h1 id="sug-h">Everything we suggested</h1>
+<section aria-labelledby={embedded ? undefined : "sug-h"}>
+  {#if !embedded}
+    <p><a href="#/tasks">← Your plan</a></p>
+    <h1 id="sug-h">Everything we suggested</h1>
+  {/if}
   <p class="muted small">
     These are switched off. There is no need to do them all; switch on what is useful to you, when you
     are ready. Housewright will also suggest one at a time on Today.

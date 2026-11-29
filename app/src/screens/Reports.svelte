@@ -38,7 +38,7 @@
 </script>
 
 <section aria-labelledby="rep-h">
-  <p><a href="#/home">← Home</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="rep-h">Problem reports</h1>
   <p class="row">
     <button class="quiet" onclick={check} disabled={checking} data-testid="check-reports">Check for new reports</button>

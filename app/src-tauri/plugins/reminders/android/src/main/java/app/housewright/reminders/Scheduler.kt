@@ -24,6 +24,8 @@ object Scheduler {
     const val TEST_CODE = 7
     const val ACTION_RECALLS = "app.housewright.reminders.RECALLS"
     private const val RECALL_CODE = 9
+    const val ACTION_SYNC = "app.housewright.reminders.SYNC"
+    private const val SYNC_CODE = 10
 
     fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -85,6 +87,7 @@ object Scheduler {
     fun syncFromCore(ctx: Context): Int {
         ensureChannel(ctx)
         ensureRecallCheck(ctx)
+        ensureBackgroundSync(ctx)
         return try {
             val plan = NativeCore.run(ctx, "reminder_plan") as? JSONArray ?: JSONArray()
             scheduleAll(ctx, plan)
@@ -126,6 +129,44 @@ object Scheduler {
             am.cancel(existing)
             existing.cancel()
             Log.i(TAG, "daily recall check cancelled")
+        }
+    }
+
+    /**
+     * Background sync (D-316): an inexact hourly alarm while sync is on and
+     * this device is still in the household; cancelled otherwise. Not a
+     * wake-up alarm: it waits until the phone is awake anyway, so it costs
+     * no extra battery. Like the recall check, an alarm already set is left
+     * alone.
+     */
+    fun ensureBackgroundSync(ctx: Context) {
+        val on = try {
+            val st = NativeCore.run(ctx, "sync_status") as? JSONObject
+            st != null && st.optBoolean("enabled") && !st.optBoolean("removed")
+        } catch (e: Exception) {
+            false
+        }
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val intent = Intent(ctx, SyncReceiver::class.java).setAction(ACTION_SYNC)
+        val existing = PendingIntent.getBroadcast(
+            ctx, SYNC_CODE, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (on && existing == null) {
+            val pi = PendingIntent.getBroadcast(
+                ctx, SYNC_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setInexactRepeating(
+                AlarmManager.RTC,
+                System.currentTimeMillis() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                AlarmManager.INTERVAL_HOUR,
+                pi
+            )
+            Log.i(TAG, "hourly background sync scheduled")
+        } else if (!on && existing != null) {
+            am.cancel(existing)
+            existing.cancel()
+            Log.i(TAG, "background sync cancelled")
         }
     }
 }

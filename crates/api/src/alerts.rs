@@ -225,6 +225,32 @@ impl Api {
         }
         // Product recalls that name this person's things exactly (D-153).
         out.extend(self.recall_pushes(&mine, prefs, &tz, today, now)?);
+        // The weekly digest (P5): this person's tasks whose own reminders
+        // have run out. Tapping it opens Today.
+        let statuses: Vec<_> = self
+            .store
+            .ranked_tasks(me.id, now, false)?
+            .into_iter()
+            .filter(|(t, _)| t.owner == me.id)
+            .map(|(_, s)| s)
+            .collect();
+        for d in reminders::plan_digest(&reminders::PlanInput {
+            statuses: &statuses,
+            texts: &[],
+            prefs,
+            now,
+            tz: &tz,
+            horizon_days: horizon_days.unwrap_or(reminders::DEFAULT_HORIZON_DAYS),
+        }) {
+            out.push(ReminderOut {
+                task_id: format!("digest:{}", d.date),
+                kind: ReminderKind::Notice,
+                at_ms: d.at.as_millisecond(),
+                title: d.title,
+                body: d.body,
+                open: Some("today".into()),
+            });
+        }
         Ok(out)
     }
 }

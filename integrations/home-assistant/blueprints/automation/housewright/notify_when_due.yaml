@@ -1,0 +1,37 @@
+blueprint:
+  name: Housewright - tell me when one of my house jobs comes due
+  description: >
+    When a Housewright task becomes due, send one notification through a
+    Home Assistant notify service (the companion app, for example
+    notify.mobile_app_my_phone). Leave "Whose jobs" empty for everyone's,
+    or type a name as it appears in the app to hear only about that
+    person's. Pair it with "Home Assistant sends my reminders" in the app's
+    Settings so the Housewright app does not remind you as well.
+  domain: automation
+  input:
+    notify_service:
+      name: Notify service
+      description: For example notify.mobile_app_my_phone
+      selector:
+        text:
+    owner:
+      name: Whose jobs
+      description: A name as in the app (for example Alex). Empty for everyone's.
+      default: ""
+      selector:
+        text:
+triggers:
+  - trigger: event
+    event_type: housewright_task_due
+variables:
+  owner: !input owner
+conditions:
+  - condition: template
+    value_template: "{{ owner == '' or trigger.event.data.owner_name == owner }}"
+actions:
+  - action: !input notify_service
+    data:
+      title: "{{ trigger.event.data.title }}"
+      message: >-
+        {{ [trigger.event.data.item_name, trigger.event.data.room_name] | select | join(', ') }}{{ '. ' if trigger.event.data.item_name or trigger.event.data.room_name else '' }}{{ 'About ' ~ trigger.event.data.minutes ~ ' min.' if trigger.event.data.minutes else 'Due now.' }}
+mode: queued

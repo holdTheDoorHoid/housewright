@@ -9,7 +9,7 @@
   import CompletionDetails from './CompletionDetails.svelte';
   import Needs from './Needs.svelte';
   import { money } from '../lib/money';
-  import { attachmentUrl } from '../lib/files';
+  import { attachmentUrl, addToCalendar } from '../lib/files';
 
   let { id, sheet }: { id: string; sheet?: 'reschedule' | 'details' } = $props();
   let t = $state<TaskDetail | null>(null);
@@ -95,6 +95,13 @@
         >
         <button class="big" onclick={() => (rescheduling = !rescheduling)}>Reschedule</button>
       </div>
+      {#if c.due}
+        <p>
+          <button class="quiet" data-testid="add-to-calendar" onclick={() => addToCalendar(c).catch((e) => toast({ text: errorText(e) }))}
+            >Add to my calendar</button
+          >
+        </p>
+      {/if}
       {#if rescheduling}
         <Reschedule
           card={c}

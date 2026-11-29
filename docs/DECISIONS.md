@@ -797,6 +797,30 @@ and on "Sync now". Pushes are batched, sealed and saved before sending
 files up to 4 MB come with sync, bigger ones when opened. On the web, sync
 runs in the database worker with synchronous requests. Background sync on
 Android (WorkManager) is not built: reminders never depend on it (D-18).
+Superseded in part by D-316.
+
+**D-316 Background sync on Android (Proposed, 2026-11-29).** Refines D-97.
+While sync is on and the device is still in the household, an inexact,
+non-waking hourly alarm gives the core up to 25 seconds of `sync_step`
+(at most 20 steps; each stops at a clean point, so nothing is ever left
+half done), then re-plans this phone's reminders. It is the recall check's
+pattern (D-154), so no new library (WorkManager) is needed. Each of those
+steps is a background step (review B1): the phone gives it at most 5
+seconds (`{"background": true, "allowance_ms": n}`, n from 1 to 10
+seconds), and the core holds the whole step to that time: every request is
+given only what is left of it, no request starts with under half a second
+left, at most 8 requests are made, and a request that runs out of time
+leaves the sync to resume at the next step. A background step never does
+the work after a sync (fetching tenants' reports and their photos, posting
+replies, the hosting plan, reminder uploads and the tenant page check):
+that waits for the next time the app is open. So a slow or hostile server
+can hold the phone, and the core's lock, for seconds, not minutes. A server
+sees each phone connect about once an hour while sync is on, even with the
+app closed; whether this needs its own switch is Q-78. Also, in the app,
+a sync that brings another device's changes now re-plans reminders, and so
+does the first sync of each session (which switches the alarm on or off): a
+task finished on another phone stops reminding here. Reminders still never
+depend on sync (D-18).
 
 **D-98 Limited members are limited in the interface only (Proposed).**
 D-23's "limited (sees only tasks assigned to them)" cannot be enforced with
@@ -3158,6 +3182,95 @@ only (0600), does not replace an existing file without `--force`, never
 follows a symbolic link, and says the file holds sensitive values in plain
 text.
 
+## Feature review follow-up (2026-11-29)
+
+From the feature review (docs/research/feature-review/: 21 apps compared,
+nine simulated personas, an expert UX review) and the owner's answers the
+same day.
+
+**D-310 The emergency page never cuts text short (Proposed; PR #16).**
+Refines D-81. Body text never goes below 11pt (13pt at 85%) and no entry is
+cut with an ellipsis (a hard bound of 1,000 characters per entry, far above
+real use, from the security review of PR #16). A crowded page carries on overleaf and its
+front says "This page continues on the back." An ordinary household's page
+is still one sheet.
+
+**D-311 The weekly digest (Proposed; PR #18).** Implements P5's digest,
+left unbuilt by D-59. Once a week, on Sunday or the first weekend day of the
+person's maintenance window (else its first day), at the window's start and
+never in quiet hours: one notice naming the person's own tasks whose
+reminder and follow-up have both passed, at most three by name, most
+important first ("and 2 more"); no count of what is late (P10). Skipped when
+nothing waits; snoozed tasks are left out. It is a notice (D-140), so it
+opens Today and needs no platform code. `ReminderPrefs.weekly_digest`:
+absent means on; Settings has a switch.
+
+**D-312 Calendar files now, a live feed later (Owner, 2026-11-29).**
+Answers R12. Files: one task (its next due date, or the day and time picked
+when rescheduling, P6) and the next 12 months, as iCalendar (RFC 5545):
+all-day unless a time was picked, no alarms (the app reminds), event ids
+stable per task and day so a newer file updates rather than doubles. A file
+leaves the app, so the many-month file leaves out the tasks of things marked
+private, and a single task names neither a private thing nor its place
+(security review, PR #18). An opt-in live feed comes later, on hosting
+only: it shows the server task titles and dates, so switching it on carries
+a plain warning (D-16). Not built.
+
+**D-313 Four areas: Today, House, Plan, More (Owner, 2026-11-29; PR #19).**
+The owner approved the mockup. Today: what to do now, with Later under Done,
+and cards for a warranty ending soon or things to buy, only when there is
+something to act on. House (was Things): things by room, home facts at the
+top, a List / Floor plan switch. Plan: every task, switched on or
+suggested. More: Records, Supplies, Rentals, Settings in labelled groups;
+History becomes "Activity" there. Every old address still works. Rental
+tools (reports, links, inspections) appear only once there is a second
+property or a unit, once one has been used, or on request (P3 for features).
+
+**D-314 A Helper role (Owner, 2026-11-29).** Refines D-23. A fourth role
+for family who help from afar: a helper sees everything that is due, can add
+tasks and contractors, and is told when something is ignored; a helper
+cannot remove people, change roles, or open the sealed volume. Not built.
+
+**D-315 Publishing (Owner, 2026-11-29).** Answers part of Q-12. The
+self-hosting server is published as a public container image from CI on
+tagged releases (D-302's release path). The Home Assistant integration is
+not submitted to HACS until it has been tried on a real Home Assistant.
+Not built.
+
+## Home Assistant mode (2026-11-29)
+
+**D-317 Home Assistant can be the one that reminds (Proposed).** From the
+feature review's Home Assistant persona ("HA is the actor of record").
+(1) The integration fires `housewright_task_due` when a task becomes due or
+overdue (including one a sensor event has just switched on) and
+`housewright_task_done` when one is marked done anywhere, with the task's
+title, owner, thing, room, time and priority; nothing for what was already
+so at start-up. Home Assistant glue only (D-117). (2) A blueprint sends one
+notification per due task through a notify service, optionally for one
+person's jobs. (3) Each person can choose "Home Assistant sends my
+reminders" (`ReminderPrefs.via_home_assistant`), offered once the household
+has Home Assistant: the app then plans none of that person's task
+reminders and no weekly list; warranty and recall notices still come from
+the app. (4) The integration's README lists every entity, its attributes
+and the events.
+
+## Bringing old records in (2026-11-29)
+
+**D-318 Old records from a spreadsheet (Proposed).** From the feature
+review (the DIY veteran's notebook, the inspector's "back-fill past work",
+the self-hoster's spreadsheet). A CSV with a header row naming at least a
+date column and a what column (Thing, Cost and any other column optional;
+the other columns go into the note as "Header: value"). Dates as people
+write them (2026-03-14, 3/14/2026 in US order, 2009-06, March 2009, 1998).
+Each row becomes a completion of a matching task on that date (title
+matched without case or small words, the named thing's tasks first), with
+its cost; otherwise a note dated that day on the thing, or on the house.
+The person sees every row's outcome first; nothing is written until they
+say so, in one batch. The same file imported again records nothing twice
+(same task and day, or the same note text). At most 5,000 rows and 2 MB.
+A completion dated in the past counts like any other (D-54): it becomes
+the last time done only if it is later than what is recorded.
+
 ## For a buyer (2026-11-29)
 
 **D-319 At a glance, and every thing's age (Proposed).** From the feature
@@ -3536,3 +3649,8 @@ the owner can decide or do. The fix notes and the reasons are in
   that already has a household. Merging needs a sync-protocol design of its own
   (re-sending records written by other members is refused by every device,
   D-104). The Android side of backups is Q-57 (SH-1).
+- **Q-78** Background sync (D-316) is on whenever sync is on: each Android
+  phone then connects to the sync server about once an hour even while the
+  app is closed, so the server can tell roughly when that phone is on and
+  online. Should background sync have its own switch on each phone (for
+  example under Sync, on by default or off by default)?

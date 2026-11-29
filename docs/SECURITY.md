@@ -38,6 +38,9 @@ the machine that stores and relays the boxes:
 - when each device connects, roughly how much it sends and how often
   (number of changes in a batch is hidden; sizes are rounded up to 256
   bytes for changes and 4 KB for files);
+- that an Android phone is switched on and online: while sync is on, it
+  connects about once an hour even when the app is closed (background
+  sync, D-316);
 - how many photos and documents there are and their approximate sizes;
 - the internet address devices connect from (as any server would);
 - when a device is added or removed, and the time a batch's newest change
@@ -143,7 +146,7 @@ Rows marked "(2026-11-29)" were rewritten after the full review.
 
 | Who | Can | Cannot (by design) |
 |---|---|---|
-| Server operator, or anyone who copies the server's disk (2026-11-29) | see the metadata above; delete or withhold data, including hiding a new device list from every device at once (denial of service, and delayed removals); replay old data it holds; make chosen devices refuse a batch by lying about receive times; keep a sync running only for the bounded time and steps below (it can slow a sync, not freeze the app); serve an older genuine link manifest to a browser that has never opened the link | read any household content; change content undetected; add a device to a household; impersonate a device; make devices accept an operation from outside the household, or a second batch under a device's used number; move data between households or key epochs; keep the app's lock busy without end or stop "Stop syncing" from getting through (D-245); fill phones with held batches (D-248); show its own words as an app message (D-249); redirect a device to another address (D-246); decide who gets reminders or whether they carry titles (D-244) |
+| Server operator, or anyone who copies the server's disk (2026-11-29) | see the metadata above; delete or withhold data, including hiding a new device list from every device at once (denial of service, and delayed removals); replay old data it holds; make chosen devices refuse a batch by lying about receive times; keep a sync running only for the bounded time and steps below (it can slow a sync, not freeze the app); see roughly when each Android phone is on and online, from its hourly background sync even while the app is closed (D-316); serve an older genuine link manifest to a browser that has never opened the link | read any household content; change content undetected; add a device to a household; impersonate a device; make devices accept an operation from outside the household, or a second batch under a device's used number; move data between households or key epochs; keep the app's lock busy without end or stop "Stop syncing" from getting through (D-245); hold a phone's background sync past its few seconds, or make it fetch tenants' reports or do hosting work while the app is closed (D-316); fill phones with held batches (D-248); show its own words as an app message (D-249); redirect a device to another address (D-246); decide who gets reminders or whether they carry titles (D-244) |
 | Network attacker (no TLS, or broken TLS) | the same as the operator, plus see who talks to which server | the same as the operator: TLS protects metadata only, the content is end-to-end encrypted anyway |
 | Someone who sees the pairing code (a photo of the QR) | try to join in the ten minutes before the real device | join unnoticed: the safety number would not match (see "Pairing") |
 | A removed member | keep what was already on their device; with the help of the server operator, read what other devices still seal under the old key while the server hides the removal from all of them (D-103) | read anything sealed after the other devices know of the removal; push or pull through the server; inject batches through a colluding server (refused by every device, D-99) |
@@ -844,6 +847,25 @@ requests), `a_long_first_sync_stops_cleanly_and_carries_on`,
 steps ends the sync quietly` and `a server that always has more cannot keep one
 sync going`). Not tested: a second thread taking the lock while the transport
 blocks (that is the shell's lock).
+
+**Background sync is held to its time** (D-316, review B1). Android's hourly
+background sync passes each `sync_step` `{"background": true,
+"allowance_ms": n}` (n is 1 to 10 seconds; the phone gives at most 5, out of
+25 in all). In such a step every request, file downloads included, is given
+only what is left of the allowance (the native transport sets it per request;
+a server that does not answer in time is "can't reach the server"), no
+request starts with under half a second left, at most 8 requests are made,
+and the work after a sync (the tenant-report inbox, hosting) does not run:
+it waits for the app to be open. A step cut short leaves nothing half done
+(batches are saved before they are sent, the cursor per page). Tests in
+`crates/sync/tests/background_sync.rs` (among them
+`every_request_of_a_background_step_carries_its_allowance`,
+`a_very_slow_server_cannot_stretch_a_background_step`,
+`a_server_that_never_answers_stops_a_background_step_and_sync_carries_on`,
+`background_and_ordinary_steps_alternating_end_like_one_caller`,
+`the_native_transport_gives_up_after_the_allowance`) and
+`crates/api/tests/background_sync.rs`
+`a_background_step_leaves_the_work_after_sync_for_the_open_app`.
 
 **Words and numbers shown to the person.** A server error is shown through a
 fixed sentence per code, never the server's own message; the code is kept only

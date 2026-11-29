@@ -118,6 +118,55 @@ describe('Today suggestion card', () => {
     expect(screen.queryByTestId('recall-quiet-card')).toBeNull();
   });
 
+  it('"Do one now" shows one task, its steps one at a time, and lets you pass', async () => {
+    cleanup();
+    const tasks = [
+      card({ id: 'a', title: 'Test the smoke alarm', minutes: 5 }),
+      card({ id: 'b', title: 'Test the sump pump', minutes: 10 }),
+    ];
+    useBackend(
+      new FakeBackend({
+        today: () => today({ tasks }),
+        task: (a: { id: string }) => ({
+          card: tasks.find((t) => t.id === a.id)!,
+          steps: ['Press and hold the test button.', 'Listen for the beep.'],
+          why: null, source: null, source_link: null, interval: '1 month', paused: false,
+          not_applicable: false, completions: [], completion_fields: [], needs: [], waiting_for_store: false,
+        }),
+      }),
+    );
+    render(Today);
+    await fireEvent.click(await screen.findByTestId('do-one-now'));
+    expect(await screen.findByText('Just this one')).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'Due now and soon' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Test the smoke alarm' })).toBeTruthy();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Start: step 1 of 2' }));
+    expect(screen.getByTestId('focus-step').textContent).toBe('Press and hold the test button.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
+    expect(screen.getByTestId('focus-step').textContent).toBe('Listen for the beep.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Not this one' }));
+    expect(await screen.findByRole('heading', { name: 'Test the sump pump' })).toBeTruthy();
+  });
+
+  it('brings a warranty ending soon and things to buy to Today, and offers Later under Done', async () => {
+    cleanup();
+    useBackend(
+      new FakeBackend({
+        today: () => today(),
+        warranties: () => ({
+          today: '2026-11-27',
+          ending_soon: [{ item_id: 'wh', name: 'Water heater', room_name: 'Basement', ends: '2026-12-27', months: 72, state: 'ending_soon', days_left: 30, provider: null, transferable: false, register_url: null, has_reference: false }],
+          active: [], ended: [], without: 0,
+        }),
+        shopping_list: () => ({ task_property: {}, days: 21, groups: [], to_buy: 2, waiting: [] }),
+      }),
+    );
+    render(Today);
+    expect((await screen.findByTestId('warranty-card')).textContent).toMatch(/Water heater: warranty ends in 30 days/);
+    expect((await screen.findByTestId('shopping-card')).textContent).toMatch(/2 things to buy/);
+    expect(screen.getByRole('link', { name: 'Later: Test the smoke alarm' }).getAttribute('href')).toBe('#/task/t1/reschedule');
+  });
+
   it('says whose job each task is once two people share the home, and narrows to Mine (P8)', async () => {
     cleanup();
     try {
