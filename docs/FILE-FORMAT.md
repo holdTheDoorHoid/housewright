@@ -216,6 +216,10 @@ device's key, not the household key chain, not the recovery key (which is
 not stored anywhere), not the server address. An export or backup is the
 household's data in the clear, readable without any key; keep it as safe as
 the sealed volume.
+(Since 2026-11-29, SH-1: on phones the device's secret, the key chain and the
+hosting sign-in are stored sealed under a key kept in the phone's Keystore or
+Keychain. This changes only how they sit in the device's database, which no
+export reads, so the file format is unchanged.)
 
 How the two ways of getting data back relate:
 
