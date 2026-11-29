@@ -49,8 +49,12 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
-/// The decoder's memory ceiling for the household's own photos.
-pub const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+/// The decoder's memory budget for the household's own photos. The
+/// decoded pixels (from the header's size and colour type) may use at most
+/// half of it, leaving room for the copies made while flattening and
+/// shrinking. `image::Limits` alone does not bound the PNG decoder's
+/// output (Phase 12 review P3), so the budget is checked here first.
+pub const MAX_ALLOC: u64 = 512 * 1024 * 1024;
 /// The longest side the decoder accepts for the household's own photos.
 pub const MAX_SIDE: u32 = 16_384;
 /// Photos from outside the household (report and job links, D-190): JPEG
@@ -97,6 +101,15 @@ fn decode_limited(
     if u64::from(w) * u64::from(h) > MAX_PIXELS || w.max(h) > max_side {
         return Err(MediaError::Invalid(format!(
             "the photo is {w} x {h} pixels, more than Housewright reads here"
+        )));
+    }
+    // Pixel bytes from the header, before anything is allocated (P3).
+    let pixel_bytes =
+        u64::from(w) * u64::from(h) * u64::from(decoder.color_type().bytes_per_pixel());
+    if pixel_bytes > max_alloc / 2 {
+        return Err(MediaError::Invalid(format!(
+            "the photo is {w} x {h} pixels at {} bytes each, more than Housewright decodes",
+            decoder.color_type().bytes_per_pixel()
         )));
     }
     let orientation = decoder.orientation().ok();
@@ -206,18 +219,37 @@ mod tests {
         !c
     }
 
-    /// The review's photo bomb (M3), header only: a 7000 x 7000 16-bit RGBA
-    /// PNG that would decode to 392 MB.
-    fn png_bomb_header() -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut c = kind.to_vec();
+        c.extend(data);
+        out.extend(&c);
+        out.extend(crc32(&c).to_be_bytes());
+    }
+
+    /// The review's photo bomb (M3, P3), complete and valid: a 7000 x 7000
+    /// 16-bit RGBA PNG of zeros, about 380 KB, that decodes to 392 MB.
+    /// Made row by row through a streaming compressor, so the test itself
+    /// never holds the decoded size.
+    fn png_bomb() -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+        let (w, h) = (7000u32, 7000u32);
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        let row = vec![0u8; 1 + w as usize * 8];
+        for _ in 0..h {
+            z.write_all(&row).unwrap();
+        }
+        let idat = z.finish().unwrap();
         let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut ihdr = b"IHDR".to_vec();
-        ihdr.extend(7000u32.to_be_bytes());
-        ihdr.extend(7000u32.to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend(w.to_be_bytes());
+        ihdr.extend(h.to_be_bytes());
         ihdr.extend([16, 6, 0, 0, 0]);
-        out.extend(13u32.to_be_bytes());
-        out.extend(&ihdr);
-        out.extend(crc32(&ihdr).to_be_bytes());
-        out.extend(vec![0u8; 64]);
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &idat);
+        chunk(&mut out, b"IEND", &[]);
         out
     }
 
@@ -229,12 +261,26 @@ mod tests {
         assert!(prepare_link_photo(&jpeg(2049, 10)).is_err());
         // PNG and WebP are not accepted through links.
         assert!(prepare_link_photo(&png(100, 100)).is_err());
+    }
+
+    #[test]
+    fn a_complete_png_bomb_is_refused_from_its_header() {
+        let bomb = png_bomb();
+        assert!(bomb.len() < 1_000_000, "{} bytes", bomb.len());
+        // It is a real PNG: its header reads as 7000 x 7000, 16-bit RGBA.
+        let r = ImageReader::with_format(Cursor::new(&bomb), ImageFormat::Png);
+        let d = r.into_decoder().unwrap();
+        assert_eq!(d.dimensions(), (7000, 7000));
+        assert_eq!(d.color_type(), image::ColorType::Rgba16);
         let started = std::time::Instant::now();
-        assert!(prepare_link_photo(&png_bomb_header()).is_err());
-        // The household's own photos: the decoder's limits refuse the bomb
-        // before allocating (392 MB is over the 256 MB ceiling).
-        assert!(decode(&png_bomb_header()).is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(prepare_link_photo(&bomb).is_err(), "links: JPEG only");
+        // The household's own path: refused from the header's size and
+        // colour type, before decoding (392 MB is over the 256 MB budget).
+        let e = decode(&bomb).unwrap_err().to_string();
+        assert!(e.contains("bytes each"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        // An ordinary large photo still decodes.
+        assert!(decode(&png(4000, 3000)).is_ok());
     }
 
     #[test]

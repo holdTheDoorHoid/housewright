@@ -16,3 +16,6 @@ ocrs.workspace = true
 rten.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

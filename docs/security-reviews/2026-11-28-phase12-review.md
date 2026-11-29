@@ -223,3 +223,133 @@ Each finding, what changed, and the regression test. New decisions D-189 to D-19
 | **N10** bodies before the limit | Fixed for the public submit route (above); documented for signed household routes. | `junk_requests_cannot_block_link_holders`. |
 | **N11** more than one completion | `confirm_job` requires `done`; a second confirmation through the same link answers `already_confirmed` unless `again: true` (the screen asks). Two offline devices can still both confirm: documented. D-192. | `…job_links_keep_sensitive_things_out_and_completions_are_confirmed_once`. |
 | **N12** timing | No change (as recommended). | — |
+
+## Verification (pass 2)
+
+Commit `dab33ed`, reviewed 2026-11-28 by the same reviewer. I checked the claims in the "Fixes" section above against the code, and nothing else was changed.
+
+Tests run, all passing:
+
+- `cargo test -p housewright-sync --test links` (8)
+- `cargo test -p housewright-api --test landlord` (10)
+- `cargo test -p housewright-media photo` (6)
+- `cargo test -p housewright-core landlord` (4)
+
+Attacks re-run:
+
+- **M1 flood.** A fresh debug server took 600 junk POSTs from 600 IPv6 /64s: 301 answers of 404, then 299 of 429. Junk is now held by the `link-bad` buckets. That a real holder still gets through is shown by `junk_requests_cannot_block_link_holders`; I did not stand up a household for it.
+- **M3 photo bomb.** I ran the real 381 KB bomb (not only a header) against a verbatim copy of the new `decode_limited` (`bomb2/` in the scratchpad):
+  - link path: refused as "only JPEG" in under 1 µs;
+  - a 2048 x 2048 JPEG through the link path: accepted, 86 MB peak RSS, 0.9 s.
+
+### Status of each finding
+
+| Item | Status | Notes |
+|---|---|---|
+| M1 | **Fixed**, with a regression (P2) | `links.rs:518` `gate` checks the token before spending budget. Junk draws only on `link-bad`. |
+| M2 | **Fixed**, with a regression (P1) | Link data has its own quota and is no longer in `handlers::usage`, so a leaked link can no longer stop sync. `ack_report` is safe:<br>• signed, writers only;<br>• `own_link` scopes it to the household, so another household gets 404;<br>• a link holder cannot call it;<br>• acknowledging an unknown report does nothing;<br>• acknowledged rows still count toward the per-link 10-a-day and 300-in-all limits, so acknowledging cannot be used to get around them. |
+| M3 | **Fixed** for links; the household-path claim is untrue (P3) | `prepare_link_photo` is reached from `import_item` and is JPEG only, at most 2048 px, refused from the header. The decoder memory ceiling does not bound PNG, so the "all decodes carry limits" part is not real; see P3. |
+| L1 | **Partly fixed** (P4) | The name, the room and the item's photos are withheld. The task's own text is not. |
+| L2 | **Fixed** | The page, the server and the household use one number (3,300,000; manifest 2,500,000). The page checks the sealed wire before posting and explains 413 and 507. |
+| L3 | **Fixed** | Every device sends a stop for every link whose `revoked_at` has synced. Success is remembered as `"1"`, which also fixes N4. One caveat is in P6. |
+| N2, N3, N4, N6, N7, N9 | **Fixed** | Confirmed by reading the code. The new Permissions-Policy was confirmed with `curl`. |
+| N10 | **Fixed** for the public submit route | The handler takes `Body` and reads it only after the gate. |
+| N11 | **Fixed** | `confirm_job` requires `done`. A second confirmation through the same link needs `again`. Two offline devices can still both confirm; that is now documented. |
+
+### New findings
+
+#### P1 (Medium). Acknowledging on any outcome silently destroys legitimate reports for the whole household. **Confirmed** (code reading)
+
+Where: `crates/api/src/landlord.rs:1450-1500` (`fetch_inbox`). `link_ack` is called after every item for a known link, whatever `import_item` returned. Acknowledging deletes the ciphertext on the server, so no other device can import the report later. Before this commit another device could still pick it up. Three ways this loses a real tenant report (an emergency included), seen only as `links_refused + 1`:
+
+1. **Any `Err` from `import_item`, including a transient one.** The outcome becomes `Err` → refused → acknowledged on the first attempt. That covers:
+   - a full disk when photos are written (`self.store.batch` / `add_attachment_as`);
+   - a SQLite error;
+   - any future bug in the checks.
+
+   The "two attempts" counter does not protect this case. It is reset to `""` after every item, so it only counts process deaths.
+2. **Stale local expiry.** `import_item` skips (`Ok(false)`) a report received after the device's own copy of `l.expires`. Say "Extend" was pressed on device A: the server is updated at once, but A's synced record has not reached device B yet. If B fetches the inbox first, it acknowledges and drops every report sent since the old expiry. A sees nothing.
+3. **Two process deaths during one import.** For example, Android kills a backgrounded app twice while it decodes four photos. The third try is refused and acknowledged.
+
+Fix:
+
+- Acknowledge only these outcomes:
+  - imported (`Ok(true)`);
+  - already here;
+  - after a *synced* `revoked_at`;
+  - deterministic refusals that every device would make: bad tag, AEAD failure, JSON or version error, wrong kind, over the size limit.
+- Never acknowledge on I/O or store errors: leave the item for the next check.
+- Do not drop on the local `expires`. The server already refuses reports after its own expiry, which the household set, so the check is redundant. If it is kept, at least do not acknowledge on it.
+- For poison items, refuse locally without acknowledging. The 90-day purge reclaims them. Or acknowledge only after `MAX_ATTEMPTS` failures that were recorded in synced data, so several devices agree.
+
+#### P2 (Low). With no server-wide ceiling for valid tokens, one leaked link can be read at unbounded speed. **Confirmed** (code reading, `limit.rs:92`)
+
+- Valid `link` requests are limited only per address: 60, then 30 a minute, per /64. `view_link` returns the whole manifest each time, and a job link with photos is up to 2.5 MB.
+- Someone holding one job link and a /56 (256 /64s) can pull about 7,700 manifests a minute, up to about 19 GB a minute of egress. Each read also takes the single database mutex, which slows every household's sync. The old global ceiling capped this at 300 a minute.
+- Sending is still bounded by the per-link 10 a day, so only reads are affected.
+- Fix: add a per-link bucket for views and reply reads (for example 120 a minute per link id). That bounds a leaked link without letting junk or other links affect it.
+
+#### P3 (Low). The "256 MB ceiling on all decodes" does not bound PNG. **Confirmed** (measured)
+
+- The verbatim copy of `decode` (`MAX_ALLOC` 256 MB, `MAX_SIDE` 16384) decoded the real 381 KB 16-bit PNG bomb. It succeeded, took 2.4 s, and peaked at 517 MB RSS.
+- In `image 0.25.10`, `max_alloc` does not cover the PNG decoder's output buffer. The test `link_photos_are_jpeg_only_and_bounded_before_decoding` only appears to cover this: `decode(&png_bomb_header())` fails because the file is truncated, not because of the limit, and its comment claims otherwise.
+- Not reachable from links: those are JPEG only. It is reachable from photos the household adds and from files that arrive through sync or import.
+- Fix: in `decode_limited`, check `w * h * bytes_per_pixel(decoder.color_type())` against `max_alloc` yourself, before `from_decoder`. Make the test use a complete bomb.
+
+#### P4 (Low). L1 is only partly closed: the task's own text still goes out. **Confirmed** (code reading)
+
+For a sensitive thing, `create_job_link` (`landlord.rs:1172-1230`) still sends three things:
+
+- **The task title**, inside `"<title> at <property>"`. For tasks the household makes itself, the title usually names the thing.
+- **The steps.** `include_steps` is still offered and ticked by default for sensitive things.
+- **The parts list** (`needs`). It comes from the thing's parts and sizes, so it can identify the model.
+
+The screen's new message says the link "does not say what or where it is". That is not true when the title or steps say it.
+
+Fix (either):
+
+- For sensitive things, untick the steps by default, leave out `needs`, and say that the title and steps are sent as written.
+- Or let the household edit the title for the link.
+
+Also, `shareable_photo` checks only photos `about` an Item. A photo attached to a sensitive Fact passes, though the interface never offers one.
+
+#### P5 (Note). A link holder can fill the shared link quota while the household is offline. **Confirmed** (code reading)
+
+- The link quota (256 MB) is shared by all of a household's links and counts only bytes not yet acknowledged.
+- While no household device is checking for about 8 days (a holiday, for example), one leaked link at 10 reports a day of 3.3 MB fills it. Every other unit's tenants then get 507 until a device comes back.
+- This is bounded and much better than M2 was, but SECURITY.md should say it. A per-link share of the quota would remove it.
+
+#### P6 (Note). Stops and inbox fetches go to the current sync server, not the link's own.
+
+- `link_call` (`crates/sync/src/links.rs:24-35`) uses `State.config.server`, not `ShareLink.server`. After a household moves its sync server, a stop goes to the new server.
+- The new server answers 404, and `retry_revokes` now records 404 as "stopped" (`landlord.rs`, `STOP_SENT`). Meanwhile the old server keeps serving the link until it expires.
+- This existed before this commit, but treating 404 as success makes it silent.
+- Fix: send link calls to `l.server`. Or count 404 as stopped only when `l.server` is the current server.
+
+#### P7 (Note). Holders of a stopped link can be shown a "429" page.
+
+- A valid token for a stopped or expired link fails `check_link` (410) and so draws on `link-bad`.
+- When junk has drained the global `link-bad` bucket, a real holder of a stopped link gets 429 and the page shows "This link does not work" instead of "no longer active".
+- This is cosmetic. Fix: spend `link` budget whenever the token matched, whatever the link's state.
+
+### Verdict (pass 2)
+
+**Ship after fixes.** M1, M2, M3 (for links), L2 and L3 are closed, and the fixes hold up against the original attacks.
+
+Before shipping, fix **P1**: as built, the new acknowledgement can permanently delete real tenant reports after a transient error on one device, or after an Extend that has not synced yet. That is worse than the problem it replaced, which only wasted space. The fix is narrow: acknowledge only the outcomes every device would reach.
+
+P2, P3 and P4 should follow soon. P5 to P7 can be documentation or later work.
+
+## Fixes after pass 2 (2026-11-28)
+
+| Finding | Fix | Test |
+|---|---|---|
+| **P1** acknowledging on any outcome | `import_item` returns an `Outcome`; `Err` now means a local, transient failure. Acknowledged only when imported, already present, after a synced stop, or refused for what the item is (tag, decryption, JSON or version, kind, size, bad timestamp). Never acknowledged on a local failure: the cursor stays and this device retries. Not on a link the device does not know. Not on an item skipped after two unfinished attempts: the attempt count is now cleared after every finished import, so it counts only crashes, and the skip is local. The local expiry check is gone: the server enforces the expiry the household set. | `crates/api/tests/landlord.rs`: `a_failed_import_acknowledges_nothing_and_another_device_imports_the_report` (an injected storage failure on A leaves the report on the server, unacknowledged; device B, paired afterwards, imports it and acknowledges it); `a_device_with_an_old_expiry_still_imports`; `link_photos_are_jpeg_only_bounded_and_a_poison_report_is_tried_twice_at_most` now asserts the skipped item is **not** acknowledged. |
+| **P2** unbounded reads of one link | Per-link bucket `link-per-link` (120 a minute, keyed by link id, no server-wide part) for page loads and reply reads with a valid token. | `crates/sync/tests/links.rs::one_link_has_its_own_ceiling_on_reads_and_a_stopped_link_never_sees_junk_limits` (130 loads from 130 /64s: exactly 120 succeed; another link is unaffected). |
+| **P3** no real ceiling on PNG decodes | `decode_limited` checks width × height × bytes per pixel of the header's colour type against half of the budget (`MAX_ALLOC` = 512 MB, so 256 MB of pixels) before decoding. The pass-1 test only passed because its file was truncated; it is replaced. | `crates/media/src/photo.rs::a_complete_png_bomb_is_refused_from_its_header`: the test builds a complete, valid 7000 × 7000 16-bit RGBA PNG of zeros with a streaming compressor (the test never holds 392 MB). It checks the header reads as such, then that `decode` refuses it with the pixel-budget error in under 0.5 s, and that an ordinary 4000 × 3000 photo still decodes. |
+| **P4** sensitive thing's text in job links | Warn rather than block (D-193). For a sensitive thing the parts list is also left out and the steps start unticked. The screen now says, quoting the title, that the title (and the steps if ticked) go out as written, and suggests renaming the task. Photos about a sensitive home fact are refused too. | `job_links_keep_sensitive_things_out_and_completions_are_confirmed_once` (no `needs` for a sensitive thing). |
+| **P5** shared link quota filled while offline | Documented in SECURITY.md (known weaknesses). | — |
+| **P6** stops go to the current server | `retry_revokes` only tries links whose `server` is the current sync server, so a 404 from another server never counts as "stopped". Documented: stop links before moving servers. | `a_stop_from_another_device_is_carried_out_by_this_one` (a link on another server is never marked stopped). |
+| **P7** stopped link shown a 429 page | A matching token on a stopped or expired link (410) spends the holder's `link` budget, not `link-bad`. | `one_link_has_its_own_ceiling_on_reads_and_a_stopped_link_never_sees_junk_limits` (after 400 junk requests from 400 addresses, the stopped link's holder gets 410). |
+
+Correction to the pass-1 table: the M3 row's claim that the household path refused the bomb "because 392 MB is over the 256 MB ceiling" was wrong (P3). It is true now, through the header check above.

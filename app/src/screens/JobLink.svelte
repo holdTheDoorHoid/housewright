@@ -30,7 +30,10 @@
       if (d.card.item_id) {
         sensitiveThing = (await call('item', { id: d.card.item_id })).sensitive;
         if (sensitiveThing) {
+          // Warn, don't block (D-193): the place, photos and parts list are
+          // left out; the steps start unticked.
           place = false;
+          steps = false;
           return;
         }
         const all = await call('attachments', { about_kind: 'item', about_id: d.card.item_id });
@@ -93,7 +96,11 @@
         </select>
         <p class="small muted">They will see:</p>
         {#if sensitiveThing}
-          <p class="small muted" data-testid="sensitive-thing">This thing is marked sensitive, so the link does not say what or where it is and shows none of its photos.</p>
+          <p class="small attention-text" data-testid="sensitive-thing">
+            This thing is marked sensitive. The link leaves out its name, where it is, its photos and the parts list.
+            The task's title still goes out as written ("{t.card.title}"), and so do the steps if you tick them: rename
+            the task first if either names the thing.
+          </p>
         {:else}
           <label class="check"><input type="checkbox" bind:checked={place} /> Where it is ({t.card.room_name ?? 'room'}{t.card.item_name ? `, ${t.card.item_name}` : ''})</label>
         {/if}
@@ -127,6 +134,9 @@
 </section>
 
 <style>
+  .attention-text {
+    color: var(--attention);
+  }
   .pick {
     display: flex;
     flex-direction: column;

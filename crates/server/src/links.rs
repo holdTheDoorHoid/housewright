@@ -526,7 +526,20 @@ async fn gate(s: &AppState, ip: &str, id: &str, token: &str, bucket: &'static st
     match checked {
         Ok(l) => {
             s.limit(bucket, ip)?;
+            // Each link's own ceiling on page loads and reply reads, so one
+            // leaked link cannot pull gigabytes or hold the database
+            // (review P2). Sending has its per-day quota instead.
+            if bucket == "link" {
+                s.limit("link-per-link", id)?;
+            }
             Ok(l)
+        }
+        // The token matched but the link is stopped or expired: the holder
+        // is real, so this spends link budget and they see "no longer
+        // active", never junk's 429 (review P7).
+        Err(e) if e.status == StatusCode::GONE => {
+            s.limit(bucket, ip)?;
+            Err(e)
         }
         Err(e) => {
             s.limit("link-bad", ip)?;

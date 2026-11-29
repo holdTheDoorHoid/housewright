@@ -534,3 +534,73 @@ fn link_data_has_its_own_quota_and_acknowledging_frees_it() {
             .is_err()
     );
 }
+
+#[test]
+fn one_link_has_its_own_ceiling_on_reads_and_a_stopped_link_never_sees_junk_limits() {
+    // Pass 2, P2 and P7.
+    let lab = Lab::new("links-per-link");
+    lab.behind_proxy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    lab.restart();
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let st = l.secret.server_token();
+    let view_from = |ip: &str| {
+        public(
+            &lab,
+            "GET",
+            &format!("/v1/l/{}", l.secret.id_hex()),
+            &[("hw-link-token", &st), ("x-forwarded-for", ip)],
+            vec![],
+        )
+        .status
+    };
+    // Many addresses, one link: 120 page loads, then the link's own ceiling.
+    let mut ok = 0;
+    for i in 0..130 {
+        if view_from(&format!("2001:db8:0:{i:x}::1")) == 200 {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, 120);
+    // Another link is not affected.
+    let l2 = make_link(&lab, &mut a, "report", 30);
+    let r = public(
+        &lab,
+        "GET",
+        &format!("/v1/l/{}", l2.secret.id_hex()),
+        &[
+            ("hw-link-token", &l2.secret.server_token()),
+            ("x-forwarded-for", "2001:db8:1::1"),
+        ],
+        vec![],
+    );
+    assert_eq!(r.status, 200);
+    // Junk drains its own buckets everywhere; the holder of a stopped link
+    // still sees "no longer active" (410), not a rate limit.
+    a.client.link_revoke(&a.store, &l2.secret.id_hex()).unwrap();
+    let junk = LinkSecret::generate().unwrap();
+    for i in 0..400 {
+        public(
+            &lab,
+            "GET",
+            &format!("/v1/l/{}", junk.id_hex()),
+            &[
+                ("hw-link-token", &junk.server_token()),
+                ("x-forwarded-for", &format!("2001:db8:2:{i:x}::1")),
+            ],
+            vec![],
+        );
+    }
+    let r = public(
+        &lab,
+        "GET",
+        &format!("/v1/l/{}", l2.secret.id_hex()),
+        &[
+            ("hw-link-token", &l2.secret.server_token()),
+            ("x-forwarded-for", "2001:db8:3::1"),
+        ],
+        vec![],
+    );
+    assert_eq!(r.status, 410);
+}

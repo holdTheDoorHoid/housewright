@@ -245,6 +245,8 @@ pub struct Api {
     sync: Option<housewright_sync::SyncClient>,
     /// The appliance library, loaded the first time it is needed (D-147).
     appliances: std::cell::OnceCell<library::Appliances>,
+    /// Tests only: make importing a link report fail as storage would.
+    link_import_fault: bool,
 }
 
 fn args<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -280,6 +282,7 @@ impl Api {
             ocr_loader: None,
             sync: None,
             appliances: std::cell::OnceCell::new(),
+            link_import_fault: false,
         })
     }
 
@@ -306,6 +309,12 @@ impl Api {
     /// something no command offers (a contractor's private rating).
     pub fn store_mut(&mut self) -> &mut Store {
         &mut self.store
+    }
+
+    /// Tests only: make the next link imports fail as a full disk would.
+    #[doc(hidden)]
+    pub fn set_link_import_fault(&mut self, on: bool) {
+        self.link_import_fault = on;
     }
 
     /// The attachment bytes, for tests and tools.

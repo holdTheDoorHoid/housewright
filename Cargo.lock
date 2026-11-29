@@ -1639,6 +1639,7 @@ dependencies = [
 name = "housewright-media"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
  "ocrs",
  "pdf-writer",

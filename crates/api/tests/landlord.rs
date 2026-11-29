@@ -753,7 +753,8 @@ fn link_photos_are_jpeg_only_bounded_and_a_poison_report_is_tried_twice_at_most(
     assert_eq!(left, 0);
 
     // A report whose import already failed twice on this device (say, it
-    // crashed the app) is refused, not decoded again at every check.
+    // crashed the app) is skipped here, not decoded again at every check,
+    // and not acknowledged: another device may still import it (P1).
     let (s, rid, _) = t.send(&m, json!({"v": 1, "kind": "report", "text": "poison"}));
     assert_eq!(s, 201);
     a.store()
@@ -769,7 +770,7 @@ fn link_photos_are_jpeg_only_bounded_and_a_poison_report_is_tried_twice_at_most(
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(acked, 1);
+    assert_eq!(acked, 0);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -798,6 +799,19 @@ fn a_stop_from_another_device_is_carried_out_by_this_one() {
             .unwrap()
             .as_deref(),
         Some("1")
+    );
+    // A link made on another sync server (the household moved) is never
+    // marked stopped from here, where a 404 would mean nothing (P6).
+    let mut moved = l.clone();
+    moved.id = housewright_core::ids::ShareLinkId::new();
+    moved.server = "https://old-server.example".into();
+    a.store_mut().put(&moved).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    assert!(
+        a.store()
+            .meta(&format!("link_stop_sent:{}", moved.id))
+            .unwrap()
+            .is_none()
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -856,6 +870,11 @@ fn job_links_keep_sensitive_things_out_and_completions_are_confirmed_once() {
         "{shown}"
     );
     assert!(m2["job"]["place"].is_null());
+    // Nor the parts list, which can name the model (P4).
+    assert!(
+        m2["job"]["needs"].as_array().is_none_or(|n| n.is_empty()),
+        "{m2}"
+    );
 
     // An update without "done" cannot be confirmed; two "done" updates
     // make one completion unless someone says it was done again.
@@ -909,4 +928,103 @@ fn the_page_server_and_household_share_one_size_limit() {
     assert!(page.contains("const MAX_WIRE = 3_300_000;"));
     assert!(page.contains("const MAX_PHOTO = 1_500_000;"));
     assert_eq!(household::PHOTO_BYTES, 1_500_000);
+}
+
+fn pair(a: &mut Api, name: &str) -> Api {
+    let inv = call(
+        a,
+        "sync_invite",
+        json!({"who": "person", "name": name, "role": "member"}),
+    );
+    let mut b = api();
+    call(
+        &mut b,
+        "sync_join",
+        json!({"code": inv["qr_text"], "device_name": format!("{name}'s phone")}),
+    );
+    call(a, "sync_invite_poll", Value::Null);
+    call(&mut b, "sync_join_poll", Value::Null);
+    call(&mut b, "sync_join_confirm", json!({"matches": true}));
+    call(a, "sync_invite_confirm", json!({"matches": true}));
+    assert_eq!(call(&mut b, "sync_join_poll", Value::Null)["state"], "done");
+    b
+}
+
+#[test]
+fn a_failed_import_acknowledges_nothing_and_another_device_imports_the_report() {
+    // Pass 2, P1: only outcomes every device would reach are acknowledged.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, m) = link_setup(&mut a, &url);
+    call(&mut a, "sync_now", Value::Null);
+    let (s, rid, _) = t.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "No hot water"}),
+    );
+    assert_eq!(s, 201);
+    // A storage failure on device A while importing.
+    a.set_link_import_fault(true);
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 0, "{out}");
+    assert!(out["error"].is_string(), "{out}");
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let still: (i64, i64) = db
+        .query_row(
+            "SELECT acked, length(body) FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(still.0, 0, "not acknowledged");
+    assert!(still.1 > 0, "still on the server");
+    // Device B, paired later, imports it.
+    let mut b = pair(&mut a, "Ben");
+    // (Sync fetches the links' inbox too.)
+    call(&mut b, "sync_now", Value::Null);
+    let on_b = call(&mut b, "reports", json!({}));
+    assert_eq!(on_b.as_array().unwrap().len(), 1, "{on_b}");
+    assert_eq!(on_b[0]["text"], "No hot water");
+    let acked: i64 = db
+        .query_row(
+            "SELECT acked FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked, 1, "acknowledged once imported");
+    // A, once the failure is gone, has it too (through sync).
+    a.set_link_import_fault(false);
+    call(&mut b, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(
+        call(&mut a, "reports", json!({})).as_array().unwrap().len(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_device_with_an_old_expiry_still_imports() {
+    // Pass 2, P1: the server enforces expiry; a device whose copy of the
+    // link predates an "Extend" must not drop (and acknowledge) reports.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, m) = link_setup(&mut a, &url);
+    let id = call(&mut a, "share_links", Value::Null)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    l.expires = jiff::Timestamp::from_second(1_000_000_000).unwrap();
+    a.store_mut().put(&l).unwrap();
+    let (s, _, _) = t.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "Sent after the old expiry"}),
+    );
+    assert_eq!(s, 201);
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 1, "{out}");
+    let _ = std::fs::remove_dir_all(dir);
 }

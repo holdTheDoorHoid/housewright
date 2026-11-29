@@ -1924,16 +1924,20 @@ their own per-address and server-wide buckets; requests with a valid token
 draw on per-address buckets only (each link already has its own quota of
 10 a day and 300 in all). Link data has its own quota per household
 (`--link-quota-mb`, default 256 MB), apart from the sync quota. Household
-devices acknowledge every report they import or refuse, and the server then
-drops its contents at once (the row stays so the sender can read replies).
+devices acknowledge a report only for outcomes every device would reach
+(imported, already here, after a synced stop, refused for what it is), and
+the server then drops its contents at once (the row stays so the sender can
+read replies); never after a local failure (review pass 2, P1). Each link
+also has its own ceiling of 120 page loads and reply reads a minute (P2).
 
 **D-190 Link photos and sizes (Proposed; review M3 and L2).** Photos from
 links are JPEG only (the page always sends JPEG from a canvas, so this
 breaks nothing), at most 2048 px on a side checked from the header before
 decoding, decoded with a 64 MB memory ceiling; anything else is dropped and
-the report's text kept. The household's own photos decode under 256 MB and
-16384 px. A device counts each inbox item before importing it and refuses
-one that failed twice. One size limit everywhere: 3.3 MB of ciphertext per
+the report's text kept. The household's own photos are checked from the
+header: at most 16384 px, 50 megapixels and 256 MB of decoded pixels. A
+device counts each inbox item before importing it and skips (without
+acknowledging) one whose import never finished twice. One size limit everywhere: 3.3 MB of ciphertext per
 report and 2.5 MB per manifest on the server and the household; the page
 keeps photos to 1.5 MB each and 2.4 MB together and refuses before sending
 anything over 3.3 MB sealed, saying so plainly.
@@ -1950,6 +1954,15 @@ itself marked sensitive) can be included; the screen says why. Confirming a
 contractor's "done" needs an update that says done, and a second
 confirmation through the same link asks first ("only if the job was done
 twice"). Refines D-184.
+
+**D-193 What a job link for a sensitive thing still shows (Proposed;
+review pass 2, P4).** Warn rather than block (DESIGN-PRINCIPLES: P9 and
+"warn rather than block"): for a thing marked sensitive the job link leaves
+out its name, where it is, its photos and the parts list (which can name
+the model); the steps start unticked; the screen says, in the household's
+own words, that the task's title (and the steps, if ticked) still go out as
+written, and suggests renaming the task first. Refines D-192. Photos
+attached to a sensitive home fact are refused like a sensitive thing's.
 
 ## Open questions for the owner
 

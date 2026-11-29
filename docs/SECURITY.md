@@ -709,9 +709,12 @@ if the household ticked "where it is", its steps if ticked, the household's
 note, what the task needs (part names and sizes), its title with the
 property's name ("Flush the water heater at 12 Oak Street"), and up to four
 photos the household picked. A photo marked sensitive, or of a thing marked
-sensitive, never goes in; for a thing marked sensitive the link does not
-name it or say where it is (D-192). The task's own title is always shown,
-so a task named after something private says so. Nothing else about the
+sensitive (or of a sensitive home fact), never goes in; for a thing marked
+sensitive the link does not name it, say where it is, or list its parts,
+and its steps start unticked (D-192, D-193). The task's own title is always
+shown, and the steps if ticked, so a task named after something private
+says so: the job-link screen warns about this and suggests renaming the
+task. Nothing else about the
 household is reachable from a link.
 Stop a leaked link from Home, Report and job links.
 
@@ -820,10 +823,16 @@ a side before decoding a single pixel, and decodes with a 64 MB memory
 ceiling (`image::Limits`; `housewright_media::photo::prepare_link_photo`,
 D-190). It then stores a fresh JPEG and thumbnail it made itself, so what
 anyone sees is pixels the household's own encoder wrote. Any other photo is
-dropped; the report's text is kept. The household's own photos also decode
-under limits (256 MB, 16384 px). An inbox item is counted before it is
-imported; one that failed twice on a device (for example because it crashed
-the app) is refused there, not tried again at every check.
+dropped; the report's text is kept. The household's own photos are also
+checked from the header before decoding: at most 16384 px on a side and
+50 megapixels, and the decoded pixels (width × height × bytes per pixel of
+the header's colour type) at most 256 MB, because `image::Limits` alone
+does not bound the PNG decoder's output (review pass 2, P3; a complete
+381 KB 16-bit PNG bomb is refused in the tests). An inbox item is counted
+before it is imported and the count cleared after; one whose import never
+finished twice on a device (for example because it crashed the app) is
+skipped there, not tried again at every check, and is not acknowledged, so
+another device may still import it.
 
 **Rendering.** Everything that came through a link is shown as text only:
 Svelte's `{text}` interpolation everywhere in the app (no `{@html}` of
@@ -886,11 +895,18 @@ ceiling: each link has its own quota). Token checks compare SHA-256 values
 in constant time. An unknown link id and a wrong token give the same 404; only a holder of the right token
 learns that a link was stopped or expired (410). Stopping a link deletes
 its manifest at once; it then refuses the manifest, new reports and reply
-reads. Reports already sent stay until a household device fetches them:
-after importing (or refusing) a report, the device acknowledges it
-(`DELETE /v1/s/{space}/links/{id}/reports/{report}`) and the server drops
+reads. Reports already sent stay until a household device fetches them.
+A device acknowledges a report
+(`DELETE /v1/s/{space}/links/{id}/reports/{report}`), and the server drops
 its ciphertext at once, keeping only the row so the sender can still read
-replies (D-189). The server forgets a link and everything sent to it 90
+replies (D-189), **only for outcomes every device would reach**: imported,
+already here, sent after a (synced) stop, or refused for what it is (tag,
+decryption, format, version, kind, size). It never acknowledges after a
+storage or other local failure (the item stays, and this device tries it
+again at the next check), for a report on a link it does not know yet, or
+for an item it skipped after two unfinished attempts. Expiry is left to the
+server, which refuses reports after the expiry the household set; a
+device's own copy may predate an "Extend" (review pass 2, P1). The server forgets a link and everything sent to it 90
 days after it was stopped or expired. Stopping a link is carried out on
 the server by whichever household device is online first: the stop syncs,
 and each device sends it until the server has confirmed it to that device
@@ -903,7 +919,10 @@ on the server, on household devices and in the page, which refuses before
 sending anything larger (photos at most 1.5 MB each and 2.4 MB together;
 D-190); at most 10 reports per link in any 24 hours and 300 in all; at most
 50 replies per report; replies at most 16 KB; per sender address (IPv6 by
-/64) 10 reports then 1 a minute, and 60 page loads then 30 a minute. Link
+/64) 10 reports then 1 a minute, and 60 page loads then 30 a minute; per
+link, 120 page loads and reply reads a minute whatever the addresses
+(review pass 2, P2). A holder whose link is stopped or expired is counted
+as a holder (they see "no longer active", never junk's rate limit). Link
 data has **its own quota per household** (`--link-quota-mb`, default 256
 MB), separate from the sync quota: links can never stop the household's
 sync (D-189). A
@@ -982,6 +1001,17 @@ survive.
   `nosniff`. Never serve the household web app (which keeps the
   household's database and keys in the browser) from the same origin as
   the link page: a future page bug could then reach them (SELF-HOSTING.md).
+- *The links' quota can fill while nobody checks* (review pass 2, P5). The
+  quota is shared by a household's links and counts what has not been
+  acknowledged; if no household device fetches for about a week, one
+  leaked link at its daily limit can fill it, and every other link then
+  gets "cannot take more" until a device checks. Bounded, and it no longer
+  touches sync; a per-link share of the quota would remove it.
+- *Links stay on the server they were made on* (P6). Stops and inbox
+  fetches go to the household's current sync server. After the household
+  moves to another server, links made on the old one cannot be stopped or
+  read from the app (a device does not mark them stopped); stop links
+  before moving, or let them expire.
 - *Two devices confirming the same job while both offline* each record a
   completion; both are kept and attributed (append-only). On one device a
   second confirmation through the same link asks first (N11).

@@ -1186,8 +1186,14 @@ impl Api {
         } else {
             None
         };
-        let needs: Vec<String> = self
-            .resolved_needs(&t, true)
+        // The parts list can identify a sensitive thing's model: left out
+        // (review P4, D-193).
+        let resolved = if sensitive_thing {
+            vec![]
+        } else {
+            self.resolved_needs(&t, true)
+        };
+        let needs: Vec<String> = resolved
             .into_iter()
             .map(|n| {
                 let name = n
@@ -1293,7 +1299,15 @@ impl Api {
         let Ok(links) = self.store.list::<ShareLink>() else {
             return;
         };
+        let current = SyncClient::link_server(&self.store).unwrap_or_default();
+        let same = |a: &str| a.trim_end_matches('/') == current.trim_end_matches('/');
         for l in links.iter().filter(|l| l.revoked_at.is_some()) {
+            // A link made on another sync server (the household moved) can
+            // be stopped only there; this device cannot reach it, so it is
+            // not marked stopped (review P6; SECURITY.md).
+            if !same(&l.server) {
+                continue;
+            }
             let key = format!("{STOP_SENT}{}", l.id);
             if self.store.meta(&key).ok().flatten().as_deref() == Some("1") {
                 continue;
@@ -1319,6 +1333,12 @@ impl Api {
         if att.about.kind == EntityKind::Item
             && let Some(i) = self.store.get::<Item>(&att.about.id)?
             && i.sensitivity == Sensitivity::Sensitive
+        {
+            return Ok(false);
+        }
+        if att.about.kind == EntityKind::Fact
+            && let Some(f) = self.store.get::<Fact>(&att.about.id)?
+            && f.sensitivity == Sensitivity::Sensitive
         {
             return Ok(false);
         }
@@ -1454,7 +1474,8 @@ impl Api {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let (mut new, mut refused) = (0, 0);
-        for _page in 0..20 {
+        let mut stopped_early: Option<ApiError> = None;
+        'pages: for _page in 0..20 {
             let store = &self.store;
             let inbox = self
                 .sync
@@ -1462,41 +1483,55 @@ impl Api {
                 .expect("checked")
                 .link_inbox(store, after)?;
             for item in &inbox.items {
-                after = after.max(item.seq);
-                // Counted before the work, so an item that crashes the
-                // import (a hostile photo) is tried twice at most, then
-                // refused, never decoded again at every check (M3, D-190).
+                // Counted before the work and cleared after it, so it counts
+                // only imports that never finished (the app died, say on a
+                // hostile photo). After two, this device skips the item
+                // locally; it is not acknowledged, so another device may
+                // still import it, and the server's purge removes it in the
+                // end (M3, review P1).
                 let attempt_key = format!("{ATTEMPTS}{}:{}", item.link_id, item.report_id);
                 let tries: u32 = self
                     .store
                     .meta(&attempt_key)?
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
+                if tries >= MAX_ATTEMPTS {
+                    refused += 1;
+                    after = after.max(item.seq);
+                    self.store.set_meta(INBOX_AFTER, &after.to_string())?;
+                    continue;
+                }
                 self.store
                     .set_meta(&attempt_key, &(tries + 1).to_string())?;
-                let outcome = if tries >= MAX_ATTEMPTS {
-                    Err(ApiError::invalid(
-                        "gave up after earlier attempts".to_string(),
-                    ))
-                } else {
-                    self.import_item(links, item)
+                let outcome = match self.import_item(links, item) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        // A transient failure (storage, the disk): nothing
+                        // is acknowledged and the cursor stays, so this
+                        // device tries again at the next check (P1).
+                        self.store.set_meta(&attempt_key, "")?;
+                        stopped_early = Some(e);
+                        break 'pages;
+                    }
                 };
-                let known = links.iter().any(|l| l.server_id == item.link_id);
+                self.store.set_meta(&attempt_key, "")?;
                 match outcome {
-                    Ok(true) => new += 1,
-                    Ok(false) => {}
-                    Err(_) => refused += 1,
+                    Outcome::Imported => new += 1,
+                    Outcome::Refused => refused += 1,
+                    _ => {}
                 }
-                // Imported, already here, sent after the stop, or refused:
-                // the server can drop it (M2). A report for a link this
-                // device does not know yet is left for another device.
-                if known {
+                // Acknowledged only when every device would reach the same
+                // outcome (review P1): imported, already here, after a
+                // synced stop, or refused for what it is (tag, decryption,
+                // format, kind, size). A report for a link this device does
+                // not know yet is left for another device.
+                if outcome.acknowledge() {
                     let store = &self.store;
                     if let Some(c) = self.sync.as_mut() {
                         let _ = c.link_ack(store, &item.link_id, &item.report_id);
                     }
                 }
-                self.store.set_meta(&attempt_key, "")?;
+                after = after.max(item.seq);
                 self.store.set_meta(INBOX_AFTER, &after.to_string())?;
             }
             if !inbox.more || inbox.items.is_empty() {
@@ -1512,26 +1547,33 @@ impl Api {
             self.store
                 .set_meta(LINKS_REFUSED, &(before + refused).to_string())?;
         }
+        if let Some(e) = stopped_early {
+            return Err(e);
+        }
         Ok((new, refused))
     }
 
-    /// One submission: `Ok(true)` imported, `Ok(false)` skipped (not ours,
-    /// already here, sent after the link stopped), `Err` refused (did not
-    /// decrypt, forged, or did not fit the link).
+    /// One inbox item. `Err` is a transient failure on this device
+    /// (storage, the disk, the household's own records unreadable): the
+    /// item is neither acknowledged nor passed, and is tried again.
     fn import_item(
         &mut self,
         links: &[ShareLink],
         item: &housewright_crypto::wire::InboxItem,
-    ) -> Result<bool, ApiError> {
+    ) -> Result<Outcome, ApiError> {
         let Some(l) = links.iter().find(|l| l.server_id == item.link_id) else {
-            return Ok(false);
+            return Ok(Outcome::UnknownLink);
         };
-        let received = Timestamp::from_millisecond(item.received_ms as i64)
-            .map_err(|e| ApiError::invalid(e.to_string()))?;
-        // The household's own record of when it stopped the link wins over
-        // whatever the server says (D-180).
-        if l.revoked_at.is_some_and(|r| received > r) || received > l.expires {
-            return Ok(false);
+        let Ok(received) = Timestamp::from_millisecond(item.received_ms as i64) else {
+            return Ok(Outcome::Refused);
+        };
+        // A stop the household made wins over whatever the server says
+        // (D-180). Expiry is the server's to enforce (it refuses reports
+        // after the expiry the household set); a device's own copy may be
+        // older than an "Extend" that has not synced yet, so it is not
+        // checked here (review P1).
+        if l.revoked_at.is_some_and(|r| received > r) {
+            return Ok(Outcome::AfterStop);
         }
         let rid = ll::report_id_for(l.id, &item.report_id);
         if self
@@ -1539,19 +1581,21 @@ impl Api {
             .raw(EntityKind::LinkReport, &rid.to_string())?
             .is_some()
         {
-            return Ok(false);
+            return Ok(Outcome::Present);
         }
         let secret = LinkSecret::from_token(&l.secret.value)?;
         let key = LinkKey::from_b64(&l.private_key.value)?;
-        let report_bytes = id16(&item.report_id)?;
-        let wire = unb64(&item.body)?;
-        if wire.len() > ll::limits::SUBMISSION_BYTES {
-            return Err(ApiError::invalid("too large".to_string()));
+        // From here, a failure is about the item itself, and every device
+        // would refuse it the same way.
+        let checked = match open_item(&secret, &key, l, item) {
+            Ok(c) => c,
+            Err(_) => return Ok(Outcome::Refused),
+        };
+        if self.link_import_fault {
+            return Err(ApiError::internal(
+                "injected import failure (test)".to_string(),
+            ));
         }
-        let plain = secret.open_submission(&key, &report_bytes, &wire)?;
-        let sub: Submission = serde_json::from_slice(&plain)
-            .map_err(|_| ApiError::invalid("not a submission".to_string()))?;
-        let checked = sub.check(l)?;
         // Photos are decoded and saved again here, so only pixels are
         // kept: no camera details, nothing a crafted file carried beyond
         // what the decoder took (D-181).
@@ -1562,6 +1606,7 @@ impl Api {
                 photos.push(p);
             }
         }
+        let received_at = received;
         let me = self.store.author()?;
         let photo_ids: Vec<AttachmentId> = (0..photos.len())
             .map(|n| ll::report_photo_id(rid, n))
@@ -1573,7 +1618,7 @@ impl Api {
             property: l.property,
             unit: l.unit.clone(),
             server_report: item.report_id.clone(),
-            received_at: received,
+            received_at,
             by: me,
             area: checked.area,
             urgency: checked.urgency,
@@ -1614,7 +1659,7 @@ impl Api {
             }
             Ok(())
         })?;
-        Ok(true)
+        Ok(Outcome::Imported)
     }
 
     /// Send every reply the server may not have yet (the server keeps one
@@ -2232,6 +2277,45 @@ impl Api {
             "this build typesets in its separate module: use inspection_bundle".to_string(),
         ))
     }
+}
+
+/// What became of one inbox item on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Imported,
+    /// Already here (imported earlier, or deleted as spam).
+    Present,
+    /// Sent after a stop the household made (synced).
+    AfterStop,
+    /// Refused for what it is: every device would refuse it.
+    Refused,
+    /// For a link this device does not know yet.
+    UnknownLink,
+}
+
+impl Outcome {
+    fn acknowledge(self) -> bool {
+        !matches!(self, Outcome::UnknownLink)
+    }
+}
+
+/// Check, open and parse an inbox item: every failure here is about the
+/// item, the same on every device.
+fn open_item(
+    secret: &LinkSecret,
+    key: &LinkKey,
+    l: &ShareLink,
+    item: &housewright_crypto::wire::InboxItem,
+) -> Result<ll::CheckedSubmission, ApiError> {
+    let report_bytes = id16(&item.report_id)?;
+    let wire = unb64(&item.body)?;
+    if wire.len() > ll::limits::SUBMISSION_BYTES {
+        return Err(ApiError::invalid("too large".to_string()));
+    }
+    let plain = secret.open_submission(key, &report_bytes, &wire)?;
+    let sub: Submission = serde_json::from_slice(&plain)
+        .map_err(|_| ApiError::invalid("not a submission".to_string()))?;
+    Ok(sub.check(l)?)
 }
 
 /// A reply as the sender's page reads it, encrypted to their reply secret.
