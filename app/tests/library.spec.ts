@@ -199,14 +199,14 @@ test('library updates: nothing about the home is sent; tampered files are refuse
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const { manifest, gz } = release('2099.1.1');
+  const { manifest, gz } = release('2026.11.28.1');
   let serveTampered = true;
   const asked: Request[] = [];
   await page.route(`${RAW}**`, (route) => {
     asked.push(route.request());
     const url = route.request().url();
     if (url.endsWith('/latest.json')) return route.fulfill({ status: 200, contentType: 'text/plain', body: manifest });
-    if (url.endsWith('/library-2099.1.1.json.gz')) {
+    if (url.endsWith('/library-2026.11.28.1.json.gz')) {
       const body = Buffer.from(gz);
       if (serveTampered) body[body.length >> 1] ^= 1;
       return route.fulfill({ status: 200, contentType: 'application/octet-stream', body });
@@ -236,15 +236,15 @@ test('library updates: nothing about the home is sent; tampered files are refuse
   // Valid: used.
   serveTampered = false;
   await page.getByTestId('library-check').click();
-  await expect(page.getByTestId('library-message')).toContainText('now version 2099.1.1');
-  await expect(v).toContainText('Version 2099.1.1');
+  await expect(page.getByTestId('library-message')).toContainText('now version 2026.11.28.1');
+  await expect(v).toContainText('Version 2026.11.28.1');
   await expect(v).toContainText('Downloaded update');
   await page.screenshot({ path: `${EVIDENCE}update-valid.png`, fullPage: true });
 
   // Kept across a reload; then back to the built-in one.
   await page.reload();
   await goHash(page, '#/settings');
-  await expect(page.getByTestId('library-version')).toContainText('Version 2099.1.1');
+  await expect(page.getByTestId('library-version')).toContainText('Version 2026.11.28.1');
   await page.getByRole('button', { name: 'Go back to the version that came with the app' }).click();
   await expect(page.getByTestId('library-version')).toContainText('Version 2026.11.28');
 

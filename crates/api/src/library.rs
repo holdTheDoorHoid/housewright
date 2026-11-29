@@ -389,7 +389,15 @@ impl Api {
                 .flatten()
                 .and_then(|text| Bundle::from_json(text.as_bytes()).ok())
                 .and_then(|b| Library::load(&b, &self.library, true).ok())
-                .filter(|l| bundle::is_newer(&l.meta.version, &meta.version));
+                .filter(|l| bundle::is_newer(&l.meta.version, &meta.version))
+                // TL-2: an update kept before these rules (or before the
+                // clock was put right) whose version is not a real recent
+                // date is ignored, so the shipped library is used and a
+                // real release can replace it. Nothing for the person to do.
+                .filter(|l| {
+                    bundle::version_problem(&l.meta.version, &meta.version, self.clock_ms())
+                        .is_none()
+                });
             match update {
                 Some(lib) => Appliances {
                     lib,
@@ -440,6 +448,16 @@ impl Api {
         })
     }
 
+    /// The device's clock, for the library version rules (TL-2).
+    fn clock_ms(&self) -> u64 {
+        u64::try_from(self.store.now().as_millisecond()).unwrap_or(0)
+    }
+
+    /// Why a library version may not be used on this device (TL-2).
+    fn version_problem(&self, version: &str) -> Option<String> {
+        bundle::version_problem(version, &self.appliances().shipped.version, self.clock_ms())
+    }
+
     fn library_status(&self) -> LibraryStatus {
         let app = self.appliances();
         let m = &app.lib.meta;
@@ -466,7 +484,17 @@ impl Api {
         self.store
             .set_meta(META_CHECKED, &self.store.now().to_string())?;
         let current = self.appliances().lib.meta.version.clone();
-        let newer = bundle::is_newer(&m.version, &current);
+        let problem = self.version_problem(&m.version);
+        let newer = problem.is_none() && bundle::is_newer(&m.version, &current);
+        if let Some(p) = problem {
+            return Ok(UpdateCheck {
+                newer,
+                version: m.version.clone(),
+                size: m.size,
+                bundle_url: None,
+                message: format!("The published library was not used: {p}."),
+            });
+        }
         Ok(UpdateCheck {
             newer,
             version: m.version.clone(),
@@ -500,6 +528,11 @@ impl Api {
             return Err(ApiError::invalid(
                 "the downloaded library is not the version its release note names; not used",
             ));
+        }
+        if let Some(p) = self.version_problem(&lib.meta.version) {
+            return Err(ApiError::invalid(format!(
+                "the downloaded library was not used: {p}"
+            )));
         }
         let current = self.appliances().lib.meta.version.clone();
         if !bundle::is_newer(&lib.meta.version, &current) {

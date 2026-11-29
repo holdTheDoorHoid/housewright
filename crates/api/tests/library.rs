@@ -656,19 +656,19 @@ fn a_valid_update_is_used_and_kept() {
             .unwrap()
             .starts_with("https://raw.githubusercontent.com/holdTheDoorHoid/housewright-library/")
     );
-    let (manifest, gz) = release("2099.1.1", |_| {});
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
     let c = call(&mut a, "library_check", json!({"manifest": manifest}));
     assert_eq!(c["newer"], true);
     assert!(
         c["bundle_url"]
             .as_str()
             .unwrap()
-            .ends_with("/library-2099.1.1.json.gz")
+            .ends_with("/library-2026.11.28.1.json.gz")
     );
     let s = a
         .call_upload("library_import", json!({"manifest": manifest}), &gz)
         .unwrap();
-    assert_eq!(s["version"], "2099.1.1");
+    assert_eq!(s["version"], "2026.11.28.1");
     assert_eq!(s["from_update"], true);
     // Not newer any more.
     let c = call(&mut a, "library_check", json!({"manifest": manifest}));
@@ -682,7 +682,7 @@ fn a_valid_update_is_used_and_kept() {
 fn tampered_or_bad_updates_change_nothing() {
     let mut a = setup();
     let before = call(&mut a, "library", json!({}))["version"].clone();
-    let (manifest, gz) = release("2099.1.1", |_| {});
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
 
     // One byte changed.
     let mut bad = gz.clone();
@@ -695,7 +695,7 @@ fn tampered_or_bad_updates_change_nothing() {
 
     // A different file entirely, with its own (matching) manifest but a
     // link off the brand's site: the checks refuse it.
-    let (m2, gz2) = release("2099.1.2", |files| {
+    let (m2, gz2) = release("2026.11.28.2", |files| {
         let k = files
             .keys()
             .find(|k| k.starts_with("families/"))
@@ -718,7 +718,7 @@ fn tampered_or_bad_updates_change_nothing() {
     assert!(e.message.contains("failed its checks"), "{e}");
 
     // A plain-http link.
-    let (m3, gz3) = release("2099.1.3", |files| {
+    let (m3, gz3) = release("2026.11.28.3", |files| {
         let k = files
             .keys()
             .find(|k| k.starts_with("brands/"))
@@ -742,11 +742,11 @@ fn tampered_or_bad_updates_change_nothing() {
     );
 
     // A manifest that lies about the version inside.
-    let (_, gz5) = release("2099.1.5", |_| {});
+    let (_, gz5) = release("2026.11.28.5", |_| {});
     let lying = serde_json::to_string(&Manifest {
-        version: "2099.9.9".into(),
-        bundle: "library-2099.9.9.json.gz".into(),
-        ..serde_json::from_str::<Manifest>(&release("2099.1.5", |_| {}).0).unwrap()
+        version: "2026.11.28.9".into(),
+        bundle: "library-2026.11.28.9.json.gz".into(),
+        ..serde_json::from_str::<Manifest>(&release("2026.11.28.5", |_| {}).0).unwrap()
     })
     .unwrap();
     assert!(
@@ -777,13 +777,80 @@ fn a_kept_update_is_used_after_a_restart() {
             "init",
             json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
         );
-        let (manifest, gz) = release("2099.1.1", |_| {});
+        let (manifest, gz) = release("2026.11.28.1", |_| {});
         a.call_upload("library_import", json!({"manifest": manifest}), &gz)
             .unwrap();
     }
     let mut a = Api::new(Store::open(&path).unwrap()).unwrap();
-    assert_eq!(call(&mut a, "library", json!({}))["version"], "2099.1.1");
+    assert_eq!(
+        call(&mut a, "library", json!({}))["version"],
+        "2026.11.28.1"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// TL-2: a version that is not a real date, or is dated in the future, is
+/// never offered or taken; otherwise it would count as newer than every
+/// real release after it and freeze the library.
+#[test]
+fn tl2_future_or_undated_versions_are_refused() {
+    let mut a = setup();
+    let before = call(&mut a, "library", json!({}))["version"].clone();
+    // The test clock reads 2026-11-27; a week ahead is 2026-12-04.
+    for v in [
+        "2099.1.1",
+        "2026.12.5",
+        "4294967295",
+        "2026.11.28.4294967295",
+        "2026.2.30.1",
+    ] {
+        let (manifest, gz) = release(v, |_| {});
+        let c = call(&mut a, "library_check", json!({"manifest": manifest}));
+        assert_eq!(c["newer"], false, "{v}: {c}");
+        assert!(c["bundle_url"].is_null(), "{v}");
+        let e = a
+            .call_upload("library_import", json!({"manifest": manifest}), &gz)
+            .unwrap_err();
+        assert!(e.message.contains("not used"), "{v}: {e}");
+    }
+    assert_eq!(call(&mut a, "library", json!({}))["version"], before);
+    // Within the week: fine.
+    let (manifest, gz) = release("2026.12.4", |_| {});
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": manifest}))["newer"],
+        true
+    );
+    a.call_upload("library_import", json!({"manifest": manifest}), &gz)
+        .unwrap();
+}
+
+/// TL-2: a device that already took such a version (before this rule)
+/// heals by itself: the kept update is ignored, the shipped library is
+/// used, and the next real release is offered and taken.
+#[test]
+fn tl2_a_frozen_device_heals_by_itself() {
+    let store = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let (_, gz) = release("4294967295", |_| {});
+    let kept = Bundle::from_gz(&gz).unwrap().to_json();
+    store.set_meta("library_update", &kept).unwrap();
+    let mut a = Api::with_blobs(store, Box::new(SqliteBlobs::in_memory().unwrap())).unwrap();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
+    );
+    let s = call(&mut a, "library", json!({}));
+    assert_eq!(s["version"], "2026.11.28");
+    assert_eq!(s["from_update"], false);
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": manifest}))["newer"],
+        true
+    );
+    let s = a
+        .call_upload("library_import", json!({"manifest": manifest}), &gz)
+        .unwrap();
+    assert_eq!(s["version"], "2026.11.28.1");
 }
 
 /// Optional fields the library added after snapshot d623c10: they parse, and an
