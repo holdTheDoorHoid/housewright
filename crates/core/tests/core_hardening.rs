@@ -301,3 +301,86 @@ fn sy3_old_bad_attachment_hashes_are_not_referenced() {
     drop(s);
     remove_db(&path);
 }
+
+fn zip_of(entries: &[(&str, &dyn Fn(&mut dyn std::io::Write))]) -> Vec<u8> {
+    use zip::write::SimpleFileOptions;
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    for (name, write) in entries {
+        zw.start_file(*name, opts).unwrap();
+        write(&mut zw);
+    }
+    zw.finish().unwrap().into_inner()
+}
+
+fn zeros(n: usize) -> impl Fn(&mut dyn std::io::Write) {
+    move |w: &mut dyn std::io::Write| {
+        let chunk = vec![0u8; 1 << 20];
+        let mut left = n;
+        while left > 0 {
+            let k = left.min(chunk.len());
+            w.write_all(&chunk[..k]).unwrap();
+            left -= k;
+        }
+    }
+}
+
+fn sha_of_zeros(n: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(vec![0u8; n]);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// CO-5: a small backup whose entries inflate far past anything a real
+/// backup holds is refused, before or while inflating, and nothing is
+/// written.
+#[test]
+fn co5_zip_bombs_are_refused() {
+    let (s, _) = household_store();
+    let json = export::to_json(&export::export(&s).unwrap()).unwrap();
+    let export_entry = |w: &mut dyn std::io::Write| w.write_all(json.as_bytes()).unwrap();
+
+    // One file larger than Housewright ever keeps (26 MB of zeros, a
+    // few kilobytes zipped), named by its real hash.
+    let big = 26 * 1024 * 1024;
+    let name = format!("blobs/{}", sha_of_zeros(big));
+    let z = zip_of(&[
+        (backup::EXPORT_ENTRY, &export_entry),
+        (name.as_str(), &zeros(big)),
+    ]);
+    assert!(z.len() < 1024 * 1024);
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = backup::restore(&mut fresh, &mut MemoryBlobs::default(), &z).unwrap_err();
+    assert!(err.to_string().contains("far larger"), "{err}");
+    assert!(fresh.meta("household_id").unwrap().is_none());
+
+    // Many files that together inflate past the allowance.
+    let names: Vec<String> = (0..4)
+        .map(|i| format!("blobs/{}", sha_of_zeros(20 * 1024 * 1024 + i)))
+        .collect();
+    let fills: Vec<_> = (0..4).map(|i| zeros(20 * 1024 * 1024 + i)).collect();
+    let mut entries: Vec<(&str, &dyn Fn(&mut dyn std::io::Write))> =
+        vec![(backup::EXPORT_ENTRY, &export_entry)];
+    for (n, f) in names.iter().zip(&fills) {
+        entries.push((n.as_str(), f));
+    }
+    let z = zip_of(&entries);
+    let err = backup::restore(&mut fresh, &mut MemoryBlobs::default(), &z).unwrap_err();
+    assert!(err.to_string().contains("far larger"), "{err}");
+
+    // An export that inflates past its allowance (70 MB of spaces).
+    let spaces = |w: &mut dyn std::io::Write| {
+        w.write_all(json.as_bytes()).unwrap();
+        let chunk = vec![b' '; 1 << 20];
+        for _ in 0..70 {
+            w.write_all(&chunk).unwrap();
+        }
+    };
+    let z = zip_of(&[(backup::EXPORT_ENTRY, &spaces)]);
+    let err = backup::restore(&mut fresh, &mut MemoryBlobs::default(), &z).unwrap_err();
+    assert!(err.to_string().contains("far larger"), "{err}");
+    assert!(fresh.meta("household_id").unwrap().is_none());
+}
