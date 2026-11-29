@@ -3,6 +3,8 @@
   import { autoCheckRecalls } from './lib/recalls';
   import { onMount } from 'svelte';
   import { connect, call, onCommand, ApiFailure, type Status } from './lib/api';
+  import { onStopped } from './lib/api/stopped';
+  import { STOPPED_TEXT } from './lib/api/worker-guard';
   import { changed, startSync } from './lib/sync';
   import Sync from './screens/Sync.svelte';
   import Extras from './screens/Extras.svelte';
@@ -46,7 +48,7 @@
   import Inspections from './screens/Inspections.svelte';
   import Inspection from './screens/Inspection.svelte';
 
-  let fatal = $state<{ text: string; locked: boolean } | null>(null);
+  let fatal = $state<{ text: string; locked: boolean; stopped?: boolean } | null>(null);
 
   async function pending() {
     const p = await reminders().takePendingAction();
@@ -73,6 +75,7 @@
 
   onMount(() => {
     onCommand(changed);
+    const offStopped = onStopped(() => (fatal = { text: STOPPED_TEXT, locked: false, stopped: true }));
     (async () => {
       try {
         await connect();
@@ -99,6 +102,7 @@
     };
     window.addEventListener('housewright:native', onNative);
     return () => {
+      offStopped();
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('housewright:native', onNative);
     };
@@ -140,8 +144,11 @@
 
 {#if fatal}
   <main class="page">
-    <h1>{fatal.locked ? 'Already open elsewhere' : 'Something went wrong'}</h1>
+    <h1>{fatal.locked ? 'Already open elsewhere' : fatal.stopped ? 'Housewright stopped' : 'Something went wrong'}</h1>
     <p role="alert">{fatal.text}</p>
+    {#if fatal.stopped}
+      <button class="primary" onclick={() => location.reload()}>Reload</button>
+    {/if}
     {#if fatal.locked}
       <p class="muted">
         Housewright keeps your data in this browser and only one tab can use it at a time, so nothing
