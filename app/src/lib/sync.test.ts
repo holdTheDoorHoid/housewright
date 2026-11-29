@@ -25,6 +25,8 @@ function status(over: Partial<SyncStatus> = {}): SyncStatus {
     refused: 0,
     notices: [],
     warnings: [],
+    key_waiting: false,
+    moved_copy: null,
     ...over,
   };
 }

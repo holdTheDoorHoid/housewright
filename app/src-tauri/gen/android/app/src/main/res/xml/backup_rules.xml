@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 6 to 11 (API 23-30): Auto Backup and `adb backup`. The same
+     rules as data_extraction_rules.xml (Android 12+); see the notes there
+     (security review SH-1, owner question Q-57). -->
+<full-backup-content>
+    <exclude domain="root" path="no_backup/" />
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="root" path="cache/" />
+    <exclude domain="root" path="code_cache/" />
+    <exclude domain="sharedpref" path="housewright_launch.xml" />
+</full-backup-content>

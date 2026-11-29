@@ -1389,6 +1389,12 @@ export interface SyncStatus {
   /** Changes to the household's devices made on other devices. */
   notices: { at: string | null; text: string }[];
   warnings: string[];
+  /** Sync is on, but its sealed keys wait for this phone's own key storage
+   * (not unlocked since it started; SH-1). */
+  key_waiting: boolean;
+  /** This copy came from a backup or another phone, so sync was turned off
+   * here (SH-1). Shown until OK (`sync_dismiss_notices`). */
+  moved_copy: { text: string; server: string | null; at: string | null } | null;
 }
 
 export interface SyncReport {

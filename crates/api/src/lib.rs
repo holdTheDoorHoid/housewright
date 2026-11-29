@@ -47,7 +47,9 @@ use serde_json::{Value, json};
 pub use dto::*;
 pub use hosting::{DISCLOSURES, EXTRAS_DISCLOSURE_VERSION, HOSTING_COMMANDS};
 pub use records::{DOWNLOAD_COMMANDS, UPLOAD_COMMANDS};
-pub use sync::{SYNC_COMMANDS, SyncStatusOut};
+pub use sync::{
+    MovedCopyOut, SYNC_COMMANDS, SyncStatusOut, device_key_file, device_key_from_native,
+};
 
 use housewright_core::blobs::{BlobStore, MemoryBlobs};
 use housewright_media::ocr::Ocr;

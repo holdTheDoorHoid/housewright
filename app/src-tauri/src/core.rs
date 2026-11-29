@@ -12,6 +12,15 @@ use serde_json::Value;
 
 pub const DB_FILE: &str = "housewright.db";
 
+/// A desktop's device-local key, beside the database (SH-1).
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub const KEY_FILE: &str = "housewright.key";
+
+/// The command only the phone's own code may send, through the JNI or C
+/// bridge (never the WebView's `api` command): the device-local key that
+/// seals this device's sync secrets (SH-1). Args `{"key": base64 | null}`.
+pub const NATIVE_DEVICE_KEY: &str = "native_device_key";
+
 static DB_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CORE: Mutex<Option<(PathBuf, Api)>> = Mutex::new(None);
 
@@ -44,6 +53,14 @@ pub fn with_api<T>(
         // hash (D-71).
         let blobs = DirBlobs::open(dir.join("blobs"))?;
         let mut api = Api::with_blobs(store, Box::new(blobs))?;
+        // The device-local key for the sync secrets (SH-1). A phone hands
+        // it over through `native_call` once its key store answers; until
+        // then sealed secrets are left alone and sync waits ("not now",
+        // never "this is a copy"). A desktop keeps it in a 0600 file.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        api.set_device_key(housewright_core::store::DeviceKey::NotNow)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        api.set_device_key(housewright_api::device_key_file(&dir.join(KEY_FILE)))?;
         // Sync over HTTPS with rustls (D-96, D-97). Only used once sync is
         // set up; until then nothing touches the network.
         api.set_transport(Box::new(housewright_sync::native::UreqTransport::default()));
@@ -92,6 +109,20 @@ fn keep_private(_dir: &Path, _db: &Path) -> std::io::Result<()> {
 
 pub fn call(path: &Path, cmd: &str, args: Value) -> Result<Value, ApiError> {
     with_api(path, |api| api.call(cmd, args))
+}
+
+/// A call from the phone's own code (`android.rs`, `ios.rs`): the same
+/// commands, plus [`NATIVE_DEVICE_KEY`], which the WebView cannot send.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+pub fn native_call(path: &Path, cmd: &str, args: Value) -> Result<Value, ApiError> {
+    if cmd == NATIVE_DEVICE_KEY {
+        let key = housewright_api::device_key_from_native(&args);
+        return with_api(path, |api| {
+            let out = api.set_device_key(key)?;
+            Ok(Value::String(format!("{out:?}")))
+        });
+    }
+    call(path, cmd, args)
 }
 
 #[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
