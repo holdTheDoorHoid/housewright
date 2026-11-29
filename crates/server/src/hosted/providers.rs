@@ -333,6 +333,9 @@ impl Labels for FakeLabels {
     }
 }
 
+/// Paddle's `data` object for a subscription, and its transaction ids.
+type FakeSubscription = (Value, Vec<String>);
+
 /// What the fake payment service "knows" besides what it was asked to do:
 /// subscriptions and the transactions billed on them, as Paddle's API
 /// would return them. Tests fill it to stand for payments whose webhook
@@ -340,7 +343,7 @@ impl Labels for FakeLabels {
 #[derive(Clone, Default)]
 pub struct FakeBook {
     /// Subscription id to (Paddle's `data` object, transaction ids).
-    subscriptions: Arc<Mutex<std::collections::HashMap<String, (Value, Vec<String>)>>>,
+    subscriptions: Arc<Mutex<std::collections::HashMap<String, FakeSubscription>>>,
     /// E-mail address to customer id.
     customers: Arc<Mutex<std::collections::HashMap<String, String>>>,
 }
