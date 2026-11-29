@@ -499,3 +499,81 @@ fn device_names_are_shown_short_and_plain() {
         assert!(!d.name.contains('\u{202E}') && !d.name.contains('\u{0007}'));
     }
 }
+
+// -- SY-8: unreadable batches are kept by the author's own number ----------
+
+/// Batches `seqs` of `d`, each sealed over `plain` (not a batch this app
+/// can read), chained from `prev`.
+fn unreadable_chain(lab: &Lab, d: &Device, first: u64, n: u64, prev: &str) -> Vec<Value> {
+    use housewright_crypto::batch::{batch_hash, new_batch_id, seal_batch};
+    let s = secret_of(d);
+    let ch = chain_of(d);
+    let sp = space_of(d);
+    let mut prev = prev.to_string();
+    (first..first + n)
+        .map(|seq| {
+            let b = seal_batch(
+                &s,
+                &ch,
+                sp,
+                new_batch_id().unwrap(),
+                seq,
+                &prev,
+                lab.clock.now_ms(),
+                br#"{"from":"a newer version"}"#,
+            )
+            .unwrap();
+            prev = batch_hash(&b).unwrap();
+            serde_json::to_value(&b).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn unreadable_batches_under_one_server_number_are_both_kept() {
+    let lab = Lab::new("sy8-unread");
+    let mut a = lab.device("ana");
+    let mut b = lab.device("ben");
+    a.init("Ana");
+    a.setup();
+    pair(&mut a, &mut b, housewright_sync::Invitee::MyDevice);
+    b.sync();
+    a.sync();
+    let next: u64 =
+        serde_json::from_str(&b.store.sync_get("next_device_seq").unwrap().unwrap()).unwrap();
+    let head: String =
+        serde_json::from_str(&b.store.sync_get("own_head").unwrap().unwrap()).unwrap();
+    let mut two = unreadable_chain(&lab, &b, next, 2, &head);
+    let second = two.pop().unwrap();
+    let first = two.pop().unwrap();
+    // The server shows the first under number N, then "is restored" and
+    // shows the second under the same N.
+    let step = Arc::new(AtomicUsize::new(0));
+    hook(&lab, &mut a, move |req| {
+        if !is_pull(req) {
+            return None;
+        }
+        let after = after_of(&req.url);
+        let n = 1_000;
+        let page = |batch: &Value| {
+            json!({"batches": [{"seq": n, "received_ms": 0, "batch": batch}],
+                   "more": false, "head": n, "roster_version": 0})
+        };
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => Some(answer(200, page(&first))),
+            // "My numbers are below yours": read again from the start.
+            1 if after == n => Some(answer(
+                200,
+                json!({"batches": [], "more": false, "head": 0, "roster_version": 0}),
+            )),
+            _ if after == 0 => Some(answer(200, page(&second))),
+            _ => Some(answer(
+                200,
+                json!({"batches": [], "more": false, "head": n, "roster_version": 0}),
+            )),
+        }
+    });
+    a.sync();
+    a.sync();
+    assert_eq!(a.store.sync_keys("unread:").unwrap().len(), 2, "both kept");
+}

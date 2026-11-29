@@ -1490,7 +1490,13 @@ impl SyncClient {
                 // tried again after an update, never dropped (L3b).
                 let v = serde_json::to_string(&(p, author))
                     .map_err(|e| SyncError::Invalid(e.to_string()))?;
-                store.sync_set(&format!("unread:{:020}", p.seq), &v)?;
+                // Keyed by the author's own number, never the server's
+                // (review SY-8): a server's numbers restart after a restore,
+                // and two batches under one number would overwrite.
+                store.sync_set(
+                    &format!("unread:{}:{:020}", b.header.device, b.header.device_seq),
+                    &v,
+                )?;
                 report.unreadable += 1;
             }
             Opened::Refused => report.rejected_batches += 1,
