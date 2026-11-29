@@ -353,6 +353,27 @@ page changes.
   seller's name and prices. `journalctl -u housewright-hosted` shows no
   "TEST MODE" lines.
 
+## 11b. The public server image for self-hosters (D-315)
+
+Independent of hosting: the first `v*` tag publishes the image.
+
+- [ ] **Before the first tag, required:** GitHub › Settings › Environments ›
+  New environment `release` › Required reviewers: yourself; Deployment
+  branches and tags: **Selected**, add the tag rule `v*`. Without this,
+  GitHub would create `release` unprotected on first use, and anyone who can
+  push a tag could publish an image (D-302; security review of PR #33, A1).
+  The workflow also refuses a tag whose commit is not on `main`.
+- [ ] Recommended: Settings › Rules › Rulesets › New tag ruleset for `v*`:
+  only you may create, update or delete these tags.
+- [ ] Push the first tag (`git tag v1.0.0 && git push origin v1.0.0`) and
+  watch the "Server image" workflow.
+- [ ] GitHub › your profile › Packages › `housewright-server` › Package
+  settings › Change visibility › **Public**. New packages start private, and
+  nobody can pull it until this is done (once only).
+- [ ] From another machine: `docker pull
+  ghcr.io/holdthedoorhoid/housewright-server:1.0.0` and the `gh attestation
+  verify` line in SELF-HOSTING.md both succeed.
+
 ## 12. The restore drill (before opening, then every quarter)
 
 The drill is tested in code (`crates/sync/tests/hosted.rs`,

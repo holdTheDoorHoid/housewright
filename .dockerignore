@@ -1,0 +1,19 @@
+# The server image needs only the Rust workspace. Leave out build output,
+# JavaScript packages and anything local, so the build context stays small
+# and nothing private on a builder's machine ends up in a layer.
+target
+**/target
+**/node_modules
+app/dist
+web/pkg
+web-binder/pkg
+**/.env
+**/*.local
+.git
+# Local data and keys, if a server was ever run from this folder (A4).
+**/*.db
+**/*.db-*
+**/*.key
+**/hash-key
+**/vapid-key
+**/api-token
