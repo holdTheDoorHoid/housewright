@@ -28,3 +28,16 @@ test('WE-3: inside a frame the app says so and starts no worker', async ({ page,
 // WE-1 (attachment of type text/html is only downloaded, never opened as a
 // page): needs a synced record with that type, which only the Rust side can
 // seed today. Covered by the unit tests in src/lib/files.test.ts.
+
+test('WE-6: the first screens raise no Content Security Policy violation', async ({ page }) => {
+  const violations: string[] = [];
+  page.on('console', (m) => {
+    if (/content security policy/i.test(m.text())) violations.push(m.text());
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Welcome to Housewright' })).toBeVisible();
+  await page.getByLabel('Your name').fill('Alex');
+  await page.getByRole('button', { name: 'Next: the home questions', exact: true }).click();
+  await expect(page.getByText('Question 1 of 10')).toBeVisible(); // the progress bar sets a style
+  expect(violations).toEqual([]);
+});
