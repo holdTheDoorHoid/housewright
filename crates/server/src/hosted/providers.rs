@@ -218,6 +218,9 @@ pub struct OutboxItem {
     pub reference: String,
 }
 
+/// Items the fakes keep in memory; older ones are dropped.
+const OUTBOX_MAX: usize = 10_000;
+
 /// What the fake providers would have sent.
 #[derive(Clone, Default)]
 pub struct Outbox {
@@ -246,10 +249,13 @@ impl Outbox {
         {
             let _ = writeln!(fh, "{}", serde_json::to_string(&item).unwrap_or_default());
         }
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(item);
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        // Bounded (review HO-15): a test server left running must not
+        // grow without end, and its mail holds sign-in links.
+        if items.len() >= OUTBOX_MAX {
+            items.drain(..OUTBOX_MAX / 10);
+        }
+        items.push(item);
     }
 
     pub fn items(&self) -> Vec<OutboxItem> {

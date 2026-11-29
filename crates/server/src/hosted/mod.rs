@@ -80,6 +80,7 @@ pub struct HostedSetup {
 impl HostedSetup {
     /// Read the settings, the secrets they name, and the VAPID key.
     pub fn from_config(cfg: HostedConfig, data_dir: &std::path::Path) -> Result<Self, String> {
+        cfg.check()?;
         std::fs::create_dir_all(data_dir).map_err(|e| format!("data folder: {e}"))?;
         let vapid = if cfg.push.enabled {
             Some(Arc::new(webpush::Vapid::load_or_create(data_dir)?))
