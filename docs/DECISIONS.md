@@ -3271,6 +3271,21 @@ say so, in one batch. The same file imported again records nothing twice
 A completion dated in the past counts like any other (D-54): it becomes
 the last time done only if it is later than what is recorded.
 
+## For a buyer (2026-11-29)
+
+**D-319 At a glance, and every thing's age (Proposed).** From the feature
+review's inspector persona ("how old is the roof, the water heater, the
+furnace?"). The handover edition's first page after "About" is "At a
+glance": when the house was built, then one row per big system (structure,
+heating and cooling, plumbing, electrical, outside, safety, plus anything
+with an install date) with the year it was put in (install, else purchase),
+its age in whole years, when it was last looked after and its warranty
+("Until Oct 3, 2029, passes to a new owner", "Ended", "None recorded").
+"Not recorded" is printed as such: it says nobody wrote it down, not that
+nothing was done. Things marked private are left out. A thing's page shows
+its install date with its age ("May 12, 2017 · 9 years old"). Expected
+lifetimes are not shown: they need sourced figures (P9), left for later.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

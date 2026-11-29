@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { dueText, daysBetween, shortDate } from './format';
+import { dueText, daysBetween, shortDate, ageText } from './format';
 import { card } from './test-data';
 
 describe('format', () => {
@@ -24,5 +24,11 @@ describe('format', () => {
     );
     expect(dueText(card({ due: '2026-11-20', state: 'due', overdue_after: null }), t)).toBe('Due now');
     expect(dueText(card({ due: '2026-09-01', state: 'overdue' }), t)).toBe('Was due Sep 1');
+  });
+  it('says how old a thing is in whole years', () => {
+    expect(ageText('2017-05-12', '2026-11-27')).toBe('9 years old');
+    expect(ageText('2017-12-01', '2026-11-27')).toBe('8 years old');
+    expect(ageText('2025-11-27', '2026-11-27')).toBe('1 year old');
+    expect(ageText('2026-06-01', '2026-11-27')).toBe('under a year old');
   });
 });

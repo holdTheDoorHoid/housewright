@@ -1011,6 +1011,32 @@ fn a_crowded_emergency_page_carries_on_overleaf_without_shrinking_or_cutting() {
 }
 
 #[test]
+fn the_handover_edition_opens_with_the_systems_at_a_glance() {
+    // D-319: what a buyer asks first, on one page after "About".
+    let d = demo();
+    let b = build(&d, Edition::Handover);
+    let shorts: Vec<&str> = b.main.sections.iter().map(|s| s.short.as_str()).collect();
+    assert_eq!(
+        &shorts[..3],
+        &["Emergency", "About", "Glance"],
+        "{shorts:?}"
+    );
+    let src = binder::typeset::source(&b.main, "2026-11-27", Paper::Letter);
+    assert!(src.contains("At a glance"));
+    // The water heater: put in 2017, 9 years old, its warranty over.
+    assert!(src.contains("\"2017\", \"9 years\""), "water heater row");
+    assert!(src.contains("Ended May 12, 2023"));
+    // The furnace: 2019, 7 years, and a warranty that passes to the buyer.
+    assert!(src.contains("\"2019\", \"7 years\""), "furnace row");
+    assert!(src.contains("Until Oct 3, 2029, passes to a new owner"));
+    // A thing marked private never appears.
+    assert!(!src.contains("Heirloom silver"));
+    // Other editions do not have it.
+    let full = build(&d, Edition::Full);
+    assert!(!full.main.sections.iter().any(|s| s.short == "Glance"));
+}
+
+#[test]
 fn the_web_path_bundle_render_record_matches_the_native_one() {
     // The web typesets in a separate module: bundle here, PDF there, then
     // record the receipt. Same result as binder_pdf.
