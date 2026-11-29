@@ -39,6 +39,7 @@ import probatio as vol
 
 from .api import BridgeAuthError, BridgeClient, BridgeConnectionError, BridgeError
 from .const import (
+    ADDON_TOKEN_FILE,
     CONF_DEFAULT_MEMBER,
     CONF_LINKS,
     CONF_SCAN_INTERVAL,
@@ -61,6 +62,22 @@ POLL_EVERY = 1.0
 
 def _client(hass: HomeAssistant, url: str, token: str) -> BridgeClient:
     return BridgeClient(async_get_clientsession(hass), url, token)
+
+
+def _read_token_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+async def _token(hass: HomeAssistant, typed: str | None) -> str:
+    """The token typed, or else the one the add-on left in the config folder."""
+    token = (typed or "").strip()
+    if token:
+        return token
+    return await hass.async_add_executor_job(_read_token_file, hass.config.path(*ADDON_TOKEN_FILE))
 
 
 async def _wait_for(client: BridgeClient, states: set[str]) -> dict[str, Any]:
@@ -92,22 +109,25 @@ class HousewrightConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             self._url = user_input[CONF_URL].strip().rstrip("/")
-            self._token = user_input[CONF_TOKEN].strip()
-            try:
-                status = await self._bridge.status()
-            except BridgeAuthError:
-                errors[CONF_TOKEN] = "invalid_auth"
-            except BridgeConnectionError:
-                errors[CONF_URL] = "cannot_connect"
-            except BridgeError:
-                errors["base"] = "not_a_bridge"
+            self._token = await _token(self.hass, user_input.get(CONF_TOKEN))
+            if not self._token:
+                errors[CONF_TOKEN] = "token_needed"
             else:
-                if status.get("service") != "housewright-bridge":
+                try:
+                    status = await self._bridge.status()
+                except BridgeAuthError:
+                    errors[CONF_TOKEN] = "invalid_auth"
+                except BridgeConnectionError:
+                    errors[CONF_URL] = "cannot_connect"
+                except BridgeError:
                     errors["base"] = "not_a_bridge"
-                elif not status.get("paired"):
-                    return await self.async_step_pair()
                 else:
-                    return await self._finish(status)
+                    if status.get("service") != "housewright-bridge":
+                        errors["base"] = "not_a_bridge"
+                    elif not status.get("paired"):
+                        return await self.async_step_pair()
+                    else:
+                        return await self._finish(status)
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
@@ -115,7 +135,8 @@ class HousewrightConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_URL, default=self._url): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.URL)
                     ),
-                    vol.Required(CONF_TOKEN): TextSelector(
+                    # Empty: the token the add-on left in the config folder.
+                    vol.Optional(CONF_TOKEN): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
                 }
@@ -215,22 +236,25 @@ class HousewrightConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            self._token = user_input[CONF_TOKEN].strip()
-            try:
-                await self._bridge.status()
-            except BridgeAuthError:
-                errors[CONF_TOKEN] = "invalid_auth"
-            except BridgeError:
-                errors["base"] = "cannot_connect"
+            self._token = await _token(self.hass, user_input.get(CONF_TOKEN))
+            if not self._token:
+                errors[CONF_TOKEN] = "token_needed"
             else:
-                return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(), data_updates={CONF_TOKEN: self._token}
-                )
+                try:
+                    await self._bridge.status()
+                except BridgeAuthError:
+                    errors[CONF_TOKEN] = "invalid_auth"
+                except BridgeError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return self.async_update_reload_and_abort(
+                        self._get_reauth_entry(), data_updates={CONF_TOKEN: self._token}
+                    )
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_TOKEN): TextSelector(
+                    vol.Optional(CONF_TOKEN): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     )
                 }

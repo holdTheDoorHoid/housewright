@@ -27,6 +27,10 @@ TO_REDACT = {
     "member",
     "item",
     "entity_id",
+    # Plain-language messages that can name the household, its server's
+    # address or a person (security review BR-7).
+    "warnings",
+    "last_error",
 }
 
 
