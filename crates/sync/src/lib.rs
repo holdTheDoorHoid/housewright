@@ -25,7 +25,10 @@ mod state;
 
 pub use client::*;
 pub use pairing::*;
-pub use state::{SyncConfig, SyncStatus};
+pub use state::{
+    DeviceKeyOutcome, KEY_WAITING_WORDS, MOVED_COPY_WORDS, MovedCopy, SECRET_KEYS, SyncConfig,
+    SyncStatus, get_secret, moved_copy, put_secret,
+};
 
 use housewright_crypto::CryptoError;
 use housewright_crypto::wire::ErrorBody;
@@ -152,6 +155,15 @@ pub enum SyncError {
     StaleKeys,
     #[error("sync is not set up on this device")]
     NotSetUp,
+    /// This device's sync keys are sealed with its device-local key, which
+    /// the platform could not give right now (SH-1). Nothing is changed;
+    /// sync runs again once the key is there.
+    #[error("this device's key is not available right now")]
+    KeyWaiting,
+    /// The sync keys here were sealed on another device: this copy came
+    /// from a backup or another phone (SH-1).
+    #[error("this copy came from another device")]
+    MovedCopy,
     /// One sync used its time (review SY-1): what it did is kept, and the
     /// next sync carries on from there. Never shown as a failure.
     #[error("sync stopped for now and carries on next time")]
@@ -176,6 +188,8 @@ impl SyncError {
             SyncError::RosterHidden => "roster_hidden",
             SyncError::StaleKeys => "stale_keys",
             SyncError::NotSetUp => "not_set_up",
+            SyncError::KeyWaiting => "key_waiting",
+            SyncError::MovedCopy => "moved_copy",
             SyncError::Paused => "paused",
             SyncError::Invalid(_) => "invalid",
             SyncError::Crypto(_) => "security",
@@ -197,6 +211,8 @@ impl SyncError {
             SyncError::StaleKeys => "This file needs the household's newer keys; sync and try again.".into(),
             SyncError::RosterHidden => "Another of your devices has a newer list of the household's devices than the sync server is giving this one. To be safe, changes made here stay on this device until that list arrives. If this lasts, the server may be misbehaving: check who runs it.".into(),
             SyncError::NotSetUp => "Sync is not set up on this device.".into(),
+            SyncError::KeyWaiting => KEY_WAITING_WORDS.into(),
+            SyncError::MovedCopy => MOVED_COPY_WORDS.into(),
             SyncError::Paused => "Syncing has more to do and carries on next time.".into(),
             // Fixed words per code, never the server's own text, which a
             // server could use to tell a person to do something harmful,

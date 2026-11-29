@@ -306,6 +306,7 @@ impl SyncClient {
 
     /// "OK" on the device-change notices.
     pub fn dismiss_notices(store: &Store) -> Result<()> {
+        state::dismiss_moved_copy(store)?;
         let mut s = state::load_status(store)?;
         s.notices.clear();
         // The person has seen the warning about a fork: sending resumes
@@ -338,18 +339,19 @@ impl SyncClient {
     pub fn forget(&mut self, store: &Store) -> Result<()> {
         self.invite = None;
         self.join = None;
-        let mut keep = Vec::new();
-        for prefix in KEPT_THROUGH_FORGET {
-            for k in store.sync_keys(prefix)? {
-                if let Some(v) = store.sync_get(&k)? {
-                    keep.push((k, v));
-                }
-            }
-        }
-        store.sync_forget()?;
-        let pairs: Vec<(&str, &str)> = keep.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        store.sync_set_many(&pairs)?;
-        Ok(())
+        forget_state(store)
+    }
+
+    /// The platform handed the store its device-local key (SH-1): seal
+    /// what an earlier build left plain, or notice a copy from another
+    /// device. See [`state::settle_device_key`].
+    pub fn settle_device_key(store: &Store) -> Result<state::DeviceKeyOutcome> {
+        state::settle_device_key(store)
+    }
+
+    /// Sync is set up but its sealed keys wait for the device-local key.
+    pub fn waiting_for_key(store: &Store) -> Result<bool> {
+        state::waiting_for_key(store)
     }
 
     // -- setting up -------------------------------------------------------
@@ -2388,6 +2390,24 @@ impl SyncClient {
         }
         self.sync(store, blobs)
     }
+}
+
+/// Everything in sync state goes except the hosting servers' security
+/// state (`KEPT_THROUGH_FORGET`); the zeroed pages are pushed out of the
+/// write-ahead log ("stop syncing", and a copy from another device).
+pub(crate) fn forget_state(store: &Store) -> Result<()> {
+    let mut keep = Vec::new();
+    for prefix in KEPT_THROUGH_FORGET {
+        for k in store.sync_keys(prefix)? {
+            if let Some(v) = store.sync_get(&k)? {
+                keep.push((k, v));
+            }
+        }
+    }
+    store.sync_forget()?;
+    let pairs: Vec<(&str, &str)> = keep.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    store.sync_set_many(&pairs)?;
+    Ok(())
 }
 
 /// Sync-state key: the household id a joining or restoring device was

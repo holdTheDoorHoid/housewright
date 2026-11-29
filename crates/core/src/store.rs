@@ -269,6 +269,61 @@ pub struct Snapshot {
     pub clocks: Vec<(String, String, String, String)>,
 }
 
+/// The device-local key that seals this device's sync secrets in
+/// `sync_state` (review SH-1). It never leaves the device and is never in
+/// a backup: Android keeps it wrapped by a Keystore key in the no-backup
+/// folder, iOS in a this-device-only Keychain item, a desktop in a 0600
+/// file beside the database. The sealing itself is the sync crate's
+/// (`housewright_sync`); the store only carries the key.
+pub enum DeviceKey {
+    /// This build has no device-local key (the web build, the Home
+    /// Assistant bridge, the CLI): secrets are kept as they always were.
+    NotUsed,
+    /// The platform has a key but could not give it now (the phone has not
+    /// been unlocked since it started, the key store failed). Sealed
+    /// secrets are left exactly as they are; sync waits.
+    NotNow,
+    Key(DeviceKeyBytes),
+}
+
+impl DeviceKey {
+    pub fn key(&self) -> Option<&[u8; 32]> {
+        match self {
+            DeviceKey::Key(k) => Some(&k.0),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DeviceKey::NotUsed => "NotUsed",
+            DeviceKey::NotNow => "NotNow",
+            DeviceKey::Key(_) => "Key(..)",
+        })
+    }
+}
+
+/// 32 key bytes, overwritten with zeros when dropped.
+pub struct DeviceKeyBytes([u8; 32]);
+
+impl DeviceKeyBytes {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        DeviceKeyBytes(bytes)
+    }
+}
+
+impl Drop for DeviceKeyBytes {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: `b` is a valid, aligned, exclusive reference.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The local database for one household.
 pub struct Store {
     conn: Connection,
@@ -277,6 +332,8 @@ pub struct Store {
     author: Option<MemberId>,
     /// Inside [`Store::batch`]: changes join the open transaction.
     in_batch: bool,
+    /// Seals the sync secrets (SH-1). `NotUsed` unless the platform sets it.
+    device_key: DeviceKey,
 }
 
 impl Store {
@@ -305,6 +362,7 @@ impl Store {
             clock,
             author: None,
             in_batch: false,
+            device_key: DeviceKey::NotUsed,
         };
         store.migrate()?;
         if let Some(h) = store.meta("hlc")? {
@@ -736,6 +794,25 @@ impl Store {
         Ok(out?)
     }
 
+    /// The device-local key for sync secrets (SH-1).
+    pub fn device_key(&self) -> &DeviceKey {
+        &self.device_key
+    }
+
+    /// Set by the platform when it opens the store; see [`DeviceKey`].
+    pub fn set_device_key(&mut self, key: DeviceKey) {
+        self.device_key = key;
+    }
+
+    /// Push the write-ahead log into the database file and empty it, so a
+    /// sync-state value that was just overwritten or deleted (with
+    /// `secure_delete` on) leaves no copy in the log either.
+    pub fn sync_scrub(&self) {
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+
     pub fn sync_set(&self, key: &str, value: &str) -> Result<()> {
         self.secure(|c| {
             c.execute(
@@ -757,9 +834,7 @@ impl Store {
     pub fn sync_forget(&self) -> Result<()> {
         self.secure(|c| c.execute_batch("DELETE FROM sync_state;"))?;
         // Push the zeroed pages out of the write-ahead log too.
-        let _ = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        self.sync_scrub();
         Ok(())
     }
 
