@@ -714,11 +714,16 @@ impl Bridge {
             .unwrap_or_default())
     }
 
+    /// The thing a device is already recorded as. Only things the API may
+    /// show count: matching a sensitive one would tell Home Assistant it
+    /// exists, and its id (D-41). A device named like one is added as a
+    /// new, ordinary thing instead.
     fn existing(&self, v: &View, d: &DeviceIn) -> Option<String> {
         v.items
             .values()
             .find(|i| {
-                i.name.eq_ignore_ascii_case(d.name.trim())
+                i.sensitivity == Sensitivity::Normal
+                    && i.name.eq_ignore_ascii_case(d.name.trim())
                     && i.make.as_deref().unwrap_or("") == d.manufacturer.as_deref().unwrap_or("")
                     && i.model.as_deref().unwrap_or("") == d.model.as_deref().unwrap_or("")
             })

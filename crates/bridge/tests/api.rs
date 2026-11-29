@@ -698,3 +698,26 @@ async fn shopping_list_and_bought() {
     .await;
     assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
 }
+
+/// A thing marked sensitive must not be found through device matching
+/// either: not its id, and not even that it exists (security review BR-3).
+#[tokio::test]
+async fn device_matching_does_not_reveal_a_sensitive_thing() {
+    let (s, _) = demo();
+    // The demo's safe: no make, no model.
+    let probe = json!({"devices": [{"id": "x", "name": "secret-safe-name"}]});
+    let (st, m) = send(&s, "POST", "/api/v1/devices/match", Some(TOKEN), probe.clone()).await;
+    assert_eq!(st, StatusCode::OK, "{m}");
+    assert_eq!(m[0]["existing_item"], Value::Null, "{m}");
+    let (st, out) = send(
+        &s,
+        "POST",
+        "/api/v1/devices/import",
+        Some(TOKEN),
+        json!({"devices": [{"id": "x", "name": "secret-safe-name", "template": "washing-machine"}]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let skipped = out["skipped"].to_string();
+    assert!(!skipped.contains("already recorded"), "{out}");
+}
