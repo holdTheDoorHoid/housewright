@@ -93,6 +93,13 @@ can add devices and remove members' devices, but it cannot remove the
 owner's other devices or replace the recovery key without the paper; every
 device is told about what it does. Use a screen lock. (Encrypting the database on the phone would not help against a
 thief who can unlock the phone, because the app has to be able to open it.)
+Someone who gets only a backup of the phone (or the file a phone-to-phone
+transfer copies) can read the household's records in it, but cannot act as the
+phone or read anything synced later: the phone's sync key stays in the phone's
+own key storage and is not in the backup (SH-1). A phone restored from a backup
+or moved to a new phone keeps all its records, but sync is off on it: it says
+so once and must be added as a new device (remove Housewright, install it
+again, join).
 
 **Wrong clocks.** Changes carry the time they were made. A device whose
 clock is far ahead could otherwise make its edits win over everyone's for
@@ -144,6 +151,7 @@ Rows marked "(2026-11-29)" were rewritten after the full review.
 | Whoever controls the Home Assistant machine (Phase 7) | read the bridge's whole copy, sensitive values included, from its database; with the bridge's API token, mark tasks done, snooze them, add readings, events and things, within the bridge's budgets (D-298; in the bridge's name, labelled "via Home Assistant") | act as an owner (the bridge is a member); add or remove devices; write in another member's name (`done_by` is only a label); anything after the bridge is removed |
 | A program on the Home Assistant machine without the bridge's token | reach `/api/v1/health` | read or change anything (every other route needs the token, compared in constant time); a web page in a browser cannot read answers (no CORS) |
 | A thief with an unlocked device (2026-11-29) | read everything on it; act as that device until it is removed; if an owner's: add devices, remove members' devices (everyone is told) | remove the owner's other devices or replace the recovery key without the paper (D-101); freeze the device list with a repeated removal entry (refused, D-241); anything after removal |
+| Someone who holds a phone backup or a transferred copy (2026-11-29, SH-1) | read every record and photo in it (Q-57); with a backup made by an earlier test build, also act as the phone, since those values were stored plain | act as the phone or read anything synced later (the sync keys are sealed under a key that stays in the phone's Keystore or Keychain); use or cancel the hosting account; a restored copy keeps its records but no identity |
 | Whoever controls the library repository (2026-11-29) | stop updates (devices keep their library); replay an old genuine signed note until its `not_after` (at most 180 days); with the owner's signing key stolen: publish misleading free text, steps and intervals for existing families, new families with links on a brand's real domains, and new brands with domains of their own | get an unsigned or altered library accepted; move a shipped brand's links, manual downloads or phone number, add a shared domain, or rename a new brand as a shipped one (D-282); freeze devices with a far-future version (D-280); run code or read household data. With no signing key made yet, nothing is accepted at all |
 | A link holder (tenant or contractor) (2026-11-29) | see what the page shows; send reports within the link's limits (a hostile server working with them gets no more) | read other senders' reports; make a browser that opened the genuine link use another key or show other numbers (D-285, a manifest not signed by the household is refused); show a job photo that is not the task's own thing's, or a sensitive one (D-287) |
 | A hosted-service customer or visitor (2026-11-29) | start one free trial per mailbox; send unlimited junk that costs only its own budget | freeze the server with junk webhooks, stalled downloads or created households (D-253, D-258, D-259); take every reminder slot (D-260); reach another customer's billing page (D-261, to be confirmed in Paddle's sandbox, Q-66) |
@@ -167,12 +175,21 @@ that rests on one of these is marked "(not yet run)". Do not read it as tested.
   machine). First run: CI's `swift test` (the new RemindersCore tests, among
   them `PlanTests.testHiddenDetailsShowOnlyThePlainLine`), CI's iOS build and
   the Simulator smoke test (opens a binder in Quick Look through the new
-  `view_file`).
+  `view_file`). Also not compiled (SH-1): `NativeCore.swift` (`DeviceKeyStore`,
+  `protectDataFolder`), `RemindersPlugin.swift`, `RemindersCore/DeviceKeyRule.swift`
+  and `DeviceKeyRuleTests`.
 - **Kotlin (Android) on a device.** The plugin compiled locally against Tauri's
   Android sources, but not through Gradle, and nothing was run on a phone or
   emulator. The Kotlin unit tests in `GuardsTest` ran against a small stand-in
   for JUnit; CI does not run Android unit tests. The lock-screen changes
-  (`Scheduler.kt`, `AlarmReceiver.kt`) were not compiled.
+  (`Scheduler.kt`, `AlarmReceiver.kt`) were not compiled. Also not compiled or
+  run (SH-1): `DeviceKey.kt`, `NativeCore.kt`, `RemindersPlugin.kt`, the two
+  Android backup rule files and the manifest attributes that name them (read,
+  not built), real Keystore and StrongBox behaviour, a restore from a Google
+  backup, a phone-to-phone transfer, and a launch before first unlock. The
+  iOS side of this (a restore from an iCloud or Finder backup, a new phone,
+  an early launch) is likewise untried. The shell's `ios.rs` and desktop
+  branch were not compiled either.
 - **Python (Home Assistant).** The integration changes, the add-on files and
   their tests were syntax-checked only. First run: CI's pytest, ruff and mypy.
   The add-on image was never built or run under Supervisor.
@@ -598,14 +615,81 @@ warning when it is over five minutes.
 
 ### Keys at rest on the device (D-95)
 
-The device secret and the key chain are stored in the app's database
-(`sync_state` table), in the app's private storage: Android's app data
-folder, the browser's origin-private file system. The household's data sits
-in the same database unencrypted (as since Phase 1), so wrapping the keys
-alone would not protect the data from someone who can read the folder.
-**TODO:** wrap the device secret with an Android Keystore key (and on the
-web, a non-extractable WebCrypto key in IndexedDB). On the web this gives
-little: whoever can run script in the page's origin can use the key.
+**Keys at rest on the device (D-95, review SH-1; D-304 to D-309).** The
+device secret, the key chain and the hosting sign-in are stored in the app's
+database (`sync_state`) sealed with XChaCha20-Poly1305 under a *device-local
+key*: `"hwdk1:" || base64(nonce(24) || ciphertext || tag)`, with associated
+data `transcript("housewright/sync-state/device-key/v1", [key name])`, so a
+sealed value cannot be moved to another key name. The device-local key is 32
+random bytes that never leave the device and are never in a backup:
+
+- **Android**: wrapped by a non-exportable AES-256-GCM key in AndroidKeyStore
+  (StrongBox when the phone has it, otherwise the normal Keystore; no user
+  authentication, because "Done" on a reminder must work while the phone is
+  locked), the wrapped bytes in `noBackupFilesDir`. The plugin's Kotlin
+  unwraps it at start and hands it to the core through the JNI bridge.
+- **iOS**: a Keychain generic-password item with
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (never synced to iCloud
+  Keychain, never restored onto another phone). The plugin's Swift hands it
+  to the core through the C bridge. The app's data folder is set to "complete
+  until first user authentication" in code (not "complete", which would stop
+  background work while the phone is locked).
+- **Desktop**: a 0600 file `housewright.key` beside the database. This is not
+  a backup defence (a desktop backup copies both); it keeps one code path.
+- **Web build, Home Assistant bridge, CLI**: no device-local key; the values
+  are stored base64-encoded as before, protected only by the platform's
+  private storage. In a browser a key the page can use is a key any script in
+  the page's origin can use, so wrapping gives little. The bridge and CLI
+  would keep the key file in the same folder and the same backups as the
+  database, so it would protect nothing and only add a way to lose the
+  pairing.
+
+The core never decides from the platform's silence. Three cases:
+
+1. **The right key**: sealed values open; sync works as before.
+2. **No key right now** (an Android Keystore failure; an iPhone woken in the
+   background before its first unlock; the bridge or CLI opening an app's
+   database): sealed values are left exactly as they are, sync does not run,
+   and the Sync screen says "Sync is paused on this device until it can open
+   its own secure key storage". When the key arrives (the next reminder, the
+   next return to the app), sync carries on.
+3. **A key that does not open them** (the database came from a backup or
+   another phone): the household's data stays and works offline; the sealed
+   values and the sync settings are removed (as "stop syncing" does, with
+   `secure_delete` and the write-ahead log emptied), so the copy keeps no
+   identity; the app says once, in plain words, that this phone's copy came
+   from a backup or another phone and must be added as a new device.
+
+A platform makes a new key only when it knows it has none (Android: no wrapped
+file, or a wrapped file whose Keystore key does not exist; iOS: the Keychain
+answers "item not found"). Every other failure is "not now", and a "not now"
+never replaces a key already given in the same process. On Android a launch
+before the first unlock is "not now" (`isUserUnlocked` is checked first). The
+shell opens the core with "not now" on phones and the platform hands the key
+through a native-only command, so a script in the web view cannot hand in a
+wrong key and make the core drop the identity.
+
+Values written by earlier builds in plain form are sealed the first time the
+app opens with a device-local key, in one transaction with `secure_delete`
+on, and the write-ahead log is then checkpointed and truncated, so the plain
+bytes are gone from the file and its log.
+
+**What someone with a phone backup can and cannot do.** The backup (Google,
+iCloud, `adb backup`, a Finder backup, a phone-to-phone transfer) still holds
+the household's data (Q-57, unchanged), so whoever has it can read everything
+on the phone when it was made. They cannot act as the phone (the device
+secret is sealed under a key that stayed in the phone's Keystore or
+Keychain), read anything synced after the backup (the key chain is sealed the
+same way), or use or cancel the hosting account (the session is sealed too).
+Android's backup rules (`data_extraction_rules.xml` for API 31 and up,
+`backup_rules.xml` for API 23 to 30) leave out `no_backup/`, `app_webview/`,
+`cache/`, `code_cache/` and the launch-token preferences; the database and
+`files/blobs/` stay in. On iOS an encrypted backup restored onto the same
+phone may bring the Keychain item back, and then the phone keeps its own
+identity, which is correct. Tests: `crates/sync/tests/device_keys.rs` (7) and
+`crates/api/tests/device_keys.rs` (4); with sealing switched off 5 of the 7
+sync tests fail.
+
 Secrets are wiped from memory (`zeroize`) when dropped; JSON and HTTP
 buffers holding plaintext operations are not all wiped. After the 2026-11-29
 review (CR-7): rotating a key chain allocates its final size once (so the old
@@ -618,8 +702,6 @@ output key already returned in a `Zeroizing`; wiping it would mean writing our
 own HKDF, which this crate avoids). Tests:
 `keys::tests::rotating_does_not_reallocate`,
 `primitives::tests::hkdf_state_wipes_itself` (a compile-time test).
-
-<!-- SH-1 device keys: to be filled in -->
 
 ### What the tests prove (`crates/sync/tests`, `crates/api/tests/sync.rs`, `app/tests/sync.spec.ts`)
 
@@ -2460,7 +2542,7 @@ own dependencies are unpinned.
   again after a server restore), and one small record per batch it applied.
 
 **Weaknesses that remain after the 2026-11-29 fixes** (each is a known limit,
-listed in the fix notes; the owner's items are in DECISIONS.md, Q-62 to Q-76):
+listed in the fix notes; the owner's items are in DECISIONS.md, Q-62 to Q-77):
 
 - *Link rollback is per browser.* A browser that never opened a link, has
   cleared its storage or uses a private window can still be served an older
@@ -2525,8 +2607,17 @@ listed in the fix notes; the owner's items are in DECISIONS.md, Q-62 to Q-76):
 - *Job links.* Photos of a thing whose location note is sensitive can still
   show where it is (Q-71).
 - *The phone's own backup.* The household's database and keys travel in phone
-  backups and phone-to-phone transfer (SH-1). <!-- SH-1 device keys: to be filled in -->
-  Q-57.
+  backups and phone-to-phone transfer (Q-57), but since SH-1 the sync keys do
+  not: they are sealed under a key that stays on the phone. What remains: the
+  web build is unchanged (no device key, as above); the Home Assistant bridge
+  and the CLI keep their keys unsealed, because a key file beside the database
+  would be copied with it; a backup made by an earlier test build holds the
+  keys in plain form; a restored phone must be emptied (remove, install again,
+  join) before it can join again, which is the owner's question Q-77; on Android
+  a Keystore key that is gone while the wrapped file is present can never be
+  opened, so a new key is made and the database is treated as a copy (the old
+  identity is lost, by design); and nothing was run on a real Keystore,
+  Keychain, backup or transfer (see "Not yet run").
 - *Desktop* has no guard against two windows opening one database (Q-72);
   desktop is not a shipped target.
 - *The Home Assistant add-on* can now write to Home Assistant's configuration

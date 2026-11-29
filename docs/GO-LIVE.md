@@ -462,6 +462,16 @@ rest are checks.
   check, on a real phone, the lock-screen setting (Settings, "Hide reminder
   details on the lock screen"): on Android with it on, a reminder must show
   nothing on a locked phone (Q-68).
+- [ ] **Device keys on real phones (SH-1; D-304 to D-309; Q-57, Q-77).** None
+  of this has run on a phone. On a real Android phone and a real iPhone with
+  sync on: restore from a backup, and transfer to a new phone. The new phone
+  must show all records, have sync off, say once that the copy came from a
+  backup, and be able to join again after Housewright is removed and installed
+  again. Launch before the first unlock after a restart (a reminder's Done):
+  nothing may be lost or reset, and sync must resume after unlock. On Android,
+  check with `adb shell run-as` or a rooted test phone that `no_backup/` holds
+  only the wrapped key, and that a backup made with `bmgr` or `adb backup`
+  lacks it. The Gradle build must accept the two backup rule files.
 - [ ] **Web app headers (WE-3).** If you host the web app, its host must send,
   on every response: `Content-Security-Policy: frame-ancestors 'none'`,
   `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`,

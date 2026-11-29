@@ -263,6 +263,18 @@ Once a TestFlight build is on the owner's phone:
 - Sync with a self-hosted server and with hosting; signing in.
 - Notifications still arrive when Background App Refresh is off
   (they should, up to the ones already handed to iOS).
+- Device keys (SH-1; D-304 to D-309). With sync on and a household set up:
+  (a) restore a second iPhone, or the same one, from an iCloud or Finder
+  backup of the app: on another phone everything is there, sync is off, Today
+  says once that the copy came from a backup, and the steps work (remove,
+  install again, join); on the same phone from an encrypted backup it may keep
+  syncing as itself, which is correct. (b) Move to a new phone with the
+  transfer tool: the same. (c) Wake the app before the first unlock after a
+  restart (a notification action or a background refresh): nothing is lost or
+  reset; sync is paused, then carries on after unlock. (d) The Keychain item
+  must not appear in iCloud Keychain. Also check that background work and
+  notification actions still run with the phone locked (the data protection
+  class is "until first user authentication").
 
 ## App Store listing (draft)
 
