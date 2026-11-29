@@ -505,6 +505,9 @@ export interface LibraryStatus {
   checked_at: string | null;
   manifest_url: string;
   problems: number;
+  /** False while this version of the app trusts no library signing key
+   * (TL-1): no update can be accepted, so none is looked for. */
+  updates_available: boolean;
 }
 
 export interface LibraryCheck {

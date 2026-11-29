@@ -14,6 +14,22 @@
 //! library-sync bundle --out DIR
 //!     write DIR/latest.json and DIR/library-<version>.json.gz from library/,
 //!     the two files the app's "Get appliance library updates" reads
+//!     (the note is unsigned: the app takes it only once signed)
+//!
+//! The owner's release signing (TL-1; the procedure is in
+//! docs/security-reviews/2026-11-29-fixes/library-signing.md):
+//! library-sync keygen --out FILE
+//!     make a signing key: FILE is private (owner-only permissions, never
+//!     overwritten); prints only the public key line for the app
+//! library-sync diff --old A --new B
+//!     what changed between two versions, in plain words; A and B are each
+//!     a .json.gz library file, a folder holding latest.json and its file,
+//!     or a library folder like library/
+//! library-sync sign --key FILE --dir DIR [--days 90]
+//!     sign DIR/latest.json in place, valid for 90 days from today, after
+//!     checking the library file beside it matches its size and SHA-256
+//! library-sync verify --dir DIR [--trust PUBLIC_KEY]
+//!     what the app will make of DIR/latest.json today
 //! ```
 //!
 //! Run from the repository root. It only ever writes inside `library/` (and
@@ -27,6 +43,9 @@ use std::process::{Command, ExitCode};
 use housewright_core::appliances::bundle::{self, Bundle, MANIFEST_FORMAT, Manifest};
 use housewright_core::appliances::{Library, SnapshotMeta};
 use housewright_core::template::Library as Templates;
+
+mod diff;
+mod signing;
 
 const REPO: &str = "https://github.com/holdTheDoorHoid/housewright-library";
 const OUT: &str = "library";
@@ -63,8 +82,66 @@ fn main() -> ExitCode {
             Some(out) => write_release(Path::new(&out)),
             None => Err("bundle needs --out <dir>".into()),
         },
+        Some("keygen") => match flag("--out") {
+            Some(out) => signing::keygen(Path::new(&out)).map(|public| {
+                println!("Private key written to {out} (readable only by you).");
+                println!("Keep it offline (a USB stick, plus a second copy kept elsewhere).");
+                println!("Never put it in GitHub, CI, email or a cloud drive.");
+                println!();
+                println!("Public key: {public}");
+                println!("Paste this line into TRUSTED_LIBRARY_KEYS in crates/crypto/src/library.rs:");
+                println!("    \"{public}\",");
+            }),
+            None => Err("keygen needs --out <file for the private key>".into()),
+        },
+        Some("sign") => match (flag("--key"), flag("--dir")) {
+            (Some(key), Some(dir)) => (|| {
+                let days = match flag("--days") {
+                    Some(d) => d.parse().map_err(|_| format!("'{d}' is not a number of days"))?,
+                    None => signing::DEFAULT_DAYS,
+                };
+                let seed = signing::read_key(Path::new(&key))?;
+                let s = signing::sign(Path::new(&dir), &seed, days, today())?;
+                println!(
+                    "Signed library {} (latest.json in {dir}); devices will take it until {}.",
+                    s.version, s.not_after
+                );
+                println!("Signing key: {}", s.key);
+                if !s.trusted_by_this_app {
+                    println!(
+                        "WARNING: this key is not in TRUSTED_LIBRARY_KEYS in this checkout, so the app here would refuse it."
+                    );
+                }
+                Ok(())
+            })(),
+            _ => Err("sign needs --key <private key file> --dir <folder with latest.json>".into()),
+        },
+        Some("verify") => match flag("--dir") {
+            Some(dir) => {
+                let trust = flag("--trust");
+                let keys: Vec<&str> = match &trust {
+                    Some(k) => vec![k.as_str()],
+                    None => housewright_crypto::library::TRUSTED_LIBRARY_KEYS.to_vec(),
+                };
+                signing::verify(Path::new(&dir), &keys, today()).map(|s| println!("{s}"))
+            }
+            None => Err("verify needs --dir <folder with latest.json>".into()),
+        },
+        Some("diff") => match (flag("--old"), flag("--new")) {
+            (Some(old), Some(new)) => (|| {
+                let t = templates()?;
+                let old = load_any(Path::new(&old), &t)?;
+                let new = load_any(Path::new(&new), &t)?;
+                let shipped = check().ok();
+                for line in diff::diff(&old, &new, shipped.as_ref()) {
+                    println!("{line}");
+                }
+                Ok(())
+            })(),
+            _ => Err("diff needs --old <previous release> --new <new release>".into()),
+        },
         _ => Err(
-            "usage: library-sync copy --from DIR | fetch --tag TAG [--expect-commit SHA] | check | bundle --out DIR"
+            "usage: library-sync copy --from DIR | fetch --tag TAG [--expect-commit SHA] | check | bundle --out DIR | keygen --out FILE | diff --old A --new B | sign --key FILE --dir DIR [--days N] | verify --dir DIR [--trust KEY]"
                 .into(),
         ),
     };
@@ -75,6 +152,48 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Today's date (UTC), from this computer's clock.
+fn today() -> jiff::civil::Date {
+    housewright_core::schedule::civil_date(jiff::Timestamp::now(), &jiff::tz::TimeZone::UTC)
+}
+
+/// The fields of a note its signature covers.
+pub(crate) fn fields(m: &Manifest) -> housewright_crypto::library::ReleaseFields<'_> {
+    housewright_crypto::library::ReleaseFields {
+        library_format: m.library_format,
+        version: &m.version,
+        commit: &m.commit,
+        published: &m.published,
+        bundle: &m.bundle,
+        sha256: &m.sha256,
+        size: m.size,
+        not_after: &m.not_after,
+    }
+}
+
+/// A library from a `.json.gz` file, a folder holding `latest.json` and
+/// the file it names, or a library folder (with `SNAPSHOT.toml`). Loaded
+/// leniently, so a diff still shows a version with problems.
+fn load_any(p: &Path, t: &Templates) -> Result<Library, String> {
+    let b = if p.is_file() {
+        Bundle::from_gz(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?
+    } else if p.join("latest.json").is_file() {
+        let m = Manifest::parse(
+            &std::fs::read_to_string(p.join("latest.json")).map_err(|e| e.to_string())?,
+        )?;
+        let gz = std::fs::read(p.join(&m.bundle)).map_err(|e| format!("{}: {e}", m.bundle))?;
+        m.verify(&gz)?;
+        Bundle::from_gz(&gz)?
+    } else {
+        let (mut files, _) = read_tree(p)?;
+        let snap = std::fs::read_to_string(p.join("SNAPSHOT.toml"))
+            .map_err(|e| format!("{}: {e}", p.join("SNAPSHOT.toml").display()))?;
+        files.insert("SNAPSHOT.toml".into(), snap);
+        Bundle::new(files)
+    };
+    Library::load(&b, t, false)
 }
 
 fn templates() -> Result<Templates, String> {
@@ -410,6 +529,11 @@ fn write_release(out: &Path) -> Result<(), String> {
         bundle: name.clone(),
         sha256: bundle::sha256_hex(&gz),
         size: gz.len() as u64,
+        // Unsigned: the owner signs it offline (`sign`), which sets the
+        // last day of use too.
+        not_after: String::new(),
+        sig: None,
+        key: None,
     };
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join(&name), &gz).map_err(|e| e.to_string())?;
@@ -431,7 +555,7 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hw-library-sync-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

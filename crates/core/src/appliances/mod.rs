@@ -238,6 +238,74 @@ impl Library {
         self.families.get(id)
     }
 
+    /// What a library update changes that only an app release may change
+    /// (TL-1), with `self` the library shipped inside the app. Empty when
+    /// the update may be used.
+    ///
+    /// The release signature proves the owner published an update; this
+    /// is the defence that survives a stolen signing key. For every brand
+    /// the app shipped with, an update may not:
+    /// - add a domain to the brand (its links, and the "Save the official
+    ///   manual" download, may only go to the brand's own domains, so a new
+    ///   domain is where a forged link would point); removing one is fine;
+    /// - change or add the brand's support phone number (removing it is
+    ///   fine);
+    /// - add a shared domain (any brand's links may use those);
+    /// - add a *new* brand answering to a shipped brand's name or one of its
+    ///   aliases (it would be suggested for that brand's things, with links
+    ///   on domains of its own).
+    ///
+    /// Everything else may change in an update: new families and links on
+    /// the brands' existing domains, facts, steps, intervals, patterns, and
+    /// new brands with their own names and domains. A change listed here
+    /// waits for an app release, where the owner reviews the shipped data.
+    pub fn app_release_changes(&self, update: &Library) -> Vec<String> {
+        let mut out = Vec::new();
+        for d in &update.shared_domains {
+            if !self.shared_domains.contains(d) {
+                out.push(format!(
+                    "it adds the shared domain '{d}', which only an app update may add"
+                ));
+            }
+        }
+        let mut shipped_names: BTreeMap<String, &str> = BTreeMap::new();
+        for b in self.brands.values() {
+            for n in std::iter::once(&b.name).chain(&b.aliases) {
+                shipped_names.insert(normalise_brand(n), &b.name);
+            }
+        }
+        for (id, new) in &update.brands {
+            match self.brands.get(id) {
+                Some(old) => {
+                    for d in &new.domains {
+                        if !old.domains.contains(d) {
+                            out.push(format!(
+                                "it adds the domain '{d}' to {}, which only an app update may add",
+                                old.name
+                            ));
+                        }
+                    }
+                    if new.phone.is_some() && new.phone != old.phone {
+                        out.push(format!(
+                            "it changes {}'s phone number, which only an app update may change",
+                            old.name
+                        ));
+                    }
+                }
+                None => {
+                    for n in std::iter::once(&new.name).chain(&new.aliases) {
+                        if let Some(owner) = shipped_names.get(&normalise_brand(n)) {
+                            out.push(format!(
+                                "its new brand '{id}' answers to '{n}', a name of {owner}; only an app update may add that"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The domains a family's links may be on: its brand's own (manual
     /// downloads use only these, never the shared government domains).
     pub fn brand_domains(&self, f: &Family) -> Vec<String> {
@@ -254,4 +322,159 @@ fn parse<T: serde::de::DeserializeOwned>(b: &Bundle, path: &str) -> Result<T, St
         .get(path)
         .ok_or_else(|| format!("the library has no {path}"))?;
     toml::from_str(text).map_err(|e| format!("{path}: {}", e.message()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shipped library, read from `library/` with `templates/`.
+    fn real() -> (Bundle, Templates) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut BTreeMap<String, String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else if p.extension().is_some_and(|x| x == "toml") {
+                    let rel = p
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.insert(rel, std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        let lib = root.join("library");
+        let mut files = BTreeMap::new();
+        walk(&lib, &lib, &mut files);
+        let templates = Templates::load_dir(root.join("templates")).unwrap();
+        (Bundle::new(files), templates)
+    }
+
+    fn changes(edit: impl Fn(&mut BTreeMap<String, String>)) -> Vec<String> {
+        let (b, t) = real();
+        let shipped = Library::load(&b, &t, false).unwrap();
+        let mut u = b.clone();
+        edit(&mut u.files);
+        let update = Library::load(&u, &t, true).unwrap_or_else(|e| panic!("{e}"));
+        shipped.app_release_changes(&update)
+    }
+
+    fn replace(files: &mut BTreeMap<String, String>, path: &str, from: &str, to: &str) {
+        let t = files[path].clone();
+        assert!(t.contains(from), "{path} has no {from}");
+        files.insert(path.into(), t.replacen(from, to, 1));
+    }
+
+    const NEW_BRAND: &str = r#"format = 1
+id = "acme-heat"
+name = "Acme Heat"
+aliases = ["ACME HEAT"]
+domains = ["acmeheat.com"]
+website = "https://www.acmeheat.com/"
+support_url = "https://www.acmeheat.com/support/"
+phone = "800-555-0100"
+"#;
+
+    /// TL-1: what a normal update does passes: a new family of an existing
+    /// brand with links on its existing domains, new facts, new steps and
+    /// intervals, new patterns, a domain or phone removed, and a new brand
+    /// with domains of its own.
+    #[test]
+    fn tl1_a_normal_update_needs_no_app_release() {
+        let (b, t) = real();
+        let shipped = Library::load(&b, &t, false).unwrap();
+        assert!(shipped.app_release_changes(&shipped).is_empty());
+        let c = changes(|f| {
+            let fam = "families/rheem/endeavor-central-ac.toml";
+            let copy = f[fam]
+                .replace(
+                    "id = \"endeavor-central-ac\"",
+                    "id = \"endeavor-central-ac-2027\"",
+                )
+                .replace("\"RA##@@*\", \"WA##@@*\"", "\"RB##@@*\"");
+            f.insert("families/rheem/endeavor-central-ac-2027.toml".into(), copy);
+            replace(
+                f,
+                fam,
+                "[[facts]]",
+                "[[facts]]\ntopic = \"model\"\ntext = \"A new fact in our own words.\"\nsource = \"https://www.rheem.com/products/residential/heating-and-cooling/air-conditioners/\"\n\n[[facts]]",
+            );
+            replace(f, fam, "\"RA##@@*\"", "\"RA##@@*\", \"RP##@@*\"");
+            replace(f, "brands/rheem.toml", ", \"rheemwatertreatment.com\"", "");
+            // Its links were on the removed domain (a real update would
+            // move or drop them too).
+            f.remove("families/rheem/preferred-softeners.toml");
+            replace(f, "brands/rheem.toml", "phone = \"800-432-8373\"\n", "");
+            f.insert("brands/acme-heat.toml".into(), NEW_BRAND.into());
+        });
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn tl1_brand_domains_phones_and_names_wait_for_an_app_release() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut BTreeMap<String, String>)>)> = vec![
+            (
+                "adds the domain 'rheem-manuals.com' to Rheem",
+                Box::new(|f| {
+                    replace(
+                        f,
+                        "brands/rheem.toml",
+                        "domains = [\"",
+                        "domains = [\"rheem-manuals.com\", \"",
+                    )
+                }),
+            ),
+            (
+                "changes Rheem's phone number",
+                Box::new(|f| replace(f, "brands/rheem.toml", "800-432-8373", "900-555-0199")),
+            ),
+            (
+                "adds the shared domain 'evil-gov.org'",
+                Box::new(|f| {
+                    replace(
+                        f,
+                        "reference/domains.toml",
+                        "shared = [\"",
+                        "shared = [\"evil-gov.org\", \"",
+                    )
+                }),
+            ),
+            (
+                "answers to 'Rheem', a name of Rheem",
+                Box::new(|f| {
+                    f.insert(
+                        "brands/acme-heat.toml".into(),
+                        NEW_BRAND
+                            .replace("[\"ACME HEAT\"]", "[\"R.H.E.E.M.\"]")
+                            .replace("name = \"Acme Heat\"", "name = \"Rheem\""),
+                    );
+                }),
+            ),
+        ];
+        for (want, edit) in cases {
+            let c = changes(edit);
+            assert!(c.iter().any(|x| x.contains(want)), "{want}: {c:?}");
+        }
+        // A brand that had no phone may not gain one either.
+        let (b, t) = real();
+        let shipped = Library::load(&b, &t, false).unwrap();
+        let (id, _) = shipped
+            .brands
+            .iter()
+            .find(|(_, x)| x.phone.is_none())
+            .expect("a brand with no phone");
+        let path = format!("brands/{id}.toml");
+        let c = changes(|f| {
+            let t = f[&path].clone();
+            let at = t.find("\nwebsite").unwrap();
+            f.insert(
+                path.clone(),
+                format!("{}\nphone = \"800-555-0123\"{}", &t[..at], &t[at..]),
+            );
+        });
+        assert!(c.iter().any(|x| x.contains("phone number")), "{c:?}");
+    }
 }

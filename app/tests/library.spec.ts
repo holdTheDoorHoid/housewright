@@ -2,13 +2,25 @@ import { test, expect, type Page, type Request } from '@playwright/test';
 import { readFileSync, readdirSync, statSync, mkdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign as edSign } from 'node:crypto';
 
 // The appliance library on the real web build (D-147 to D-152): a family
 // suggested from a typed make and model and from a label photo, the
 // manufacturer's section on a thing's page, the manufacturer-or-generic
-// choice, library updates (valid and tampered, never touching the real
-// network) and the honest fallback for manuals on the web.
+// choice, library updates (never touching the real network) and the honest
+// fallback for manuals on the web.
+//
+// Library updates are signed (TL-1). A normal build trusts no signing key
+// until the owner makes one, so it accepts no update and looks for none:
+// the first update test checks exactly that. The signed path needs a test
+// build that trusts the repository's test key, which no release can have
+// (the `library-test-key` feature refuses to compile without debug
+// assertions). To run it:
+//   wasm-pack build ../web --dev --target web --out-dir pkg -- --features housewright-api/library-test-key
+//   (plus the usual web-binder build), `vite build --mode web`, then
+//   HW_LIBRARY_TEST_KEY=1 npx playwright test library
+// Without HW_LIBRARY_TEST_KEY=1 the signed test is skipped, and with it the
+// unsigned-build test is skipped.
 
 const PHOTO = readFileSync(new URL('./fixtures/rating-plate-synthetic.jpg', import.meta.url));
 const LIBRARY = new URL('../../library/', import.meta.url).pathname;
@@ -167,8 +179,70 @@ test('a label photo suggests the brand’s families to choose from', async ({ pa
   expect(errors).toEqual([]);
 });
 
-/** A release made from library/, as `library-sync bundle` would publish it. */
-function release(version: string): { manifest: string; gz: Buffer } {
+/** True when the web build under test was made with the library test key. */
+const SIGNED_BUILD = process.env.HW_LIBRARY_TEST_KEY === '1';
+/** `housewright_crypto::library::TEST_SEED`: public, for tests only. */
+const TEST_SEED = Buffer.from('housewright library TEST key, v1');
+const OTHER_SEED = Buffer.alloc(32, 9);
+
+function privateKey(seed: Buffer) {
+  // PKCS#8 wrapping of a raw Ed25519 seed (RFC 8410).
+  const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]);
+  return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+}
+
+function publicKeyHex(seed: Buffer): string {
+  // The last 32 bytes of the SPKI encoding are the raw public key.
+  return createPublicKey(privateKey(seed)).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+}
+
+type Note = {
+  format: string;
+  library_format: number;
+  version: string;
+  commit: string;
+  published: string;
+  bundle: string;
+  sha256: string;
+  size: number;
+  not_after: string;
+  sig?: string;
+  key?: string;
+};
+
+/** The signed message, as `crates/crypto/src/library.rs` builds it. */
+function message(n: Note): Buffer {
+  const u32 = (x: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(x);
+    return b;
+  };
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64BE(BigInt(n.size));
+  const label = Buffer.from('housewright/v1/library-release');
+  const parts = [
+    u32(n.library_format),
+    Buffer.from(n.version),
+    Buffer.from(n.commit),
+    Buffer.from(n.published),
+    Buffer.from(n.bundle),
+    Buffer.from(n.sha256),
+    size,
+    Buffer.from(n.not_after),
+  ];
+  return Buffer.concat([u32(label.length), label, ...parts.flatMap((p) => [u32(p.length), p])]);
+}
+
+function signed(n: Note, seed: Buffer = TEST_SEED): Note {
+  const sig = edSign(null, message(n), privateKey(seed)).toString('hex');
+  return { ...n, sig, key: publicKeyHex(seed) };
+}
+
+const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+/** A release made from library/, as `library-sync bundle` would publish it
+ * (unsigned; sign it with `signed`). Dated today, usable for 90 days. */
+function release(version: string): { note: Note; gz: Buffer } {
   const files: Record<string, string> = {};
   const walk = (dir: string) => {
     for (const n of readdirSync(dir).sort()) {
@@ -182,30 +256,68 @@ function release(version: string): { manifest: string; gz: Buffer } {
   const commit = /commit = "([0-9a-f]+)"/.exec(files['SNAPSHOT.toml'])![1];
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)));
   const gz = gzipSync(JSON.stringify({ format: 'housewright-library-bundle', bundle: 1, files: sorted }));
-  const manifest = JSON.stringify({
+  const note: Note = {
     format: 'housewright-library-release',
     library_format: 1,
     version,
     commit,
-    published: '2099-01-01',
+    published: day(0),
     bundle: `library-${version}.json.gz`,
     sha256: createHash('sha256').update(gz).digest('hex'),
     size: gz.length,
-  });
-  return { manifest, gz };
+    not_after: day(90),
+  };
+  return { note, gz };
 }
 
-test('library updates: nothing about the home is sent; tampered files are refused', async ({ page }) => {
+/** Add a thing whose model must never leave the device, then open Settings. */
+async function homeWithASecret(page: Page) {
+  await firstRun(page);
+  await addKind(page, 'air', /^Central air conditioner/);
+  await page.getByLabel('Make').fill('Rheem');
+  await page.getByLabel('Model').fill('RA16AY-SECRET');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await goHash(page, '#/settings');
+}
+
+test('library updates: a version that trusts no signing key yet looks for nothing', async ({ page }) => {
+  test.skip(SIGNED_BUILD, 'this build trusts the test key');
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const sent = outside(page);
+  await homeWithASecret(page);
+  const v = page.getByTestId('library-version');
+  await expect(v).toContainText('Version 2026.11.28');
+  await expect(v).toContainText('Came with the app');
+  await expect(page.getByTestId('library-credit')).toContainText('CC BY 4.0');
+  await page.getByTestId('library-check').click();
+  const msg = page.getByTestId('library-message');
+  await expect(msg).toHaveText(
+    'Library updates are not available in this version of the app yet. The library that came with the app is in use.',
+  );
+  await expect(v).toContainText('Came with the app');
+  await page.screenshot({ path: `${EVIDENCE}update-not-available.png`, fullPage: true });
+  // Not one request left the device.
+  expect(sent.map((r) => r.url())).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('library updates (test-key build): only a signed, current note is fetched past; tampered files are refused', async ({
+  page,
+}) => {
+  test.skip(!SIGNED_BUILD, 'needs a web build made with the library-test-key feature (see the top of this file)');
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const { manifest, gz } = release('2026.11.28.1');
-  let serveTampered = true;
+  const { note, gz } = release('2026.11.28.1');
+  let served: Note = note;
+  let serveTampered = false;
   const asked: Request[] = [];
   await page.route(`${RAW}**`, (route) => {
     asked.push(route.request());
     const url = route.request().url();
-    if (url.endsWith('/latest.json')) return route.fulfill({ status: 200, contentType: 'text/plain', body: manifest });
+    if (url.endsWith('/latest.json'))
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: JSON.stringify(served) });
     if (url.endsWith('/library-2026.11.28.1.json.gz')) {
       const body = Buffer.from(gz);
       if (serveTampered) body[body.length >> 1] ^= 1;
@@ -213,35 +325,46 @@ test('library updates: nothing about the home is sent; tampered files are refuse
     }
     return route.fulfill({ status: 404, body: 'Not found' });
   });
-  await firstRun(page);
-  // Something about the home that must never leave it.
-  await addKind(page, 'air', /^Central air conditioner/);
-  await page.getByLabel('Make').fill('Rheem');
-  await page.getByLabel('Model').fill('RA16AY-SECRET');
-  await page.getByRole('button', { name: 'Add', exact: true }).click();
-
-  await goHash(page, '#/settings');
+  await homeWithASecret(page);
   const v = page.getByTestId('library-version');
+  const msg = page.getByTestId('library-message');
+  const bundleAsks = () => asked.filter((r) => r.url().endsWith('.json.gz')).length;
   await expect(v).toContainText('Version 2026.11.28');
-  await expect(v).toContainText('Came with the app');
-  await expect(page.getByTestId('library-auto')).not.toBeChecked();
-  await expect(page.getByTestId('library-credit')).toContainText('CC BY 4.0');
 
-  // Tampered: refused, nothing changes.
+  // Refused before any library file is requested.
+  for (const [n, words] of [
+    [note, 'not signed'],
+    [signed(note, OTHER_SEED), 'key this app does not trust'],
+    [{ ...signed(note), not_after: day(170) }, 'signature does not match'],
+    [{ ...signed(note), sha256: '0'.repeat(64) }, 'signature does not match'],
+    [signed({ ...note, published: day(-120), not_after: day(-1) }), 'expired'],
+    [signed({ ...note, published: day(10), not_after: day(60) }), 'after today'],
+  ] as [Note, string][]) {
+    served = n;
+    await page.getByTestId('library-check').click();
+    await expect(msg).toContainText(words);
+    await expect(v).toContainText('Came with the app');
+  }
+  expect(bundleAsks()).toBe(0);
+  await page.screenshot({ path: `${EVIDENCE}update-unsigned.png`, fullPage: true });
+
+  // Signed, but the file is not the one it names: refused.
+  served = signed(note);
+  serveTampered = true;
   await page.getByTestId('library-check').click();
-  await expect(page.getByTestId('library-message')).toContainText('checksum');
+  await expect(msg).toContainText('checksum');
   await expect(v).toContainText('Version 2026.11.28');
   await page.screenshot({ path: `${EVIDENCE}update-tampered.png`, fullPage: true });
 
-  // Valid: used.
+  // Signed and whole: used.
   serveTampered = false;
   await page.getByTestId('library-check').click();
-  await expect(page.getByTestId('library-message')).toContainText('now version 2026.11.28.1');
+  await expect(msg).toContainText('now version 2026.11.28.1');
   await expect(v).toContainText('Version 2026.11.28.1');
   await expect(v).toContainText('Downloaded update');
   await page.screenshot({ path: `${EVIDENCE}update-valid.png`, fullPage: true });
 
-  // Kept across a reload; then back to the built-in one.
+  // Kept across a reload (checked again at start); then back to the built-in one.
   await page.reload();
   await goHash(page, '#/settings');
   await expect(page.getByTestId('library-version')).toContainText('Version 2026.11.28.1');
@@ -250,7 +373,7 @@ test('library updates: nothing about the home is sent; tampered files are refuse
 
   // Every request was a plain GET of a public file: no query, no body, no
   // cookies, no referrer, nothing typed into the app.
-  expect(asked.length).toBeGreaterThanOrEqual(4);
+  expect(asked.length).toBeGreaterThanOrEqual(9);
   for (const r of asked) {
     expect(r.method()).toBe('GET');
     expect(r.url()).toMatch(/^https:\/\/raw\.githubusercontent\.com\/holdTheDoorHoid\/housewright-library\/published\/(latest\.json|library-[0-9.]+\.json\.gz)$/);

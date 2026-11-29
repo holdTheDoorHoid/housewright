@@ -17,6 +17,7 @@ pub mod batch;
 pub mod blob;
 pub mod encoding;
 pub mod keys;
+pub mod library;
 pub mod link;
 pub mod page;
 pub mod pairing;

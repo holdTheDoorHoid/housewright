@@ -1637,6 +1637,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "housewright-core",
+ "housewright-crypto",
+ "jiff",
  "serde_json",
  "ureq",
 ]

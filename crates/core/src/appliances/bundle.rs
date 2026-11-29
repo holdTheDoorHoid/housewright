@@ -141,6 +141,18 @@ pub struct Manifest {
     /// Lowercase hex SHA-256 of the bundle file as downloaded.
     pub sha256: String,
     pub size: u64,
+    /// The last day (`2027-03-01`, UTC) the note may be used (TL-1): set
+    /// when the owner signs it, so an old note cannot be replayed for ever.
+    /// Empty in an unsigned note.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub not_after: String,
+    /// Ed25519 signature (hex) over every field above
+    /// (`housewright_crypto::library`), when signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig: Option<String>,
+    /// The public key (hex) that made `sig`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl Manifest {
@@ -289,6 +301,70 @@ pub fn version_problem(v: &str, shipped: &str, now_ms: u64) -> Option<String> {
     None
 }
 
+/// A signed release note may be used for at most this many days after the
+/// day it was published (TL-1). The owner signs with 90 days (the
+/// `library-sync sign` default) and renews by signing again; this cap only
+/// stops a note being signed, by mistake, to last for years.
+pub const MAX_NOTE_DAYS: i64 = 180;
+
+/// A `YYYY-MM-DD` date, exactly.
+pub fn plain_date(s: &str) -> Option<jiff::civil::Date> {
+    let b = s.as_bytes();
+    let shape = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    if !shape {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// Why a signed release note's dates make it unusable today, if they do
+/// (TL-1): `published` must be a date no more than
+/// [`MAX_DAYS_AHEAD_OF_CLOCK`] days after the device's clock; `not_after`
+/// a date from `published` to [`MAX_NOTE_DAYS`] days after it; and today
+/// (UTC, from `now_ms`, a parameter: the core never reads the clock) must
+/// not be after `not_after`. Checked before anything is downloaded; not
+/// checked again for a library already in use (it stays in use).
+pub fn note_dates_problem(published: &str, not_after: &str, now_ms: u64) -> Option<String> {
+    let Some(published_on) = plain_date(published) else {
+        return Some(format!(
+            "its publication date '{published}' is not a date like 2026-12-01"
+        ));
+    };
+    let Some(last) = plain_date(not_after) else {
+        return Some("it has no valid last day of use (not_after)".into());
+    };
+    let now = jiff::Timestamp::from_millisecond(i64::try_from(now_ms).unwrap_or(i64::MAX))
+        .unwrap_or(jiff::Timestamp::MAX);
+    let today = crate::schedule::civil_date(now, &jiff::tz::TimeZone::UTC);
+    let days = |from: jiff::civil::Date, to: jiff::civil::Date| {
+        from.until(to)
+            .map(|span| i64::from(span.get_days()))
+            .unwrap_or(i64::MAX)
+    };
+    if days(today, published_on) > MAX_DAYS_AHEAD_OF_CLOCK {
+        return Some(format!(
+            "it is dated {published_on}, after today ({today}); check this device's date"
+        ));
+    }
+    let span = days(published_on, last);
+    if !(0..=MAX_NOTE_DAYS).contains(&span) {
+        return Some(format!(
+            "its last day of use ({last}) is not within {MAX_NOTE_DAYS} days of its publication ({published_on})"
+        ));
+    }
+    if today > last {
+        return Some(format!(
+            "its release note expired on {last} and has not been renewed by the library's publisher; the library on this device stays as it is"
+        ));
+    }
+    None
+}
+
 /// Is version `a` newer than `b`? (Unparseable versions are never newer.)
 pub fn is_newer(a: &str, b: &str) -> bool {
     match (parse_version(a), parse_version(b)) {
@@ -352,6 +428,60 @@ mod tests {
         // Absurd clocks do not panic.
         assert!(version_problem("2026.11.28", shipped, u64::MAX).is_none());
         assert!(version_problem("2026.11.28", shipped, 0).is_some());
+    }
+
+    /// TL-1: a release note's dates: not from the future, not expired,
+    /// not valid for longer than the cap.
+    #[test]
+    fn tl1_note_dates() {
+        // 2026-11-27 12:00 UTC.
+        let now = 1_795_780_800_000;
+        assert_eq!(note_dates_problem("2026-11-27", "2027-02-25", now), None);
+        assert_eq!(note_dates_problem("2026-12-04", "2026-12-04", now), None);
+        assert_eq!(note_dates_problem("2026-06-01", "2026-11-27", now), None);
+        for (published, not_after, why) in [
+            ("2026-11-27", "", "last day"),
+            ("2026-11-27", "2027-2-25", "last day"),
+            ("x", "2027-02-25", "not a date"),
+            ("2026.11.27", "2027-02-25", "not a date"),
+            ("2026-12-05", "2027-02-25", "after today"),
+            ("2099-01-01", "2099-01-02", "after today"),
+            ("2026-11-01", "2026-11-26", "expired"),
+            ("2026-11-27", "2027-05-27", "within 180 days"),
+            ("2026-11-27", "2026-11-26", "within 180 days"),
+        ] {
+            let p = note_dates_problem(published, not_after, now)
+                .unwrap_or_else(|| panic!("{published} {not_after} accepted"));
+            assert!(p.contains(why), "{published} {not_after}: {p}");
+        }
+        assert!(plain_date("2026-02-30").is_none());
+        // Absurd clocks do not panic.
+        assert!(note_dates_problem("2026-11-27", "2027-02-25", u64::MAX).is_some());
+        assert!(note_dates_problem("2026-11-27", "2027-02-25", 0).is_some());
+    }
+
+    #[test]
+    fn signed_fields_round_trip_and_unsigned_notes_still_parse() {
+        let m = format!(
+            r#"{{"format":"{MANIFEST_FORMAT}","library_format":1,"version":"2026.12.1","commit":"abc123","published":"2026-12-01","bundle":"library-2026.12.1.json.gz","sha256":"{}","size":5,"not_after":"2027-03-01","sig":"aa","key":"bb"}}"#,
+            sha256_hex(b"hello")
+        );
+        let m = Manifest::parse(&m).unwrap();
+        assert_eq!(m.not_after, "2027-03-01");
+        assert_eq!(m.sig.as_deref(), Some("aa"));
+        assert_eq!(
+            Manifest::parse(&serde_json::to_string(&m).unwrap()).unwrap(),
+            m
+        );
+        let unsigned = Manifest {
+            not_after: String::new(),
+            sig: None,
+            key: None,
+            ..m
+        };
+        let text = serde_json::to_string(&unsigned).unwrap();
+        assert!(!text.contains("sig") && !text.contains("not_after"));
+        assert_eq!(Manifest::parse(&text).unwrap(), unsigned);
     }
 
     #[test]
