@@ -95,10 +95,31 @@ required check until it has gone green once. The `--target` flags in its
 github-actions, gradle (`/app/src-tauri/gen/android`) and pip
 (`/integrations/home-assistant`), weekly, with minor and patch updates grouped
 into one pull request per ecosystem. `.github/CODEOWNERS` names the owner for
-every path. **Both files do nothing until the owner turns the matching GitHub
-features on** (checklist below). Neither is validated by GitHub yet; the
-Dependabot page in the repository ("Insights", "Dependency graph",
-"Dependabot") shows parse errors after the first push.
+every path. **Correction, made after the branch was merged on 2026-11-29:**
+this note first said both files do nothing until the owner turns the matching
+GitHub features on. That was wrong. Dependabot's version updates start as
+soon as `dependabot.yml` is on `main`: within minutes of the merge it had
+opened seven pull requests, each a major version of one tool or package.
+`CODEOWNERS` likewise takes effect at once: the owner is asked to review
+every pull request. What does wait for the owner's settings (checklist
+below): Dependabot alerts and security updates, and making a code owner's
+review a requirement. The Dependabot page in the repository ("Insights",
+"Dependency graph", "Dependabot") shows the last run of each update and any
+problem reading the file.
+
+**What the first run showed, and what was changed the same day.** Eleven pull
+requests in a few minutes, every one a major version on its own: five GitHub
+Actions (checkout 4 to 7, setup-node 4 to 7, upload-artifact 4 to 7,
+setup-java 4 to 6, setup-android 3 to 4), TypeScript 6 to 7, `@types/node` 24
+to 26, and four crates (`jni` 0.21 to 0.22 and `base64` 0.22 to 0.23 in the
+app shell, `base64` and `tower-http` 0.6 to 0.7 in the workspace). Each ran
+the whole of CI twice, once for the push and once for the pull request, and
+the queue grew to about 25 runs with `main`'s own run behind them. None of
+the eleven was a security fix. So: major versions are now left out of the
+file (they are chosen and tested by a person, and several of these, the
+Android ones, CI cannot test at all); at most three pull requests are open
+per ecosystem; and CI runs once per pull request instead of twice (`push`
+now means `main` only).
 
 ### Library tool (TL-4)
 
