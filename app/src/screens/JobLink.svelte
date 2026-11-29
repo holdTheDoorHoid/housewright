@@ -20,11 +20,19 @@
   let days = $state(30);
   let made = $state<LinkInfo | null>(null);
   let busy = $state(false);
+  // A thing marked sensitive is never named, located or shown through a
+  // link (L1).
+  let sensitiveThing = $state(false);
 
   $effect(() => {
     call('task', { id: taskId }).then(async (d) => {
       t = d;
       if (d.card.item_id) {
+        sensitiveThing = (await call('item', { id: d.card.item_id })).sensitive;
+        if (sensitiveThing) {
+          place = false;
+          return;
+        }
         const all = await call('attachments', { about_kind: 'item', about_id: d.card.item_id });
         photos = all.filter((a) => a.media_type.startsWith('image/') && !a.sensitive);
         for (const a of photos) attachmentUrl(a.id, a.media_type, true).then((u) => (thumbs[a.id] = u)).catch(() => {});
@@ -84,7 +92,11 @@
           {#each contractors as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
         </select>
         <p class="small muted">They will see:</p>
-        <label class="check"><input type="checkbox" bind:checked={place} /> Where it is ({t.card.room_name ?? 'room'}{t.card.item_name ? `, ${t.card.item_name}` : ''})</label>
+        {#if sensitiveThing}
+          <p class="small muted" data-testid="sensitive-thing">This thing is marked sensitive, so the link does not say what or where it is and shows none of its photos.</p>
+        {:else}
+          <label class="check"><input type="checkbox" bind:checked={place} /> Where it is ({t.card.room_name ?? 'room'}{t.card.item_name ? `, ${t.card.item_name}` : ''})</label>
+        {/if}
         <label class="check"><input type="checkbox" bind:checked={steps} /> The steps</label>
         <label for="jl-n">A note for them (optional)</label>
         <textarea id="jl-n" bind:value={notes} maxlength="2000" placeholder="The side door is open from 9."></textarea>

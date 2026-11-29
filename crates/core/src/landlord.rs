@@ -285,10 +285,14 @@ pub mod limits {
     pub const PHOTOS: usize = 4;
     /// One photo, as sent (the page shrinks photos to 1600 px first).
     pub const PHOTO_BYTES: usize = 1_500_000;
-    /// A whole submission's ciphertext (the server refuses more).
-    pub const SUBMISSION_BYTES: usize = 3 * 1024 * 1024 + 64 * 1024;
-    /// A manifest's ciphertext (job photos included).
-    pub const MANIFEST_BYTES: usize = 3 * 1024 * 1024;
+    /// A whole submission's ciphertext. The same number as the server's
+    /// limit and the page's (D-190): anything the server takes, the
+    /// household takes.
+    pub const SUBMISSION_BYTES: usize = 3_300_000;
+    /// A manifest's ciphertext (job photos included), as the server's.
+    pub const MANIFEST_BYTES: usize = 2_500_000;
+    /// The longest side of a link photo (the page sends at most 1600 px).
+    pub const PHOTO_EDGE: u32 = 2048;
     /// One reply's ciphertext.
     pub const REPLY_BYTES: usize = 16 * 1024;
     pub const REPLY_TEXT: usize = 1000;
@@ -382,9 +386,16 @@ pub fn clean_text(s: &str, max: usize, multiline: bool) -> String {
     let mut newlines = 0;
     for ch in s.chars() {
         let bidi = matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}');
-        if bidi || ch == '\u{FEFF}' {
+        let invisible = matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}');
+        if bidi || invisible {
             continue;
         }
+        // Line and paragraph separators count as line breaks.
+        let ch = if matches!(ch, '\u{2028}' | '\u{2029}') {
+            '\n'
+        } else {
+            ch
+        };
         if ch == '\n' && multiline {
             newlines += 1;
             if newlines <= 2 {

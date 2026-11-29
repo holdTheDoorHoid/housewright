@@ -72,6 +72,20 @@ impl SyncClient {
         from_json(&r)
     }
 
+    /// Tell the server a report was imported (or refused) here, so it
+    /// drops the ciphertext (D-189).
+    pub fn link_ack(&mut self, store: &Store, link: &str, report: &str) -> Result<()> {
+        check_id(link)?;
+        check_id(report)?;
+        self.link_call(
+            store,
+            "DELETE",
+            format!("/v1/s/{{space}}/links/{link}/reports/{report}"),
+            vec![],
+        )?;
+        Ok(())
+    }
+
     pub fn link_reply(&mut self, store: &Store, link: &str, req: &PostReply) -> Result<()> {
         check_id(link)?;
         self.link_call(

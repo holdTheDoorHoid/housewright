@@ -67,13 +67,19 @@ pub(crate) fn init_db(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS link_reports (
              seq INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, space TEXT NOT NULL,
              report_id TEXT NOT NULL, token_hash TEXT NOT NULL, received_ms INTEGER NOT NULL,
-             body BLOB NOT NULL, UNIQUE (link, report_id));
+             body BLOB NOT NULL, acked INTEGER NOT NULL DEFAULT 0, UNIQUE (link, report_id));
          CREATE INDEX IF NOT EXISTS link_reports_space ON link_reports(space, seq);
          CREATE TABLE IF NOT EXISTS link_replies (
              seq INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, report_id TEXT NOT NULL,
              reply_id TEXT NOT NULL UNIQUE, received_ms INTEGER NOT NULL, body BLOB NOT NULL);
          CREATE INDEX IF NOT EXISTS link_replies_report ON link_replies(link, report_id);",
-    )
+    )?;
+    // Added after the first Phase 12 build (D-189).
+    let _ = conn.execute(
+        "ALTER TABLE link_reports ADD COLUMN acked INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    Ok(())
 }
 
 /// Bytes a household's links take (counted in its quota).
@@ -164,14 +170,15 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
         .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))?
 }
 
+/// Links have their own quota, apart from sync's (D-189): a leaked link
+/// can fill only this, never stop the household's sync.
 fn quota_check(s: &AppState, conn: &Connection, space: &str, adding: usize) -> R<()> {
-    let sp: housewright_crypto::SpaceId = space.parse().map_err(|_| ApiErr::not_found())?;
-    let used = crate::handlers::usage_of(conn, sp)?;
-    if used + adding as u64 > s.cfg().quota_bytes {
+    let used = usage(conn, space)? as u64;
+    if used + adding as u64 > s.cfg().link_quota_bytes {
         return Err(ApiErr::new(
             StatusCode::INSUFFICIENT_STORAGE,
-            "quota",
-            "this household has used all the space this server allows",
+            "link_quota",
+            "this household's links have used all the space this server allows for them",
         ));
     }
     Ok(())
@@ -329,7 +336,7 @@ pub async fn inbox(
         let conn = s.db();
         let mut stmt = conn.prepare(
             "SELECT seq, link, report_id, received_ms, body FROM link_reports
-             WHERE space = ?1 AND seq > ?2 ORDER BY seq LIMIT 50",
+             WHERE space = ?1 AND seq > ?2 AND acked = 0 ORDER BY seq LIMIT 50",
         )?;
         let rows = stmt.query_map(params![sp.to_string(), q.after as i64], |r| {
             Ok((
@@ -417,6 +424,36 @@ pub async fn post_reply(
     .await
 }
 
+/// `DELETE /v1/s/{space}/links/{id}/reports/{report}`: a household device
+/// has imported (or refused) this report, so the server drops its
+/// ciphertext at once (D-189). The row stays (without the body) so the
+/// sender can still read replies with their report token.
+pub async fn ack_report(
+    State(s): State<AppState>,
+    Path((space, id, report)): Path<(String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    blocking(move || {
+        let sp = space_id(&space)?;
+        let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
+        need_writer(me.role)?;
+        if !hex_id(&report) {
+            return Err(ApiErr::not_found());
+        }
+        let conn = s.db();
+        own_link(&conn, &id, &sp.to_string())?;
+        conn.execute(
+            "UPDATE link_reports SET body = x'', acked = 1 WHERE link = ?1 AND report_id = ?2",
+            params![id, report],
+        )?;
+        Ok(StatusCode::OK)
+    })
+    .await
+}
+
 // -- anyone holding a link ---------------------------------------------------
 
 const H_LINK_TOKEN: &str = "hw-link-token";
@@ -473,16 +510,39 @@ fn check_link(conn: &Connection, s: &AppState, id: &str, token: &str) -> R<LinkR
     })
 }
 
+/// Check the link and its token first, then spend rate-limit budget
+/// (D-189): requests to unknown links or with wrong tokens draw only on
+/// their own "link-bad" buckets, so junk cannot block real link holders;
+/// valid ones draw on a per-address bucket (each link also has its own
+/// quota).
+async fn gate(s: &AppState, ip: &str, id: &str, token: &str, bucket: &'static str) -> R<LinkRow> {
+    let st = s.clone();
+    let (id2, token2) = (id.to_string(), token.to_string());
+    let checked = blocking(move || {
+        let conn = st.db();
+        check_link(&conn, &st, &id2, &token2)
+    })
+    .await;
+    match checked {
+        Ok(l) => {
+            s.limit(bucket, ip)?;
+            Ok(l)
+        }
+        Err(e) => {
+            s.limit("link-bad", ip)?;
+            Err(e)
+        }
+    }
+}
+
 pub async fn view_link(
     State(s): State<AppState>,
     ip: ClientIp,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> R<Json<LinkView>> {
-    s.limit("link", &ip.0)?;
+    let l = gate(&s, &ip.0, &id, header(&headers, H_LINK_TOKEN), "link").await?;
     blocking(move || {
-        let conn = s.db();
-        let l = check_link(&conn, &s, &id, header(&headers, H_LINK_TOKEN))?;
         let m = l.manifest.ok_or_else(inactive)?;
         Ok(Json(LinkView {
             kind: l.kind,
@@ -498,9 +558,17 @@ pub async fn submit_report(
     ip: ClientIp,
     Path(id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> R<StatusCode> {
-    s.limit("link-send", &ip.0)?;
+    gate(&s, &ip.0, &id, header(&headers, H_LINK_TOKEN), "link-send").await?;
+    // The body is read only after the token and the rate limit (D-189).
+    let body = axum::body::to_bytes(body, SUBMIT_BODY).await.map_err(|_| {
+        ApiErr::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "the report is too large",
+        )
+    })?;
     blocking(move || {
         let req: SubmitReport = json(&body)?;
         if !hex_id(&req.report_id) || unb64(&req.report_token_hash).map(|h| h.len()) != Ok(32) {
@@ -545,10 +613,9 @@ pub async fn report_replies(
     Path((id, report)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> R<Json<ReplyList>> {
-    s.limit("link", &ip.0)?;
+    gate(&s, &ip.0, &id, header(&headers, H_LINK_TOKEN), "link").await?;
     blocking(move || {
         let conn = s.db();
-        check_link(&conn, &s, &id, header(&headers, H_LINK_TOKEN))?;
         if !hex_id(&report) {
             return Err(ApiErr::not_found());
         }
@@ -609,7 +676,9 @@ fn page(body: &'static str, ctype: &'static str) -> Response {
     );
     h.insert(
         "permissions-policy",
-        HeaderValue::from_static("geolocation=(), microphone=(), camera=(self)"),
+        HeaderValue::from_static(
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), display-capture=(), clipboard-read=(), clipboard-write=()",
+        ),
     );
     r
 }

@@ -702,10 +702,17 @@ the page shows (the name the household gave it, the room list, the
 emergency numbers the household chose to share and the household's note)
 and can send reports, within the link's limits. They **cannot** read what
 anyone else sent, and they cannot see replies to other people's reports.
+The page also shows the property's name, which is often its street
+address (Phase 12 review N1).
 Anyone holding a job link sees that one job: its title, the room and thing
 if the household ticked "where it is", its steps if ticked, the household's
-note, and up to four photos the household picked (never one marked
-sensitive). Nothing else about the household is reachable from a link.
+note, what the task needs (part names and sizes), its title with the
+property's name ("Flush the water heater at 12 Oak Street"), and up to four
+photos the household picked. A photo marked sensitive, or of a thing marked
+sensitive, never goes in; for a thing marked sensitive the link does not
+name it or say where it is (D-192). The task's own title is always shown,
+so a task named after something private says so. Nothing else about the
+household is reachable from a link.
 Stop a leaked link from Home, Report and job links.
 
 #### Design for a reviewer
@@ -807,12 +814,16 @@ refused item is counted (`links_refused`) and never shown.
 
 **Photos.** The page draws each photo on a canvas at most 1600 px and saves
 a new JPEG, which drops the camera's metadata (EXIF, including location)
-before encryption. The household device then decodes it again and stores a
-fresh JPEG and thumbnail it made itself (`housewright_media::photo::prepare`),
-so what anyone sees is pixels the household's own encoder wrote; anything
-else in the file is discarded. A file that does not decode as JPEG, PNG or
-WebP is dropped. (The decoder itself, the `image` crate, still parses the
-untrusted bytes; it is memory-safe Rust.)
+before encryption. The household device accepts **JPEG only** from a link,
+reads the size from the file's header and refuses anything over 2048 px on
+a side before decoding a single pixel, and decodes with a 64 MB memory
+ceiling (`image::Limits`; `housewright_media::photo::prepare_link_photo`,
+D-190). It then stores a fresh JPEG and thumbnail it made itself, so what
+anyone sees is pixels the household's own encoder wrote. Any other photo is
+dropped; the report's text is kept. The household's own photos also decode
+under limits (256 MB, 16384 px). An inbox item is counted before it is
+imported; one that failed twice on a device (for example because it crashed
+the app) is refused there, not tried again at every check.
 
 **Rendering.** Everything that came through a link is shown as text only:
 Svelte's `{text}` interpolation everywhere in the app (no `{@html}` of
@@ -834,8 +845,10 @@ style-src 'self'; img-src 'self' blob: data:; connect-src 'self';
 form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, a
-`Permissions-Policy` that allows only the camera, and `Cache-Control:
-no-store`. Requests from the page use `credentials: 'omit'`. The secret
+`Permissions-Policy` that denies the camera, microphone, location, payment,
+USB, serial, Bluetooth, HID, MIDI, screen capture and clipboard (the page
+takes photos through a file picker, which needs none of them), and
+`Cache-Control: no-store`. Requests from the page use `credentials: 'omit'`. The secret
 stays in the fragment, which browsers never send (the Playwright test
 checks every request the tenant page makes for it).
 
@@ -863,21 +876,37 @@ or messages.
 | `GET /v1/l/{id}/reports/{report}` (replies) | `hw-link-token` and `hw-report-token` |
 | `GET /l/`, `/l/report.js`, `/l/link-crypto.js`, `/l/report.css` | anyone |
 
-Token checks compare SHA-256 values in constant time. An unknown link id
-and a wrong token give the same 404; only a holder of the right token
+Each public request is checked for its link and token **before** any rate
+limit is spent and before a report's body is read (D-189). Requests to
+unknown links or with wrong tokens draw only on their own buckets
+(`link-bad`: 30 then 10 a minute per address, 300 then 100 a minute in
+all), so junk can never use up the budget of real link holders; requests
+with a valid token draw on per-address buckets only (no server-wide
+ceiling: each link has its own quota). Token checks compare SHA-256 values
+in constant time. An unknown link id and a wrong token give the same 404; only a holder of the right token
 learns that a link was stopped or expired (410). Stopping a link deletes
 its manifest at once; it then refuses the manifest, new reports and reply
-reads. Reports already sent stay for the household to fetch, and the
-server forgets a link and everything sent to it 90 days after it was
-stopped or expired.
+reads. Reports already sent stay until a household device fetches them:
+after importing (or refusing) a report, the device acknowledges it
+(`DELETE /v1/s/{space}/links/{id}/reports/{report}`) and the server drops
+its ciphertext at once, keeping only the row so the sender can still read
+replies (D-189). The server forgets a link and everything sent to it 90
+days after it was stopped or expired. Stopping a link is carried out on
+the server by whichever household device is online first: the stop syncs,
+and each device sends it until the server has confirmed it to that device
+once (D-191).
 
 **Limits** (`crates/server/src/links.rs`, `limits`): at most 200 running
 links per household; a manifest at most 2.5 MB; a report at most 3.3 MB of
-ciphertext (route body limit about 4.4 MB for the base64); at most 10
-reports per link in any 24 hours and 300 in all; at most 50 replies per
-report; replies at most 16 KB; per sender address (IPv6 by /64) 10 reports
-then 1 a minute, and 60 page loads then 30 a minute, with global ceilings
-per purpose; link bytes count toward the household's storage quota. A
+ciphertext (route body limit about 4.4 MB for the base64), the same number
+on the server, on household devices and in the page, which refuses before
+sending anything larger (photos at most 1.5 MB each and 2.4 MB together;
+D-190); at most 10 reports per link in any 24 hours and 300 in all; at most
+50 replies per report; replies at most 16 KB; per sender address (IPv6 by
+/64) 10 reports then 1 a minute, and 60 page loads then 30 a minute. Link
+data has **its own quota per household** (`--link-quota-mb`, default 256
+MB), separate from the sync quota: links can never stop the household's
+sync (D-189). A
 repeated report id is refused (409); a repeated reply id is kept once.
 Proof-of-work was considered and not built (D-182): the per-link quota
 already bounds what one leaked link can do, and the household can stop it.
@@ -885,8 +914,10 @@ already bounds what one leaked link can do, and the household can stop it.
 **Abuse handling.** Spam from a leaked link: stop the link and make a new
 one (the old QR code then shows "This link is no longer active"); delete
 the spam reports (a tombstone, synced). Nothing a link sends is ever
-applied automatically, so the worst a link holder can do is fill the
-inbox up to the link's limits and send photos the household then sees.
+applied automatically, so the worst a link holder can do is fill the inbox
+up to the link's limits (and the links' own quota until the household's
+devices fetch and acknowledge the reports) and send photos the household
+then sees.
 
 **The household never auto-trusts a submission.** A report becomes a
 task (owner chosen, one-off, due by its urgency, counted as a repair) only
@@ -939,6 +970,29 @@ survive.
 - *Photo decoding* parses untrusted image bytes on household devices
   (in Rust, memory-safe; resource limits are those of the `image` crate).
 - *No proof-of-work*; per-address limits can be spread over many addresses.
+  Junk without a valid token cannot touch link holders' budget (D-189),
+  but someone holding a link can spread its per-day quota over addresses.
+- *What the tenant's browser keeps*: the page saves the first 80
+  characters of each report beside its reply secret in localStorage, puts
+  the property's title in the page title (so in browser history), and the
+  full link (with its secret) is in browser history too. Anyone with the
+  phone can see them.
+- *The page shares its origin with the sync API* (`/l/` on the same
+  server). That is safe while every other response is JSON or a file with
+  `nosniff`. Never serve the household web app (which keeps the
+  household's database and keys in the browser) from the same origin as
+  the link page: a future page bug could then reach them (SELF-HOSTING.md).
+- *Two devices confirming the same job while both offline* each record a
+  completion; both are kept and attributed (append-only). On one device a
+  second confirmation through the same link asks first (N11).
+- *A report for a link a device does not know yet* (the link record has not
+  synced to it) is left for another device; if every device fetches before
+  the record arrives, that report waits on the server until a device that
+  knows the link fetches from the start (review N5).
+- *Bodies on the household routes* (signed requests) are read before the
+  signature is checked, up to the route's limit, as for all sync routes;
+  the public submit route reads the body only after the token and the rate
+  limit.
 
 ### Known weaknesses and open questions
 

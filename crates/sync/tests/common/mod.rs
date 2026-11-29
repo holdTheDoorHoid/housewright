@@ -22,6 +22,8 @@ pub const URL: &str = "http://127.0.0.1:1";
 
 pub struct Lab {
     pub quota: std::sync::atomic::AtomicU64,
+    /// The links' own quota (D-189), when a test sets it.
+    pub link_quota: std::sync::atomic::AtomicU64,
     pub dir: PathBuf,
     pub rt: Arc<tokio::runtime::Runtime>,
     pub app: Arc<Mutex<Router>>,
@@ -46,6 +48,7 @@ impl Lab {
         );
         let lab = Lab {
             quota: std::sync::atomic::AtomicU64::new(u64::MAX),
+            link_quota: std::sync::atomic::AtomicU64::new(u64::MAX),
             dir,
             rt,
             app: Arc::new(Mutex::new(Router::new())),
@@ -66,6 +69,10 @@ impl Lab {
         let mut cfg = Config::new(&self.dir);
         let c = self.clock.clone();
         cfg.clock = Arc::new(move || c.now_ms());
+        let lq = self.link_quota.load(Ordering::SeqCst);
+        if lq != u64::MAX {
+            cfg.link_quota_bytes = lq;
+        }
         let q = self.quota.load(Ordering::SeqCst);
         if q != u64::MAX {
             cfg.quota_bytes = q;

@@ -4,7 +4,7 @@
   // this household's device before anyone sees them. Nothing changes the
   // plan until someone here chooses to: make a task, send an update,
   // confirm a job, or close it.
-  import { call, type ReportDetail, type ReportStatus, type ContractorInfo, type Member } from '../lib/api';
+  import { call, ApiFailure, type ReportDetail, type ReportStatus, type ContractorInfo, type Member } from '../lib/api';
   import { app, go, refresh, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { when } from '../lib/format';
@@ -73,10 +73,19 @@
   }
 
   async function confirmJob() {
-    await act(async () => {
+    try {
       r = await call('confirm_job', { id });
       toast({ text: 'Recorded as done, via their link.' });
-    });
+      refresh();
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === 'already_confirmed') {
+        if (!confirm(`${e.message}\n\nRecord it as done again?`)) return;
+        await act(async () => {
+          r = await call('confirm_job', { id, again: true });
+          toast({ text: 'Recorded as done again, via their link.' });
+        });
+      } else toast({ text: errorText(e) });
+    }
   }
 
   async function remove() {

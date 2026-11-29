@@ -12,7 +12,11 @@ const main = document.getElementById('main');
 const API = new URL('../v1/', location.href).href;
 const MAX_PHOTOS = 4;
 const MAX_EDGE = 1600;
-const MAX_TOTAL = 3_000_000;
+// The same limits as the server and the household (D-190): the page
+// refuses before sending anything the household would not accept.
+const MAX_PHOTO = 1_500_000;
+const MAX_TOTAL = 2_400_000;
+const MAX_WIRE = 3_300_000;
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -139,6 +143,7 @@ function photoPicker() {
       }
       try {
         const bytes = await shrink(f);
+        if (bytes.length > MAX_PHOTO) throw new Error('photo');
         state.photos.push(bytes);
         const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
         preview.append(el('img', { src: url, alt: `Photo ${state.photos.length}` }));
@@ -170,6 +175,9 @@ async function send(link, m, fields) {
     reply: rep.r,
   };
   const wire = await lc.sealSubmission(link, m.pk, rep.reportId, submission);
+  if (wire.length > MAX_WIRE) {
+    throw Object.assign(new Error('too big'), { user: 'The photos are too large together. Please send fewer.' });
+  }
   const r = await api(`l/${link.idHex}/reports`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'hw-link-token': link.serverToken },
@@ -183,7 +191,11 @@ async function send(link, m, fields) {
           ? 'This link has been stopped or has expired. Please contact them another way.'
           : r.status === 429 && msg
             ? msg[0].toUpperCase() + msg.slice(1) + '.'
-            : 'It could not be sent. Check your connection and try again.',
+            : r.status === 413
+              ? 'The photos are too large together. Please send fewer.'
+              : r.status === 507
+                ? 'They cannot take more reports through this link right now. Please contact them another way.'
+                : 'It could not be sent. Check your connection and try again.',
     });
   }
   const list = saved(link);
@@ -376,7 +388,12 @@ function jobForm(link, m, replies) {
 }
 
 async function start() {
-  const token = decodeURIComponent(location.hash.replace(/^#/, ''));
+  let token = location.hash.replace(/^#/, '');
+  try {
+    token = decodeURIComponent(token);
+  } catch {
+    /* a stray % in the link: use it as it is */
+  }
   if (!token) {
     fail('This link is not complete', 'The part after the # is missing. Open the whole link you were given, or scan the code again.');
     return;

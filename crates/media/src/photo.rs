@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 
 use crate::{MediaError, Result};
 
@@ -49,19 +49,54 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
+/// The decoder's memory ceiling for the household's own photos.
+pub const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+/// The longest side the decoder accepts for the household's own photos.
+pub const MAX_SIDE: u32 = 16_384;
+/// Photos from outside the household (report and job links, D-190): JPEG
+/// only, at most this many pixels on a side (the link page sends at most
+/// 1600), and a small memory ceiling, all checked from the file's header
+/// before any pixel is decoded.
+pub const LINK_MAX_SIDE: u32 = 2048;
+pub const LINK_MAX_ALLOC: u64 = 64 * 1024 * 1024;
+
 /// Decode a photo, turning it upright as the camera recorded (EXIF
 /// orientation) and flattening any transparency onto white.
 pub fn decode(bytes: &[u8]) -> Result<RgbImage> {
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| MediaError::Decode(e.to_string()))?;
+    decode_limited(bytes, MAX_SIDE, MAX_ALLOC, false)
+}
+
+fn decode_limited(
+    bytes: &[u8],
+    max_side: u32,
+    max_alloc: u64,
+    jpeg_only: bool,
+) -> Result<RgbImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    if jpeg_only {
+        if sniff_image(bytes) != Some("image/jpeg") {
+            return Err(MediaError::Invalid(
+                "only JPEG photos are accepted here".into(),
+            ));
+        }
+        reader.set_format(ImageFormat::Jpeg);
+    } else {
+        reader = reader
+            .with_guessed_format()
+            .map_err(|e| MediaError::Decode(e.to_string()))?;
+    }
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| MediaError::Decode(e.to_string()))?;
     let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if u64::from(w) * u64::from(h) > MAX_PIXELS || w.max(h) > max_side {
         return Err(MediaError::Invalid(format!(
-            "the photo is {w} x {h} pixels; the most Housewright reads is 50 megapixels"
+            "the photo is {w} x {h} pixels, more than Housewright reads here"
         )));
     }
     let orientation = decoder.orientation().ok();
@@ -115,7 +150,17 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared> {
             "use a JPEG, PNG or WebP photo".to_string(),
         ));
     }
-    let img = decode(bytes)?;
+    finish(decode(bytes)?)
+}
+
+/// [`prepare`] for a photo that came through a report or job link
+/// (D-190): JPEG only, at most [`LINK_MAX_SIDE`] on a side, at most
+/// [`LINK_MAX_ALLOC`] of memory, refused from the header before decoding.
+pub fn prepare_link_photo(bytes: &[u8]) -> Result<Prepared> {
+    finish(decode_limited(bytes, LINK_MAX_SIDE, LINK_MAX_ALLOC, true)?)
+}
+
+fn finish(img: RgbImage) -> Result<Prepared> {
     let stored = fit(&img, MAX_EDGE);
     let thumb = fit(&stored, THUMB_EDGE);
     Ok(Prepared {
@@ -136,6 +181,60 @@ mod tests {
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        encode_jpeg(
+            &RgbImage::from_fn(w, h, |x, _| Rgb([(x % 256) as u8, 9, 9])),
+            80,
+        )
+        .unwrap()
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    /// The review's photo bomb (M3), header only: a 7000 x 7000 16-bit RGBA
+    /// PNG that would decode to 392 MB.
+    fn png_bomb_header() -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend(7000u32.to_be_bytes());
+        ihdr.extend(7000u32.to_be_bytes());
+        ihdr.extend([16, 6, 0, 0, 0]);
+        out.extend(13u32.to_be_bytes());
+        out.extend(&ihdr);
+        out.extend(crc32(&ihdr).to_be_bytes());
+        out.extend(vec![0u8; 64]);
+        out
+    }
+
+    #[test]
+    fn link_photos_are_jpeg_only_and_bounded_before_decoding() {
+        assert!(prepare_link_photo(&jpeg(1600, 1200)).is_ok());
+        assert!(prepare_link_photo(&jpeg(2048, 10)).is_ok());
+        // Too wide: refused from the header.
+        assert!(prepare_link_photo(&jpeg(2049, 10)).is_err());
+        // PNG and WebP are not accepted through links.
+        assert!(prepare_link_photo(&png(100, 100)).is_err());
+        let started = std::time::Instant::now();
+        assert!(prepare_link_photo(&png_bomb_header()).is_err());
+        // The household's own photos: the decoder's limits refuse the bomb
+        // before allocating (392 MB is over the 256 MB ceiling).
+        assert!(decode(&png_bomb_header()).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

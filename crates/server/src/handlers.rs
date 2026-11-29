@@ -838,13 +838,9 @@ fn usage(conn: &Connection, space: SpaceId) -> R<u64> {
         [space.to_string()],
         |r| r.get(0),
     )?;
-    let l = crate::links::usage(conn, &space.to_string())?;
-    Ok((b + f + l) as u64)
-}
-
-/// Everything a household stores here (batches, files, links).
-pub(crate) fn usage_of(conn: &Connection, space: SpaceId) -> R<u64> {
-    usage(conn, space)
+    // Links have their own quota (D-189): they never count here, so a
+    // leaked link cannot stop the household's sync.
+    Ok((b + f) as u64)
 }
 
 fn blob_name_ok(n: &str) -> bool {

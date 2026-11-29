@@ -61,6 +61,9 @@ pub struct Config {
     pub max_households: u64,
     /// Bytes one household may store (batches and files).
     pub quota_bytes: u64,
+    /// Bytes one household's links may hold (manifests, reports not yet
+    /// acknowledged, replies). Separate from `quota_bytes` (D-189).
+    pub link_quota_bytes: u64,
     pub clock: Clock,
     /// The public recall list this server downloads and serves (D-154).
     pub recalls: recalls::RecallFeedConfig,
@@ -74,6 +77,7 @@ impl Config {
             registration_token: None,
             max_households: 20,
             quota_bytes: 2 * 1024 * 1024 * 1024,
+            link_quota_bytes: 256 * 1024 * 1024,
             clock: system_clock(),
             recalls: recalls::RecallFeedConfig::default(),
         }
@@ -488,6 +492,10 @@ pub fn router(state: AppState) -> Router {
             put(links::update_link).delete(links::revoke_link),
         )
         .route("/v1/s/{space}/links/{id}/replies", post(links::post_reply))
+        .route(
+            "/v1/s/{space}/links/{id}/reports/{report}",
+            axum::routing::delete(links::ack_report),
+        )
         .route("/v1/l/{id}", get(links::view_link))
         .route("/v1/l/{id}/reports/{report}", get(links::report_replies))
         .route("/l", get(links::page_redirect))

@@ -1195,7 +1195,7 @@ export interface Commands {
     { id: string; title?: string; owner_id?: string; contractor_id?: string; room_id?: string; item_id?: string; message?: string },
     ReportDetail,
   ];
-  confirm_job: [{ id: string; message?: string }, ReportDetail];
+  confirm_job: [{ id: string; message?: string; again?: boolean }, ReportDetail];
   delete_report: [{ id: string }, null];
   inspections: [None, InspectionRow[]];
   new_inspection: [

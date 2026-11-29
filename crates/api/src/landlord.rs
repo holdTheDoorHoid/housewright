@@ -34,7 +34,11 @@ const INBOX_AFTER: &str = "links_inbox_after";
 const LINKS_ERROR: &str = "links_last_error";
 const LINKS_REFUSED: &str = "links_refused";
 const POSTED: &str = "link_reply_posted:";
-const PENDING_REVOKE: &str = "link_pending_revoke:";
+/// Device-local: the server has confirmed this device's stop of a link.
+const STOP_SENT: &str = "link_stop_sent:";
+/// Device-local: how many times this device has tried an inbox item.
+const ATTEMPTS: &str = "link_attempts:";
+const MAX_ATTEMPTS: u32 = 2;
 
 /// Commands in this module.
 pub const LANDLORD_COMMANDS: &[&str] = &[
@@ -351,6 +355,10 @@ pub struct ConfirmJobArgs {
     pub id: String,
     #[serde(default)]
     pub message: Option<String>,
+    /// Confirm although another update through the same link was already
+    /// confirmed (the job was done twice).
+    #[serde(default)]
+    pub again: bool,
 }
 
 #[derive(Deserialize)]
@@ -1046,12 +1054,13 @@ impl Api {
             job: manifest_job,
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
-        if json.len() > ll::limits::MANIFEST_BYTES {
+        let sealed = secret.seal_manifest(&json)?;
+        // The same limit as the server's (N2).
+        if sealed.len() > ll::limits::MANIFEST_BYTES {
             return Err(ApiError::invalid(
                 "that is too much to share in one link: include fewer photos".to_string(),
             ));
         }
-        let sealed = secret.seal_manifest(&json)?;
         let req = CreateLink {
             id: secret.id_hex(),
             kind: match kind {
@@ -1158,7 +1167,10 @@ impl Api {
             };
         let names = self.names()?;
         let item = t.item.and_then(|i| names.items.get(&i));
-        let place = if a.include_place {
+        // A thing marked sensitive (a safe, valuables) is never named or
+        // located through a link, and its photos never go in one (L1).
+        let sensitive_thing = item.is_some_and(|i| i.sensitivity == Sensitivity::Sensitive);
+        let place = if a.include_place && !sensitive_thing {
             let room = t
                 .room
                 .or(item.and_then(|i| i.room))
@@ -1193,21 +1205,15 @@ impl Api {
         for pid in a.photo_ids.iter().take(4) {
             let id: AttachmentId = parse_id(pid, "photo")?;
             let att: Attachment = self.store.fetch(&id.to_string())?;
-            if att.sensitivity == Sensitivity::Sensitive || !att.media_type.starts_with("image/") {
+            if !self.shareable_photo(&att)? {
                 return Err(ApiError::invalid(
-                    "only photos that are not marked sensitive can go in a link".to_string(),
+                    "only photos that are not marked sensitive, of things that are not marked sensitive, can go in a link".to_string(),
                 ));
             }
-            let Some(bytes) = self.blobs.get(&att.sha256)? else {
-                continue;
-            };
-            let img = photo::decode(&bytes).map_err(|e| ApiError::invalid(e.to_string()))?;
-            let small = photo::fit(&img, 1024);
-            let jpg =
-                photo::encode_jpeg(&small, 75).map_err(|e| ApiError::invalid(e.to_string()))?;
-            use base64::Engine as _;
-            photos_b64.push(base64::engine::general_purpose::STANDARD.encode(&jpg));
-            photo_ids.push(id);
+            if let Some(b) = self.link_photo_b64(&att)? {
+                photos_b64.push(b);
+                photo_ids.push(id);
+            }
         }
         let notes = blank(a.notes).map(|n| ll::clean_text(&n, 2000, true));
         let steps = if a.include_steps {
@@ -1262,7 +1268,8 @@ impl Api {
     }
 
     /// Stop a link. It is stopped here at once (nothing more is imported
-    /// from it); the server is told now, or at the next check if offline.
+    /// from it); the server is told now, or at the next check by any of the
+    /// household's devices if this one is offline (D-191).
     fn revoke_link(&mut self, id: &str) -> Result<LinkOut, ApiError> {
         self.need_writer()?;
         let mut l = self.link(id)?;
@@ -1270,12 +1277,15 @@ impl Api {
             l.revoked_at = Some(self.store.now());
             self.store.put(&l)?;
         }
-        self.store
-            .set_meta(&format!("{PENDING_REVOKE}{}", l.id), &l.server_id)?;
         self.retry_revokes();
         self.link_out(&l, true)
     }
 
+    /// Every device tells the server about every stopped link until the
+    /// server has said yes to that device once (L3, D-191): `revoked_at`
+    /// syncs, so a stop pressed on a phone that then stays offline is
+    /// still carried out by any other device. The server's stop is
+    /// idempotent; a link it no longer knows counts as stopped.
     fn retry_revokes(&mut self) {
         let Some(c) = self.sync.as_mut() else {
             return;
@@ -1284,14 +1294,47 @@ impl Api {
             return;
         };
         for l in links.iter().filter(|l| l.revoked_at.is_some()) {
-            let key = format!("{PENDING_REVOKE}{}", l.id);
-            if self.store.meta(&key).ok().flatten().is_none() {
+            let key = format!("{STOP_SENT}{}", l.id);
+            if self.store.meta(&key).ok().flatten().as_deref() == Some("1") {
                 continue;
             }
-            if c.link_revoke(&self.store, &l.server_id).is_ok() {
-                let _ = self.store.set_meta(&key, "");
+            match c.link_revoke(&self.store, &l.server_id) {
+                Ok(()) => {
+                    let _ = self.store.set_meta(&key, "1");
+                }
+                Err(housewright_sync::SyncError::Server { status: 404, .. }) => {
+                    let _ = self.store.set_meta(&key, "1");
+                }
+                Err(_) => {}
             }
         }
+    }
+
+    /// Whether a photo may go in a job link: an image, not marked
+    /// sensitive, and not about a thing marked sensitive (L1).
+    fn shareable_photo(&self, att: &Attachment) -> Result<bool, ApiError> {
+        if att.sensitivity == Sensitivity::Sensitive || !att.media_type.starts_with("image/") {
+            return Ok(false);
+        }
+        if att.about.kind == EntityKind::Item
+            && let Some(i) = self.store.get::<Item>(&att.about.id)?
+            && i.sensitivity == Sensitivity::Sensitive
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// A photo shrunk for a job link's manifest (1024 px, quality 75).
+    fn link_photo_b64(&self, att: &Attachment) -> Result<Option<String>, ApiError> {
+        let Some(bytes) = self.blobs.get(&att.sha256)? else {
+            return Ok(None);
+        };
+        let img = photo::decode(&bytes).map_err(|e| ApiError::invalid(e.to_string()))?;
+        let small = photo::fit(&img, 1024);
+        let jpg = photo::encode_jpeg(&small, 75).map_err(|e| ApiError::invalid(e.to_string()))?;
+        use base64::Engine as _;
+        Ok(Some(base64::engine::general_purpose::STANDARD.encode(&jpg)))
     }
 
     fn extend_link(&mut self, a: ExtendArgs) -> Result<LinkOut, ApiError> {
@@ -1310,8 +1353,23 @@ impl Api {
                 24 * i64::from(a.days.clamp(1, 400)),
             ))
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        // The manifest is sent again (job photos are not kept on the
-        // device in their shrunk form, so a job link keeps its text only).
+        // The manifest is sent again, its job photos made again from the
+        // household's copies (N3), still only those that may be shared.
+        let mut job_photos = Vec::new();
+        for id in l
+            .shares
+            .job
+            .as_ref()
+            .map(|j| j.photos.clone())
+            .unwrap_or_default()
+        {
+            if let Some(att) = self.store.get::<Attachment>(&id.to_string())?
+                && self.shareable_photo(&att)?
+                && let Some(b) = self.link_photo_b64(&att)?
+            {
+                job_photos.push(b);
+            }
+        }
         let manifest = Manifest {
             v: 1,
             kind: l.kind,
@@ -1327,11 +1385,16 @@ impl Api {
                 steps: j.steps.clone(),
                 notes: j.notes.clone(),
                 needs: j.needs.clone(),
-                photos: vec![],
+                photos: job_photos.clone(),
             }),
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
         let sealed = secret.seal_manifest(&json)?;
+        if sealed.len() > ll::limits::MANIFEST_BYTES {
+            return Err(ApiError::invalid(
+                "that is too much to share in one link: include fewer photos".to_string(),
+            ));
+        }
         self.need_link_server()?;
         let store = &self.store;
         self.sync
@@ -1400,11 +1463,40 @@ impl Api {
                 .link_inbox(store, after)?;
             for item in &inbox.items {
                 after = after.max(item.seq);
-                match self.import_item(links, item) {
+                // Counted before the work, so an item that crashes the
+                // import (a hostile photo) is tried twice at most, then
+                // refused, never decoded again at every check (M3, D-190).
+                let attempt_key = format!("{ATTEMPTS}{}:{}", item.link_id, item.report_id);
+                let tries: u32 = self
+                    .store
+                    .meta(&attempt_key)?
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                self.store
+                    .set_meta(&attempt_key, &(tries + 1).to_string())?;
+                let outcome = if tries >= MAX_ATTEMPTS {
+                    Err(ApiError::invalid(
+                        "gave up after earlier attempts".to_string(),
+                    ))
+                } else {
+                    self.import_item(links, item)
+                };
+                let known = links.iter().any(|l| l.server_id == item.link_id);
+                match outcome {
                     Ok(true) => new += 1,
                     Ok(false) => {}
                     Err(_) => refused += 1,
                 }
+                // Imported, already here, sent after the stop, or refused:
+                // the server can drop it (M2). A report for a link this
+                // device does not know yet is left for another device.
+                if known {
+                    let store = &self.store;
+                    if let Some(c) = self.sync.as_mut() {
+                        let _ = c.link_ack(store, &item.link_id, &item.report_id);
+                    }
+                }
+                self.store.set_meta(&attempt_key, "")?;
                 self.store.set_meta(INBOX_AFTER, &after.to_string())?;
             }
             if !inbox.more || inbox.items.is_empty() {
@@ -1465,10 +1557,8 @@ impl Api {
         // what the decoder took (D-181).
         let mut photos = Vec::new();
         for b in &checked.photos {
-            if photo::sniff_image(b).is_none() {
-                continue;
-            }
-            if let Ok(p) = photo::prepare(b) {
+            // JPEG only, bounded from the header before decoding (M3).
+            if let Ok(p) = photo::prepare_link_photo(b) {
                 photos.push(p);
             }
         }
@@ -1832,6 +1922,26 @@ impl Api {
             return Err(ApiError::invalid(
                 "this job update was already confirmed".to_string(),
             ));
+        }
+        if !r.done {
+            return Err(ApiError::invalid(
+                "this update does not say the job is done".to_string(),
+            ));
+        }
+        // One completion per job unless someone says it was done again
+        // (N11). Two devices confirming while both offline can still make
+        // two; both are kept, attributed (SECURITY.md).
+        if !a.again
+            && self
+                .store
+                .list_by::<LinkReport>("link", &r.link.to_string())?
+                .iter()
+                .any(|x| x.id != r.id && x.completion.is_some())
+        {
+            return Err(ApiError {
+                code: "already_confirmed".into(),
+                message: "A completion through this link was already confirmed. Confirm again only if the job was done twice.".into(),
+            });
         }
         let l: ShareLink = self.store.fetch(&r.link.to_string())?;
         let task = l

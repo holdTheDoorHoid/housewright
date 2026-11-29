@@ -1916,6 +1916,41 @@ older files import unchanged. Exports contain link secrets and private
 keys (marked sensitive), like every other household secret: whoever has
 an export can open and answer the household's links (FILE-FORMAT.md).
 
+**D-189 Link traffic cannot crowd out tenants or stop sync (Proposed;
+from the Phase 12 security review, M1 and M2).** The server checks a
+link's id and token before spending any rate-limit budget or reading a
+report's body. Requests to unknown links or with wrong tokens draw only on
+their own per-address and server-wide buckets; requests with a valid token
+draw on per-address buckets only (each link already has its own quota of
+10 a day and 300 in all). Link data has its own quota per household
+(`--link-quota-mb`, default 256 MB), apart from the sync quota. Household
+devices acknowledge every report they import or refuse, and the server then
+drops its contents at once (the row stays so the sender can read replies).
+
+**D-190 Link photos and sizes (Proposed; review M3 and L2).** Photos from
+links are JPEG only (the page always sends JPEG from a canvas, so this
+breaks nothing), at most 2048 px on a side checked from the header before
+decoding, decoded with a 64 MB memory ceiling; anything else is dropped and
+the report's text kept. The household's own photos decode under 256 MB and
+16384 px. A device counts each inbox item before importing it and refuses
+one that failed twice. One size limit everywhere: 3.3 MB of ciphertext per
+report and 2.5 MB per manifest on the server and the household; the page
+keeps photos to 1.5 MB each and 2.4 MB together and refuses before sending
+anything over 3.3 MB sealed, saying so plainly.
+
+**D-191 Stopping a link is every device's job (Proposed; review L3).** The
+stop (`revoked_at`) syncs; each household device sends it to the server
+until the server has confirmed it to that device once (a device-local
+mark; a link the server no longer knows counts as stopped). Refines D-182.
+
+**D-192 Sensitive things stay out of job links (Proposed; review L1).** For
+a task on a thing marked sensitive, a job link never names the thing or
+says where it is, and no photo of a thing marked sensitive (or a photo
+itself marked sensitive) can be included; the screen says why. Confirming a
+contractor's "done" needs an update that says done, and a second
+confirmation through the same link asks first ("only if the job was done
+twice"). Refines D-184.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

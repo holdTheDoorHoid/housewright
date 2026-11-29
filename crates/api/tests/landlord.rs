@@ -690,3 +690,223 @@ fn inspections_compare_and_print() {
         .unwrap();
     assert!(first.starts_with(b"%PDF"));
 }
+
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, _| image::Rgb([(x % 200) as u8, 40, 90]));
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
+        .encode_image(&img)
+        .unwrap();
+    out
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, _| image::Rgb([(x % 200) as u8, 40, 90]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn b64std(b: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+fn link_setup(a: &mut Api, url: &str) -> (Tenant, Value) {
+    call(
+        a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(a, "status", Value::Null)["property"]["id"].clone();
+    let link = call(a, "create_report_link", json!({"property_id": pid}));
+    Tenant::open(link["url"].as_str().unwrap())
+}
+
+#[test]
+fn link_photos_are_jpeg_only_bounded_and_a_poison_report_is_tried_twice_at_most() {
+    // M3 of the Phase 12 review.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, m) = link_setup(&mut a, &url);
+    let (s, _, _) = t.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "three photos",
+               "photos": [b64std(&jpeg(800, 600)), b64std(&png(800, 600)), b64std(&jpeg(3000, 20))]}),
+    );
+    assert_eq!(s, 201);
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 1, "{out}");
+    let r = call(&mut a, "reports", json!({}));
+    // Only the JPEG within 2048 px was kept.
+    assert_eq!(r[0]["photos"], 1);
+    // Imported reports are acknowledged: the server drops the ciphertext.
+    let db = rusqlite::Connection::open(dir.join("housewright-server.db")).unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM link_reports WHERE length(body) > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // A report whose import already failed twice on this device (say, it
+    // crashed the app) is refused, not decoded again at every check.
+    let (s, rid, _) = t.send(&m, json!({"v": 1, "kind": "report", "text": "poison"}));
+    assert_eq!(s, 201);
+    a.store()
+        .set_meta(&format!("link_attempts:{}:{rid}", t.secret.id_hex()), "2")
+        .unwrap();
+    let out = call(&mut a, "links_check", Value::Null);
+    assert_eq!(out["new_reports"], 0, "{out}");
+    assert_eq!(out["refused"], 1, "{out}");
+    let acked: i64 = db
+        .query_row(
+            "SELECT acked FROM link_reports WHERE report_id = ?1",
+            [&rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stop_from_another_device_is_carried_out_by_this_one() {
+    // L3: the stop syncs (revoked_at); any device tells the server.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (mut t, _) = link_setup(&mut a, &url);
+    let id = call(&mut a, "share_links", Value::Null)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // As if another device stopped it while offline and the record synced.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    l.revoked_at = Some(a.store().now());
+    a.store_mut().put(&l).unwrap();
+    assert_eq!(t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]).0, 200);
+    call(&mut a, "links_check", Value::Null);
+    assert_eq!(t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]).0, 410);
+    // Sent once per device, not at every check.
+    assert_eq!(
+        a.store()
+            .meta(&format!("link_stop_sent:{id}"))
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job_links_keep_sensitive_things_out_and_completions_are_confirmed_once() {
+    // L1, N3 and N11.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let thing = add_thing(&mut a, "water-heater", "Basement storage");
+    let item = thing["item_id"].as_str().unwrap().to_string();
+    let task = thing["tasks"][0]["id"].as_str().unwrap().to_string();
+    let att = a
+        .call_upload(
+            "attach",
+            json!({"about_kind": "item", "about_id": item, "name": "front.jpg"}),
+            &jpeg(400, 300),
+        )
+        .unwrap();
+    // While the thing is not sensitive, its photo goes in and survives Extend.
+    let link = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": task, "photo_ids": [att["id"]]}),
+    );
+    call(&mut a, "extend_link", json!({"id": link["id"], "days": 30}));
+    let (mut k, m) = Tenant::open(link["url"].as_str().unwrap());
+    assert_eq!(
+        m["job"]["photos"].as_array().unwrap().len(),
+        1,
+        "photos kept after Extend"
+    );
+
+    // Marked sensitive: no name, no room, no photos.
+    let mut it: housewright_core::model::Item = a.store().fetch(&item).unwrap();
+    it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
+    a.store_mut().put(&it).unwrap();
+    assert!(
+        a.call(
+            "create_job_link",
+            json!({"task_id": task, "photo_ids": [att["id"]]})
+        )
+        .is_err()
+    );
+    let l2 = call(&mut a, "create_job_link", json!({"task_id": task}));
+    let (_, m2) = Tenant::open(l2["url"].as_str().unwrap());
+    let shown = m2.to_string();
+    assert!(
+        !shown.contains("Basement storage") && !shown.contains("Tank water heater"),
+        "{shown}"
+    );
+    assert!(m2["job"]["place"].is_null());
+
+    // An update without "done" cannot be confirmed; two "done" updates
+    // make one completion unless someone says it was done again.
+    k.send(&m, json!({"v": 1, "kind": "job", "text": "on my way"}));
+    k.send(
+        &m,
+        json!({"v": 1, "kind": "job", "text": "done", "done": true}),
+    );
+    k.send(
+        &m,
+        json!({"v": 1, "kind": "job", "text": "done (sent twice)", "done": true}),
+    );
+    call(&mut a, "links_check", Value::Null);
+    let reps = call(&mut a, "reports", json!({}));
+    let find = |t: &str| {
+        reps.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["text"] == t)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        a.call("confirm_job", json!({"id": find("on my way")}))
+            .is_err()
+    );
+    call(&mut a, "confirm_job", json!({"id": find("done")}));
+    let e = a
+        .call("confirm_job", json!({"id": find("done (sent twice)")}))
+        .unwrap_err();
+    assert_eq!(e.code, "already_confirmed");
+    call(
+        &mut a,
+        "confirm_job",
+        json!({"id": find("done (sent twice)"), "again": true}),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_page_server_and_household_share_one_size_limit() {
+    // L2 and N2: anything the server takes, the household takes.
+    use housewright_core::landlord::limits as household;
+    use housewright_server::links::limits as server;
+    assert_eq!(household::SUBMISSION_BYTES, server::SUBMISSION_BYTES);
+    assert_eq!(household::MANIFEST_BYTES, server::MANIFEST_BYTES);
+    // The page's copy of the numbers.
+    let page = include_str!("../../server/page/report.js");
+    assert!(page.contains("const MAX_WIRE = 3_300_000;"));
+    assert!(page.contains("const MAX_PHOTO = 1_500_000;"));
+    assert_eq!(household::PHOTO_BYTES, 1_500_000);
+}

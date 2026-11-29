@@ -117,6 +117,7 @@ Every flag also reads an environment variable.
 | `--open-registration` | `HW_OPEN_REGISTRATION` | off | Anyone who can reach the server may add a household. Only on a private network. |
 | `--max-households` | `HW_MAX_HOUSEHOLDS` | 20 | A cap on households. It does not limit storage on its own. |
 | `--household-quota-mb` | `HW_HOUSEHOLD_QUOTA_MB` | 2048 | The most one household may store (changes and files). With the household cap, this bounds disk use. |
+| `--link-quota-mb` | `HW_LINK_QUOTA_MB` | 256 | The most one household's report and job links may hold (Phase 12). Separate from the quota above. |
 | `--no-recall-feed` | `HW_NO_RECALL_FEED` | off (the feed is on) | Do not download the US recall list for your households' devices; they then download it themselves (see below). |
 | `--recall-every-minutes` | `HW_RECALL_EVERY_MINUTES` | 60 | How often to download new recalls (at least 5). |
 
@@ -164,8 +165,15 @@ requests as sync. For the links to work outside your home network:
 - the page sets its own strict Content Security Policy; a proxy that adds
   headers must not loosen it.
 
-Links live in the tables `links`, `link_reports` and `link_replies`; their
-bytes count toward each household's quota. A stopped or expired link and
+- serve the household web app from a different origin (another host name
+  or port) than the server: the link page shares the server's origin, and
+  the web app keeps the household's database and keys in the browser.
+
+Links live in the tables `links`, `link_reports` and `link_replies`. They
+have their own quota per household, `--link-quota-mb` (`HW_LINK_QUOTA_MB`,
+default 256), apart from the sync quota, so links can never stop a
+household's sync; household devices acknowledge each report they import,
+and the server then drops its contents. A stopped or expired link and
 everything sent to it is deleted 90 days later. Logs never show link ids
 or tokens.
 

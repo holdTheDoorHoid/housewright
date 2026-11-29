@@ -426,3 +426,111 @@ fn the_page_is_served_with_a_strict_policy() {
     let js = String::from_utf8(public(&lab, "GET", "/l/report.js", &[], vec![]).body).unwrap();
     assert!(!js.contains("innerHTML") && !js.contains("eval(") && !js.contains("document.write"));
 }
+
+#[test]
+fn junk_requests_cannot_block_link_holders() {
+    // M1 of the Phase 12 review: requests to unknown links or with wrong
+    // tokens spend only their own budget, and their bodies are not read.
+    let lab = Lab::new("links-junk");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let other = LinkSecret::generate().unwrap();
+    let mut limited = 0;
+    for i in 0..300 {
+        let id = if i % 2 == 0 {
+            other.id_hex()
+        } else {
+            l.secret.id_hex()
+        };
+        let r = public(
+            &lab,
+            if i % 3 == 0 { "GET" } else { "POST" },
+            &format!("/v1/l/{id}{}", if i % 3 == 0 { "" } else { "/reports" }),
+            &[("hw-link-token", &other.server_token())],
+            b"{}".to_vec(),
+        );
+        assert!(r.status == 404 || r.status == 429, "{}", r.status);
+        if r.status == 429 {
+            limited += 1;
+        }
+    }
+    assert!(limited > 200, "junk is rate limited ({limited})");
+    // The real link holder, from the same address, is not affected.
+    assert_eq!(view(&lab, &l, &l.secret.server_token()).status, 200);
+    let reply = ReplySecret::generate().unwrap();
+    let (_, body) = submission(&l, "still works", &reply);
+    assert_eq!(send(&lab, &l, body).status, 201);
+    // A huge body with a wrong token is refused for the token, not read.
+    lab.clock.advance(10 * 60_000);
+    let r = public(
+        &lab,
+        "POST",
+        &format!("/v1/l/{}/reports", l.secret.id_hex()),
+        &[("hw-link-token", &other.server_token())],
+        vec![b'x'; 6_000_000],
+    );
+    assert_eq!(r.status, 404);
+}
+
+#[test]
+fn link_data_has_its_own_quota_and_acknowledging_frees_it() {
+    // M2: a link fills only the links' quota, never the sync quota, and
+    // the household frees it by acknowledging what it imported.
+    let lab = Lab::new("links-quota-own");
+    lab.link_quota
+        .store(40_000, std::sync::atomic::Ordering::SeqCst);
+    lab.restart();
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let reply = ReplySecret::generate().unwrap();
+    let big = "x".repeat(9_000);
+    let mut sent = 0;
+    let mut full = false;
+    for _ in 0..8 {
+        let (_, body) = submission(&l, &big, &reply);
+        let r = send(&lab, &l, body);
+        if r.status == 201 {
+            sent += 1;
+        } else {
+            assert_eq!(r.status, 507);
+            assert!(String::from_utf8_lossy(&r.body).contains("link_quota"));
+            full = true;
+            break;
+        }
+    }
+    assert!(full && sent >= 2, "sent {sent}");
+    // The household's own sync is untouched.
+    a.room(1, "Kitchen");
+    a.sync();
+    // Acknowledge everything imported: the space comes back, and the
+    // inbox no longer offers those reports.
+    let inbox = a.client.link_inbox(&a.store, 0).unwrap();
+    assert_eq!(inbox.items.len(), sent);
+    for item in &inbox.items {
+        a.client
+            .link_ack(&a.store, &item.link_id, &item.report_id)
+            .unwrap();
+    }
+    assert!(a.client.link_inbox(&a.store, 0).unwrap().items.is_empty());
+    let (_, body) = submission(&l, &big, &reply);
+    assert_eq!(send(&lab, &l, body).status, 201);
+    // An acknowledged report's sender can still read replies.
+    let left: i64 = lab
+        .server_db()
+        .query_row(
+            "SELECT COUNT(*) FROM link_reports WHERE acked = 1 AND length(body) = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left as usize, sent);
+    // Another household cannot acknowledge (drop) A's reports.
+    let mut b = lab.device("Bo");
+    b.init("Bo");
+    b.setup();
+    assert!(
+        b.client
+            .link_ack(&b.store, &l.secret.id_hex(), &new_id16().unwrap())
+            .is_err()
+    );
+}
