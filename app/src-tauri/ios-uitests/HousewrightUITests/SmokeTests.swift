@@ -199,13 +199,22 @@ final class SmokeTests: XCTestCase {
         waitFor(print, "Print the whole binder")
         shot("14-binder")
         print.tap()
-        // Quick Look is a native screen over the WebView: its navigation
-        // bar has a Done button, and the WebView's tab bar is covered.
-        let quickLook = app.navigationBars.buttons["Done"].firstMatch
-        waitFor(quickLook, "Quick Look with the binder", 180)
+        // Quick Look is a native screen over the WebView, titled with the
+        // file's name (iOS 26 closes it with an X, older ones with Done).
+        let quickLook = app.navigationBars.matching(
+            NSPredicate(format: "identifier CONTAINS %@ OR label CONTAINS %@", "house-binder", "house-binder")
+        ).firstMatch
+        let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "house-binder")).firstMatch
+        if !quickLook.waitForExistence(timeout: 180) && !title.waitForExistence(timeout: 5) {
+            shot("failed-waiting-for-Quick-Look")
+            XCTFail("the binder did not open in Quick Look")
+        }
         sleep(3)
         shot("15-binder-in-quick-look")
         note("binder opened in Quick Look")
-        quickLook.tap()
+        for label in ["Close", "Done"] where app.buttons[label].firstMatch.exists {
+            app.buttons[label].firstMatch.tap()
+            break
+        }
     }
 }
