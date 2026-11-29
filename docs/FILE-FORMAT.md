@@ -93,7 +93,7 @@ Required fields are in **bold**.
 | `plan_label` | (version 6) **id**, **floor**, **at**, **text**, sensitivity |
 | `recall_dismissal` | (version 7) **id**, **item**, **recall** (the CPSC recall number), **by**, **at**. "Not mine": this recall does not apply to this thing. A record; deleting it (a tombstone) shows the match again. |
 | `supply` | (version 10) **id**, **name** (the household's own, often a product name), types (the vocabulary kinds it counts as, ids from `supplies/types.toml`, such as `silicone-lubricant`), status (`have`, `low` or `out`; absent means `have`), location (free text: where it is kept), room, count (for counted kinds), attr (its size or part number, such as `16x25x1`). Edited in place. Not sensitive; never printed (D-171). |
-| `share_link` | (version 11) **id**, **kind** (`report` or `job`), **property**, unit (a unit id), task and contractor (job links), **label**, **server** (the sync server's base URL), **server_id** (32 hex), **secret** (wrapped, always sensitive: the link secret, base64url), **private_key** (wrapped, always sensitive: the link's P-256 private key, base64url), **shares** `{title, areas, emergency: [[label, phone]], note, job: {title, place, steps, notes, needs, photos: [attachment ids]}}`, **created_by**, **created_at**, **expires**, revoked_at. Edited in place (stopped, extended). See SECURITY.md for what the secrets do. |
+| `share_link` | (version 11) **id**, **kind** (`report` or `job`), **property**, unit (a unit id), task and contractor (job links), **label**, **server** (the sync server's base URL), **server_id** (32 hex), **secret** (wrapped, always sensitive: the link secret, base64url), **private_key** (wrapped, always sensitive: the link's P-256 private key, base64url), signing_key (2026-11-29: wrapped, always sensitive: the link's ECDSA P-256 signing key, base64url; absent on links made by test builds before manifests were signed), manifest_version (2026-11-29: a number that grows with every manifest sent; absent means 0), **shares** `{title, areas, emergency: [[label, phone]], note, job: {title, place, steps, notes, needs, photos: [attachment ids]}}`, **created_by**, **created_at**, **expires**, revoked_at. Edited in place (stopped, extended). See SECURITY.md for what the secrets do. |
 | `link_report` | (version 11) **id** (derived from the link and `server_report`), **link**, **kind**, **property**, unit, **server_report** (32 hex), **received_at**, **by** (the member whose device imported it), area, urgency (`emergency`, `soon`, `whenever`), **text** (what the sender wrote, cleaned, untrusted), name and contact (wrapped, sensitive), contact_pref (`text`, `call`, `email`, `link_only`), photos (attachment ids, `about` this report), done (a job update saying the work is done), **reply_secret** (wrapped, sensitive), status (`new`, `seen`, `scheduled`, `done`, `closed`), task, completion. Edited in place by the household; may be deleted (spam). |
 | `link_reply` | (version 11) **id**, **report**, **link**, **by**, **at**, status, text. A record: what was sent back to the sender stays sent. |
 | `inspection` | (version 11) **id**, **property**, unit, **kind** (`move_in`, `move_out`, `routine`), **date**, tenant, **rooms** `[{name, room, entries: [{label, condition (good, fair, poor, damaged, none), note, photos: [attachment ids]}]}]`, signatures `[{name, role, date}]`, notes, compare_to (an earlier inspection), **by**. Edited in place. |
@@ -246,7 +246,8 @@ are records: `item.family`, `task.guidance` and saved manuals.
 
 ### Link secrets in an export (version 11)
 
-A `share_link` carries its link secret and private key, so an export (and
+A `share_link` carries its link secret, private key and (since the
+2026-11-29 security review) signing key, so an export (and
 a full backup) can open and answer the household's tenant and contractor
 links, like every other secret in it (D-188). Both are marked sensitive:
 never printed, never in a notification, never sent to Home Assistant. Stop
@@ -333,3 +334,40 @@ removes one, or adds a new kind bumps `version`.
   cannot apply the new kinds over sync, and clears the new fields when it
   saves a property or task: every device in a household should run this
   version before anyone makes a link.
+
+## Changes from the 2026-11-29 security review
+
+No `version` bump: the export is still version 11. The two new `share_link`
+fields are optional and read with defaults, so a file or a record from before
+still loads; a link without `signing_key` is shown as "needs to be made again"
+and can only be stopped (SECURITY.md, "Phase 12"). An older program reading a
+newer record ignores the two fields, and would clear them when it saves the link.
+
+Refusals when importing a file (and when applying a change from sync, a merge
+or an edit on the device; D-271 to D-275). Each looks only at the change itself:
+
+- A value nested more than **32** levels deep is refused (`oplog::MAX_VALUE_DEPTH`).
+  An export reads its own output back, and a backup file is read back out of the
+  finished zip; if either would not restore, there is an error and nothing is saved.
+- An `attachment` record must have `sha256` (and `thumb_sha256` when present)
+  of 64 lowercase hex characters and `media_type` exactly `image/jpeg` or
+  `application/pdf`. Anything else is refused. Adding a type later needs every
+  device updated first.
+- A deletion of the household, a member or a property is ignored (the app
+  never makes one). An older export that lists one as deleted still imports,
+  and the record is read as live.
+- Clock rule: a change dated more than 5 minutes after the file's own
+  `exported_at` is left out and counted (`refused`); a file whose `exported_at`
+  is more than a day ahead of this device's clock is refused. `exported_at` is
+  never earlier than the newest change in the file.
+- An import is one step: if it fails, the database is left exactly as empty as
+  before.
+- A backup zip is bounded while it is read: one file inside at most 25 MB, all
+  files together at most twice the zip's size, the export at most 40 times the
+  zip's size and no more than 512 MB; a small backup always gets 64 MB of each.
+- Plan records out of range (a wall end, a room corner, a pin, a label) are
+  left out or clamped when read, not when written.
+
+Not stored in an export, as before: the downloaded appliance library update.
+Since TL-1 it is kept on one device as the file exactly as downloaded plus its
+signed release note, and is checked again at every start.
