@@ -114,7 +114,7 @@ final class SmokeTests: XCTestCase {
 
         // Permission is asked here, when reminders are set up, not at launch.
         more.tap()
-        let settings = app.links["Reminders, calendar and settings"].firstMatch
+        let settings = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "Reminders, calendar and settings")).firstMatch
         waitFor(settings, "the settings link under More")
         settings.tap()
         let allow = app.buttons["Allow reminders"].firstMatch
@@ -197,7 +197,8 @@ final class SmokeTests: XCTestCase {
         let more = app.links["More"].firstMatch
         waitFor(more, "the tab bar")
         more.tap()
-        let binderLink = app.links["House binder"].firstMatch
+        // The row also shows a hint ("Print"), so its label starts with the name.
+        let binderLink = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "House binder")).firstMatch
         waitFor(binderLink, "the House binder link")
         binderLink.tap()
         let print = app.buttons["Print the whole binder"].firstMatch
