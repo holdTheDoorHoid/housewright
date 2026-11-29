@@ -131,7 +131,7 @@
 {/snippet}
 
 <section aria-labelledby="r-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/things">← House</a></p>
   <h1 id="r-h">Product recalls</h1>
   {#if error}
     <p role="alert">{error}</p>

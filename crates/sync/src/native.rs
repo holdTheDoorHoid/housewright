@@ -41,6 +41,18 @@ impl Transport for UreqTransport {
     /// Stops reading at `max_bytes` (review SY-9), so a server cannot make
     /// the app hold more than that in memory for one answer.
     fn send_limited(&mut self, req: HttpRequest, max_bytes: usize) -> Result<HttpResponse, String> {
+        self.send_within(req, max_bytes, None)
+    }
+
+    /// With `timeout`, this one request gets that long in all (connecting,
+    /// sending, the answer and its body) instead of the agent's own limit;
+    /// every other setting (no redirects, statuses as answers) stays.
+    fn send_within(
+        &mut self,
+        req: HttpRequest,
+        max_bytes: usize,
+        timeout: Option<Duration>,
+    ) -> Result<HttpResponse, String> {
         // https:// only, or plain http:// to this device (review SY-6), so
         // nothing of a request can travel unprotected over a network.
         if !crate::transport_url_ok(&req.url) {
@@ -55,7 +67,14 @@ impl Transport for UreqTransport {
         for (k, v) in &req.headers {
             b = b.header(k, v);
         }
-        let request = b.body(req.body).map_err(|e| e.to_string())?;
+        let mut request = b.body(req.body).map_err(|e| e.to_string())?;
+        if let Some(t) = timeout {
+            request = self
+                .agent
+                .configure_request(request)
+                .timeout_global(Some(t))
+                .build();
+        }
         let mut res = self.agent.run(request).map_err(|e| e.to_string())?;
         let status = res.status().as_u16();
         let headers = res

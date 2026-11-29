@@ -44,9 +44,10 @@ impl SyncClient {
         if let Some(s) = session {
             headers.push(("authorization".into(), format!("Bearer {s}")));
         }
+        let timeout = self.run_timeout();
         let res = self
             .transport
-            .send_limited(
+            .send_within(
                 HttpRequest {
                     method: method.into(),
                     url: format!("{server}{path}"),
@@ -54,6 +55,7 @@ impl SyncClient {
                     body: b,
                 },
                 crate::limits::SMALL,
+                timeout,
             )
             .map_err(SyncError::Offline)?;
         if (200..300).contains(&res.status) {
@@ -328,9 +330,10 @@ impl SyncClient {
         let mut csp: Option<String> = None;
         let mut csp_same = true;
         for (path, _, _) in housewright_crypto::page::FILES.iter() {
+            let timeout = self.run_timeout();
             let r = self
                 .transport
-                .send_limited(
+                .send_within(
                     HttpRequest {
                         method: "GET".into(),
                         url: format!("{server}/l/{path}"),
@@ -338,6 +341,7 @@ impl SyncClient {
                         body: vec![],
                     },
                     crate::limits::PAGE_FILE,
+                    timeout,
                 )
                 .map_err(SyncError::Offline)?;
             if r.status != 200 {
@@ -355,9 +359,10 @@ impl SyncClient {
             }
             files.insert(path.to_string(), r.body);
         }
+        let timeout = self.run_timeout();
         let release: Option<PageRelease> = self
             .transport
-            .send_limited(
+            .send_within(
                 HttpRequest {
                     method: "GET".into(),
                     url: format!("{server}/l/release.json"),
@@ -365,6 +370,7 @@ impl SyncClient {
                     body: vec![],
                 },
                 crate::limits::SMALL,
+                timeout,
             )
             .ok()
             .filter(|r| r.status == 200)

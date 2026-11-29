@@ -42,6 +42,10 @@ export interface MaintenanceWindow {
 export interface ReminderPrefs {
   quiet_hours?: TimeRange | null;
   maintenance_window?: MaintenanceWindow | null;
+  /** The weekly digest (P5); on unless false. */
+  weekly_digest?: boolean | null;
+  /** Home Assistant sends this person's task reminders (D-317). */
+  via_home_assistant?: boolean | null;
 }
 
 export interface ApiError {
@@ -925,6 +929,8 @@ type None = Record<string, never> | undefined;
 
 /** Every command: [arguments, result]. */
 export interface Commands {
+  history_import_preview: [{ csv: string }, HistoryPreview];
+  history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
   search: [{ q: string }, SearchHit[]];
   status: [None, Status];
   init: [
@@ -1832,6 +1838,33 @@ export interface UploadCommands {
 }
 
 /** Commands that return bytes: their arguments. */
+// -- bringing old records in (D-318) -------------------------------------------
+
+export type HistoryOutcome =
+  | { kind: 'completion'; task: string; task_title: string }
+  | { kind: 'note_on_thing'; item: string; thing_name: string }
+  | { kind: 'note_on_house' }
+  | { kind: 'already_recorded' }
+  | { kind: 'skipped'; reason: string };
+
+export interface HistoryRow {
+  line: number;
+  date: DateStr | null;
+  date_text: string;
+  what: string;
+  thing: string | null;
+  cost_minor: number | null;
+  notes: string[];
+  outcome: HistoryOutcome;
+}
+
+export interface HistoryPreview {
+  rows: HistoryRow[];
+  completions: number;
+  notes: number;
+  already: number;
+  skipped: number;
+  extra_columns: string[];
 // -- search (D-320) -------------------------------------------------------------
 
 export interface SearchHit {
@@ -1858,6 +1891,10 @@ export interface DownloadCommands {
   costs_csv: { year?: number; property_id?: string };
   inspection_pdf: { id: string; paper?: Paper };
   inspection_bundle: { id: string; paper?: Paper };
+  /** One task as a calendar event: its next due date, or a picked day and time (P6). */
+  task_ics: { id: string; date?: string; time?: string };
+  /** Every switched-on task over the coming months (R12). */
+  calendar_ics: { months?: number; mine?: boolean };
 }
 
 export const UPLOAD_COMMANDS: (keyof UploadCommands)[] = [
@@ -1881,6 +1918,8 @@ export const DOWNLOAD_COMMANDS: (keyof DownloadCommands)[] = [
   'costs_csv',
   'inspection_pdf',
   'inspection_bundle',
+  'task_ics',
+  'calendar_ics',
 ];
 
 export type Command = keyof Commands;
@@ -1920,6 +1959,8 @@ export const COMMANDS: Command[] = [
   'starting_plan',
   'all_suggested',
   'answer_suggestion',
+  'history_import_preview',
+  'history_import',
   'search',
   'attachments',
   'delete_attachment',

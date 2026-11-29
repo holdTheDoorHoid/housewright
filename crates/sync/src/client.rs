@@ -75,6 +75,23 @@ const GAP_WINDOW: u64 = 64;
 /// clean point.
 const STEP_REQUESTS: u32 = 4;
 
+// A background step (D-316, review B1): the phone gives the core a short,
+// fixed time while the app is closed, and that time must be real, not
+// just checked between steps.
+
+/// The time a background step may be given, in milliseconds: at least one
+/// second (a request needs some time to be worth starting), at most ten
+/// (a step is short; the phone's own budget is a few steps).
+pub const BACKGROUND_ALLOWANCE_MIN_MS: u64 = 1_000;
+pub const BACKGROUND_ALLOWANCE_MAX_MS: u64 = 10_000;
+/// A background step starts no request with less time than this left.
+const BACKGROUND_REQUEST_MIN_MS: u64 = 500;
+/// Requests one background step makes at most, even inside one piece of
+/// work (a normal step stops at a clean point after [`STEP_REQUESTS`],
+/// plus whatever the piece in progress needs; a background step also
+/// stops there, and never goes past this).
+const BACKGROUND_REQUESTS: u32 = 8;
+
 /// What one sync has used so far (review SY-1). Lives only in memory.
 #[derive(Clone, Copy, Debug, Default)]
 struct Run {
@@ -83,6 +100,9 @@ struct Run {
     /// One step of a stepwise sync: stop at the next clean point after
     /// this many requests.
     step_requests: Option<u32>,
+    /// A background step: its allowance in milliseconds. Every request
+    /// gets only the time left of it, so the whole step ends within it.
+    allowance_ms: Option<u64>,
     /// This device's acknowledged number was lowered once already.
     lowered_acked: bool,
     /// The server's numbers went backwards once already.
@@ -209,6 +229,16 @@ impl SyncClient {
         }
     }
 
+    /// The time limit for a request made outside [`SyncClient::call`]
+    /// (account requests, the tenant page, public downloads). None of them
+    /// is made during a sync today; should one ever be, inside a
+    /// background step it gets no more than the step's allowance.
+    pub(crate) fn run_timeout(&self) -> Option<std::time::Duration> {
+        self.run
+            .and_then(|r| r.allowance_ms)
+            .map(std::time::Duration::from_millis)
+    }
+
     pub fn is_set_up(store: &Store) -> Result<bool> {
         state::is_set_up(store)
     }
@@ -225,9 +255,21 @@ impl SyncClient {
         body: Vec<u8>,
     ) -> Result<HttpResponse> {
         for attempt in 0..2 {
+            let mut timeout = None;
             if let Some(run) = self.run.as_mut() {
-                if now_ms(store).saturating_sub(run.started_ms) >= SYNC_HARD_MS {
+                let used = now_ms(store).saturating_sub(run.started_ms);
+                if used >= SYNC_HARD_MS {
                     return Err(SyncError::Paused);
+                }
+                if let Some(allowance) = run.allowance_ms {
+                    // A background step (D-316): a few requests at most,
+                    // each given only what is left of the allowance (the
+                    // clock may jump back: never more than the allowance).
+                    let left = allowance.saturating_sub(used);
+                    if run.requests >= BACKGROUND_REQUESTS || left < BACKGROUND_REQUEST_MIN_MS {
+                        return Err(SyncError::Paused);
+                    }
+                    timeout = Some(std::time::Duration::from_millis(left));
                 }
                 run.requests += 1;
             }
@@ -239,7 +281,7 @@ impl SyncClient {
             }
             let res = self
                 .transport
-                .send_limited(
+                .send_within(
                     HttpRequest {
                         method: method.to_string(),
                         url: format!("{server}{path}"),
@@ -247,6 +289,7 @@ impl SyncClient {
                         body: body.clone(),
                     },
                     crate::limits::for_request(method, path),
+                    timeout,
                 )
                 .map_err(SyncError::Offline)?;
             if let Some(t) = res
@@ -531,7 +574,7 @@ impl SyncClient {
     /// thousand pages, it stops where it can resume and reports
     /// [`SyncReport::unfinished`]; the next sync carries on.
     pub fn sync(&mut self, store: &mut Store, blobs: &mut dyn BlobStore) -> Result<SyncReport> {
-        self.sync_run(store, blobs, None)
+        self.sync_run(store, blobs, None, None)
     }
 
     /// One short step of a sync (review SY-1, part 2): the same work as
@@ -545,7 +588,31 @@ impl SyncClient {
         store: &mut Store,
         blobs: &mut dyn BlobStore,
     ) -> Result<SyncReport> {
-        self.sync_run(store, blobs, Some(STEP_REQUESTS))
+        self.sync_run(store, blobs, Some(STEP_REQUESTS), None)
+    }
+
+    /// One step while the app is closed (D-316, review B1): like
+    /// [`SyncClient::sync_step`], but the whole step ends within
+    /// `allowance_ms` (between [`BACKGROUND_ALLOWANCE_MIN_MS`] and
+    /// [`BACKGROUND_ALLOWANCE_MAX_MS`]). Each request is given only the
+    /// time left (a slow server's request fails as "can't reach the
+    /// server"), no request starts with less than half a second left, and
+    /// a step makes at most a few requests. Stopping early, or a request
+    /// timing out, leaves nothing half done: batches are sealed and saved
+    /// before they are sent and the cursor is saved per page, so the next
+    /// step, in the background or in the open app, carries on.
+    pub fn sync_step_background(
+        &mut self,
+        store: &mut Store,
+        blobs: &mut dyn BlobStore,
+        allowance_ms: u64,
+    ) -> Result<SyncReport> {
+        if !(BACKGROUND_ALLOWANCE_MIN_MS..=BACKGROUND_ALLOWANCE_MAX_MS).contains(&allowance_ms) {
+            return Err(SyncError::Invalid(format!(
+                "A background sync step needs between {BACKGROUND_ALLOWANCE_MIN_MS} and {BACKGROUND_ALLOWANCE_MAX_MS} milliseconds."
+            )));
+        }
+        self.sync_run(store, blobs, Some(STEP_REQUESTS), Some(allowance_ms))
     }
 
     fn sync_run(
@@ -553,11 +620,13 @@ impl SyncClient {
         store: &mut Store,
         blobs: &mut dyn BlobStore,
         step: Option<u32>,
+        allowance_ms: Option<u64>,
     ) -> Result<SyncReport> {
         let mut st = State::load(store)?;
         let outer = self.run.replace(Run {
             started_ms: now_ms(store),
             step_requests: step,
+            allowance_ms,
             ..Default::default()
         });
         let mut report = SyncReport::default();
@@ -2002,7 +2071,8 @@ impl SyncClient {
     /// downloads that are not sync (the CPSC recall list when there is no
     /// feed). No signature, no cookies, only `Accept: application/json`.
     pub fn get_public(&mut self, url: &str) -> std::result::Result<HttpResponse, String> {
-        self.transport.send_limited(
+        let timeout = self.run_timeout();
+        self.transport.send_within(
             HttpRequest {
                 method: "GET".into(),
                 url: url.into(),
@@ -2010,6 +2080,7 @@ impl SyncClient {
                 body: vec![],
             },
             crate::limits::PUBLIC,
+            timeout,
         )
     }
 

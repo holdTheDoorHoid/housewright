@@ -138,3 +138,9 @@ export function sizeText(n: number): string {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** Open one task in the phone's or computer's calendar app (R12, P6). */
+export function addToCalendar(task: { id: string; title: string }, date?: string, time?: string): Promise<void> {
+  const name = task.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'task';
+  return openFile('task_ics', { id: task.id, date, time }, `${name}.ics`, 'text/calendar');
+}

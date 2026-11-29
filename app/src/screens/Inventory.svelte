@@ -121,7 +121,7 @@
 </script>
 
 <section aria-labelledby="inv-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/things">← House</a></p>
   <h1 id="inv-h">Master inventory</h1>
   {#if error}
     <p role="alert">{error}</p>

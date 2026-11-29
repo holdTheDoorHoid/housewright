@@ -11,8 +11,10 @@
 
 mod alerts;
 mod binder;
+mod calendar;
 mod contractors;
 mod dto;
+mod history;
 mod hosting;
 mod insurance;
 mod inventory;
@@ -94,6 +96,8 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "history_import_preview",
+    "history_import",
     "search",
     "attachments",
     "delete_attachment",
@@ -493,6 +497,7 @@ impl Api {
                 let a: AnswerArgs = args(a)?;
                 ok(self.answer_suggestion(a)?)
             }
+            "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.
                 let q = a.get("q").and_then(Value::as_str).unwrap_or("").to_string();

@@ -190,65 +190,10 @@ impl HouseData {
     }
 }
 
-/// Due dates over the next year: evaluate, pretend it was done on the due
-/// date, evaluate again. Uses the real schedule engine, so every kind of
-/// schedule is projected exactly as the app would remind about it.
+/// Due dates over the next year, as the app would remind about them (shared
+/// with the calendar file, so paper and calendar agree).
 fn project(store: &Store, task: &Task, now: Timestamp, tz: &TimeZone) -> Result<Vec<Date>> {
-    let today = civil_date(now, tz);
-    let horizon = today
-        .checked_add(jiff::Span::new().days(365))
-        .unwrap_or(today);
-    let status = store.task_status(task, now)?;
-    let mut out = Vec::new();
-    let Some(w) = status.eval.window else {
-        return Ok(out);
-    };
-    if !status.eval.state.is_live() {
-        return Ok(out);
-    }
-    let mut due = w.due;
-    // Later occurrences: add pretend completions on each due date.
-    let mut pretend: Vec<Timestamp> = store
-        .effective_completions(task.id)?
-        .iter()
-        .map(|c| c.at)
-        .collect();
-    for _ in 0..60 {
-        if due >= horizon {
-            break;
-        }
-        out.push(due);
-        if matches!(
-            task.schedule,
-            housewright_core::schedule::Schedule::OneOff { .. }
-        ) {
-            break;
-        }
-        // Done at noon on the due date (or today, if it is overdue).
-        let done_on = due.max(today);
-        let Ok(at) = tz.to_timestamp(done_on.at(12, 0, 0, 0)) else {
-            break;
-        };
-        pretend.push(at);
-        let input = housewright_core::schedule::ScheduleInput {
-            schedule: &task.schedule,
-            window: task.window,
-            start: task.start,
-            assumed_last_done: None,
-            completions: &pretend,
-            snoozes: &[],
-            readings: &[],
-            climate: &store.fetch::<Property>(&task.property.to_string())?.climate,
-            paused: false,
-            not_applicable: false,
-        };
-        let e = housewright_core::schedule::evaluate(&input, at, tz);
-        match e.window {
-            Some(w) if w.due > due => due = w.due,
-            _ => break,
-        }
-    }
-    Ok(out)
+    housewright_core::calendar::upcoming(store, task, now, tz, 365)
 }
 
 fn task_data(store: &Store, t: Task, now: Timestamp, tz: &TimeZone) -> Result<TaskData> {
