@@ -83,10 +83,19 @@ fn rule(bucket: &str) -> (f64, f64) {
         "create-bad" => (5.0, 5.0 / 60.0),
         "signin-link" => (20.0, 10.0),
         "signin-poll" => (120.0, 60.0),
-        "webhook" => (300.0, 300.0),
+        // Billing webhooks whose signature does not verify (review HO-1).
+        // A signed one spends nothing: the signature is checked first, so
+        // junk from anywhere can never block the payment service.
+        "webhook-bad" => (30.0, 10.0),
+        // Replacing one destination's reminder schedule, keyed by the
+        // destination (review HO-3); signed requests only.
+        "reminders-put" => (20.0, 2.0),
         "destination" => (10.0, 1.0),
         "labels" => (10.0, 2.0),
+        // Archive tickets, per household (signed requests; review HO-8).
         "archive" => (5.0, 1.0),
+        // Downloads with a wrong or expired ticket, per address (HO-8).
+        "archive-bad" => (30.0, 10.0),
         _ => (60.0, 60.0),
     }
 }
@@ -96,6 +105,7 @@ fn global_rule(bucket: &str) -> (f64, f64) {
     match bucket {
         "create" => (20.0, 20.0 / 60.0),
         "link-bad" => (300.0, 100.0),
+        "archive-bad" => (300.0, 100.0),
         "pair-bad" => (300.0, 100.0),
         "recovery-bad" => (100.0, 50.0),
         "create-bad" => (20.0, 20.0 / 60.0),
@@ -149,6 +159,15 @@ impl Limiter {
                 | "pair"
                 | "pair-per-invitation"
                 | "recovery"
+                // Per address only (review HO-1): a server-wide junk
+                // bucket is not needed, as signed webhooks never spend.
+                | "webhook-bad"
+                // Keyed by a household's own destination: nobody else's.
+                | "reminders-put"
+                // Per household, after the signature (review HO-8).
+                | "archive"
+                | "destination"
+                | "labels"
         ) {
             return true;
         }

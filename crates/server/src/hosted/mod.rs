@@ -41,17 +41,46 @@ pub use providers::Providers;
 
 use crate::AppState;
 
+/// Free bytes on the disk that holds a folder (review HO-5). Injected so
+/// tests can pretend the disk is full.
+pub type FreeSpace = Arc<dyn Fn(&std::path::Path) -> Option<u64> + Send + Sync>;
+
+/// The real free space: what an unprivileged process may still write.
+pub fn disk_free_space() -> FreeSpace {
+    Arc::new(|p: &std::path::Path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+            // SAFETY: `statvfs` writes only into `st`, which is a plain
+            // C struct of integers, valid when zeroed; `c` is a
+            // NUL-terminated path that outlives the call.
+            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+            let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+            (r == 0).then(|| (st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = p;
+            None
+        }
+    })
+}
+
 /// What `AppState::open` needs to run hosted.
 #[derive(Clone)]
 pub struct HostedSetup {
     pub cfg: HostedConfig,
     pub providers: Providers,
     pub vapid: Option<Arc<webpush::Vapid>>,
+    /// Where free disk space is read (review HO-5).
+    pub free_space: FreeSpace,
 }
 
 impl HostedSetup {
     /// Read the settings, the secrets they name, and the VAPID key.
     pub fn from_config(cfg: HostedConfig, data_dir: &std::path::Path) -> Result<Self, String> {
+        cfg.check()?;
         std::fs::create_dir_all(data_dir).map_err(|e| format!("data folder: {e}"))?;
         let vapid = if cfg.push.enabled {
             Some(Arc::new(webpush::Vapid::load_or_create(data_dir)?))
@@ -63,6 +92,7 @@ impl HostedSetup {
             cfg,
             providers,
             vapid,
+            free_space: disk_free_space(),
         })
     }
 }
@@ -74,7 +104,16 @@ pub(crate) struct Hosted {
     db: Mutex<Connection>,
     /// One-time download tickets: ticket hash to (space, expiry).
     pub tickets: Mutex<HashMap<String, (String, u64)>>,
+    /// Archive downloads running now: a service-wide count, and which
+    /// households have one (review HO-2).
+    pub archive_slots: Arc<tokio::sync::Semaphore>,
+    pub archive_busy: Mutex<std::collections::HashSet<String>>,
     pub page_release: PageRelease,
+    /// The key for [`Hosted::keyed`] (review HO-12): a file beside the
+    /// databases, never in them and never in a backup snapshot.
+    hash_key: [u8; 32],
+    free_space: FreeSpace,
+    data_dir: std::path::PathBuf,
 }
 
 impl Hosted {
@@ -98,20 +137,100 @@ impl Hosted {
             }
             None => PageRelease::unsigned(PageManifest::current()),
         };
-        Ok(Hosted {
+        let hash_key = load_hash_key(data_dir)?;
+        let h = Hosted {
+            hash_key,
+            free_space: setup.free_space.clone(),
+            data_dir: data_dir.to_path_buf(),
+            archive_slots: Arc::new(tokio::sync::Semaphore::new(
+                (setup.cfg.limits.archive_streams as usize).max(1),
+            )),
+            archive_busy: Mutex::new(Default::default()),
             cfg: setup.cfg,
             providers: setup.providers,
             vapid: setup.vapid,
             db: Mutex::new(conn),
             tickets: Mutex::new(HashMap::new()),
             page_release,
-        })
+        };
+        h.remember_old_trials()
+            .map_err(|e| format!("accounts database: {e}"))?;
+        Ok(h)
+    }
+
+    /// Free bytes on the data folder's disk, if known.
+    pub(crate) fn free_bytes(&self) -> Option<u64> {
+        (self.free_space)(&self.data_dir)
+    }
+
+    /// The first start with the `trials` table: every account that has a
+    /// household has had its trial (review HO-5).
+    fn remember_old_trials(&self) -> rusqlite::Result<()> {
+        let conn = self.db();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM trials", [], |r| r.get(0))?;
+        if n > 0 {
+            return Ok(());
+        }
+        let emails: Vec<(String, i64)> = conn
+            .prepare("SELECT a.email, h.created_ms FROM accounts a JOIN households h ON h.account = a.id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (e, at) in emails {
+            conn.execute(
+                "INSERT OR IGNORE INTO trials (mailbox, at_ms) VALUES (?1, ?2)",
+                rusqlite::params![self.keyed(&accounts::mailbox_key(&e)), at],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A keyed hash (HMAC-SHA-256, hex) of an address, network, mailbox
+    /// or phone number (review HO-12): what counters and sign-ins keep
+    /// instead of the value. Unlike a plain hash it cannot be reversed by
+    /// trying every IPv4 address or a list of e-mail addresses without the
+    /// key, which is not in the databases or the backups.
+    pub(crate) fn keyed(&self, s: &str) -> String {
+        use hmac::{Hmac, KeyInit as _, Mac};
+        let mut m = <Hmac<sha2::Sha256>>::new_from_slice(&self.hash_key).expect("any key length");
+        m.update(s.as_bytes());
+        housewright_crypto::encoding::hex(&m.finalize().into_bytes())
     }
 
     /// The accounts database. Lock order: the main database may be held
     /// while taking this one, never the other way round.
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The keyed-hash key, `hash-key` in the data folder, made at first start
+/// (32 random bytes, readable by the server's user only). Losing it only
+/// resets counters and the one-trial-per-mailbox memory (review HO-12).
+fn load_hash_key(data_dir: &std::path::Path) -> Result<[u8; 32], String> {
+    let p = data_dir.join("hash-key");
+    match std::fs::read(&p) {
+        Ok(b) => b
+            .try_into()
+            .map_err(|_| "hash-key is damaged (it must be 32 bytes)".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let k = housewright_crypto::primitives::random::<32>().map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::io::Write as _;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&p)
+                    .map_err(|e| format!("hash-key: {e}"))?;
+                f.write_all(&k).map_err(|e| format!("hash-key: {e}"))?;
+            }
+            #[cfg(not(unix))]
+            std::fs::write(&p, k).map_err(|e| format!("hash-key: {e}"))?;
+            Ok(k)
+        }
+        Err(e) => Err(format!("hash-key: {e}")),
     }
 }
 
@@ -173,7 +292,40 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              due_ms INTEGER NOT NULL, title TEXT, sent_ms INTEGER, attempts INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS reminders_due ON reminders(sent_ms, due_ms);
          CREATE INDEX IF NOT EXISTS reminders_destination ON reminders(destination);",
-    )
+    )?;
+    // Lookups made on every claim, webhook and checkout (review SV-2 hand-off,
+    // HO-1, HO-4): without them each is a scan of every household.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS households_claim ON households(claim_hash);
+         CREATE INDEX IF NOT EXISTS households_subscription ON households(subscription);
+         CREATE INDEX IF NOT EXISTS households_customer ON households(customer);
+         CREATE INDEX IF NOT EXISTS checkouts_household ON checkouts(household, created_ms);
+         -- One free trial per mailbox, remembered after the account is
+         -- deleted (review HO-5): only a keyed hash of the mailbox.
+         CREATE TABLE IF NOT EXISTS trials (mailbox TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);
+         -- What each top-up transaction credited, to take back on a refund
+         -- or chargeback (review HO-13).
+         CREATE TABLE IF NOT EXISTS topup_credits (
+             txn TEXT PRIMARY KEY, household TEXT NOT NULL, kind TEXT NOT NULL,
+             amount INTEGER NOT NULL, at_ms INTEGER NOT NULL);",
+    )?;
+    // The checkout's address, to offer an open one again (review HO-10).
+    let _ = conn.execute("ALTER TABLE checkouts ADD COLUMN url TEXT", []);
+    Ok(())
+}
+
+/// A line for the operator: every alert starts `housewright-server:
+/// ALERT:` so one journal filter finds them all (GO-LIVE monthly checks).
+pub(crate) fn alert(msg: &str) {
+    eprintln!("housewright-server: ALERT: {msg}");
+}
+
+/// [`alert`], at most `per_day` times a UTC day for `key` (so junk cannot
+/// flood the journal).
+pub(crate) fn alert_daily(conn: &Connection, key: &str, now: u64, per_day: u32, msg: &str) {
+    if plans::bump_if_under(conn, &format!("alert:{key}"), now, per_day).unwrap_or(false) {
+        alert(msg);
+    }
 }
 
 /// SHA-256 of a secret, hex: what the accounts database keeps instead.
@@ -221,7 +373,7 @@ pub(crate) fn date_words(ms: u64) -> String {
 /// The hosted routes (merged into the main router only when hosted).
 pub(crate) fn routes() -> axum::Router<AppState> {
     use axum::extract::DefaultBodyLimit;
-    use axum::routing::{delete, get, post, put};
+    use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/account/signin", post(accounts::signin_start))
         .route("/v1/account/signin/look", post(accounts::signin_look))
@@ -242,33 +394,7 @@ pub(crate) fn routes() -> axum::Router<AppState> {
             "/v1/billing/webhook",
             post(accounts::webhook).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
-        .route("/v1/s/{space}/hosting", get(extras::hosting_view))
-        .route("/v1/s/{space}/archive", post(archive::ticket))
         .route("/v1/archive/{ticket}", get(archive::download))
-        .route(
-            "/v1/s/{space}/extras/destinations",
-            get(extras::list_destinations).post(extras::add_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}",
-            delete(extras::remove_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}/verify",
-            post(extras::verify_destination),
-        )
-        .route(
-            "/v1/s/{space}/extras/destinations/{id}/reminders",
-            put(extras::put_reminders),
-        )
-        .route(
-            "/v1/s/{space}/extras/labels",
-            post(extras::read_label).layer(DefaultBodyLimit::max(extras::LABEL_BODY)),
-        )
-        .route(
-            "/v1/s/{space}/extras/{extra}",
-            put(extras::extra_on).delete(extras::extra_off),
-        )
         .route("/a", get(accounts::page_redirect))
         .route("/a/", get(accounts::page_html))
         .route("/a/signin.js", get(accounts::page_js))
@@ -327,6 +453,42 @@ impl Hosted {
     }
 }
 
+/// The hosted routes of one household (`/v1/s/{space}/...`), signed by
+/// its devices. The main router puts them behind the same check as the
+/// core household routes (review SV-3, HO-8): signature headers, clock and
+/// device are checked before the body is read.
+pub(crate) fn household_routes() -> axum::Router<AppState> {
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::{delete, get, post, put};
+    axum::Router::new()
+        .route("/v1/s/{space}/hosting", get(extras::hosting_view))
+        .route("/v1/s/{space}/archive", post(archive::ticket))
+        .route(
+            "/v1/s/{space}/extras/destinations",
+            get(extras::list_destinations).post(extras::add_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}",
+            delete(extras::remove_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/verify",
+            post(extras::verify_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/reminders",
+            put(extras::put_reminders),
+        )
+        .route(
+            "/v1/s/{space}/extras/labels",
+            post(extras::read_label).layer(DefaultBodyLimit::max(extras::LABEL_BODY)),
+        )
+        .route(
+            "/v1/s/{space}/extras/{extra}",
+            put(extras::extra_on).delete(extras::extra_off),
+        )
+}
+
 /// Run the timed work: lapses, warnings, deletions, reminders. Called
 /// once a minute by the server, and directly by tests.
 pub fn tick(state: &AppState) {
@@ -334,5 +496,6 @@ pub fn tick(state: &AppState) {
         return;
     }
     plans::tick(state);
+    accounts::reconcile(state);
     extras::send_due(state);
 }

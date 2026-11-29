@@ -764,6 +764,31 @@ async fn server_time(
 /// page a person on the home network opens could fill the server. There
 /// only the origins in `--app-origin` may.
 fn cors_allows(cfg: &Config, origin: &HeaderValue, path: &str) -> bool {
+    // Hosted (review HO-7): starting a sign-in sends an e-mail to any
+    // address, so only the app's own origins may start one from a
+    // browser: the Tauri app's, the web app's (`--app-origin`) and the
+    // hosting page's own. Native requests carry no Origin and are not
+    // affected; every other route stays open as above.
+    if let Some(h) = &cfg.hosted
+        && path.trim_end_matches('/').ends_with("/v1/account/signin")
+    {
+        let o = origin.to_str().unwrap_or("");
+        let own = url::Url::parse(&h.cfg.public_url)
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default();
+        return [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(o))
+            || own.eq_ignore_ascii_case(o)
+            || cfg
+                .app_origins
+                .iter()
+                .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case(o));
+    }
     let open_registration = cfg.registration_token.is_none() && cfg.hosted.is_none();
     if !open_registration || !path.trim_end_matches('/').ends_with("/v1/spaces") {
         return true;
@@ -821,6 +846,11 @@ pub fn router(state: AppState) -> Router {
     // Every household route: the device is checked before its body is
     // read (SV-3).
     let household = Router::new()
+        .merge(if state.hosted().is_some() {
+            hosted::household_routes()
+        } else {
+            Router::new()
+        })
         .route("/v1/s/{space}/roster", get(get_roster).post(update_roster))
         .route("/v1/s/{space}/keys", get(get_keys))
         .route("/v1/s/{space}/ops", get(pull_ops).post(push_ops))
@@ -1094,7 +1124,20 @@ pub fn snapshot(data_dir: &Path, out: &Path) -> Result<(), String> {
         let conn = Connection::open(&src).map_err(|e| format!("{name}: {e}"))?;
         conn.execute("VACUUM INTO ?1", [dst.to_string_lossy().as_ref()])
             .map_err(|e| format!("{name}: {e}"))?;
+        if name == "accounts.db" {
+            // Sign-ins and rate counters are short-lived records of who
+            // asked from where; backups keep months, so they are left out
+            // (review HO-12). Deleted with secure_delete, then vacuumed,
+            // so no free page of the copy holds them.
+            let copy = Connection::open(&dst).map_err(|e| format!("{name}: {e}"))?;
+            copy.execute_batch(
+                "PRAGMA secure_delete = ON; DELETE FROM signins; DELETE FROM counters; VACUUM;",
+            )
+            .map_err(|e| format!("{name}: {e}"))?;
+        }
     }
+    // `hash-key` is deliberately not copied (review HO-12): the keyed
+    // hashes in the copy cannot be checked against a list of addresses.
     for name in ["registration-token", "vapid-key"] {
         let src = data_dir.join(name);
         if src.exists() {

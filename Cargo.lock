@@ -1691,6 +1691,7 @@ dependencies = [
  "housewright-crypto",
  "housewright-recalls",
  "jiff",
+ "libc",
  "p256",
  "rusqlite",
  "rustls",
