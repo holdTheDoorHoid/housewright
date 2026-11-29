@@ -5,7 +5,15 @@
 //! person just picked when rescheduling. `calendar_ics`: every switched-on
 //! task over the coming months, for importing once into Google or Apple
 //! Calendar. A file leaves the app, so a thing marked private (D-41) is
-//! never named in it, nor where it is.
+//! never named in it, nor where it is; the same goes for a thing whose
+//! location note is private. The many-month file leaves the tasks of
+//! private things out altogether (a task's own title often says what the
+//! thing is), as the Home Assistant bridge does; one task put in a calendar
+//! on purpose keeps its title and loses the thing and the place.
+//!
+//! One record another device damaged must never stop the whole file
+//! (security review 2026-11-29, CO-1): an unknown time zone falls back, and
+//! a task whose dates cannot be worked out is left out.
 
 use housewright_core::calendar::{self, CalEvent};
 use housewright_core::model::*;
@@ -51,10 +59,7 @@ impl Api {
     }
 
     fn cal_event(&self, t: &Task, date: Date, time: Option<Time>, names: &Names) -> CalEvent {
-        let private = t
-            .item
-            .and_then(|i| names.items.get(&i))
-            .is_some_and(|i| i.sensitivity == Sensitivity::Sensitive);
+        let private = private_thing(t, names);
         let r = reminder_text(t, names);
         let mut lines: Vec<String> = Vec::new();
         if !private && let Some(i) = &r.item {
@@ -80,8 +85,7 @@ impl Api {
 
     fn task_ics(&self, a: TaskIcsArgs) -> Result<Vec<u8>, ApiError> {
         let t = self.task(&a.id)?;
-        let p: Property = self.store.fetch(&t.property.to_string())?;
-        let tz = TimeZone::get(&p.time_zone)?;
+        let tz = self.zone_of(&t, &TimeZone::UTC);
         let now = self.store.now();
         let date = match a.date.as_deref().filter(|s| !s.is_empty()) {
             Some(d) => d
@@ -115,18 +119,23 @@ impl Api {
         let me = self.me()?;
         let now = self.store.now();
         let names = self.names()?;
-        let p = self.first_property()?;
-        let tz = TimeZone::get(&p.time_zone)?;
+        let tz = self
+            .first_property()
+            .ok()
+            .and_then(|p| TimeZone::get(&p.time_zone).ok())
+            .unwrap_or(TimeZone::UTC);
         let mut events = Vec::new();
         for (t, _) in self.store.ranked_tasks(me.id, now, false)? {
-            if !t.active || (a.mine && t.owner != me.id) {
+            if !t.active || (a.mine && t.owner != me.id) || private_thing(&t, &names) {
                 continue;
             }
-            let ttz = match self.store.fetch::<Property>(&t.property.to_string()) {
-                Ok(tp) => TimeZone::get(&tp.time_zone)?,
-                Err(_) => tz.clone(),
+            let ttz = self.zone_of(&t, &tz);
+            // A task whose dates cannot be worked out is left out; the
+            // rest of the plan still goes in the file.
+            let Ok(dates) = calendar::upcoming(&self.store, &t, now, &ttz, days) else {
+                continue;
             };
-            for d in calendar::upcoming(&self.store, &t, now, &ttz, days)? {
+            for d in dates {
                 events.push(self.cal_event(&t, d, None, &names));
             }
         }
@@ -137,6 +146,29 @@ impl Api {
         };
         Ok(calendar::ics(&name, &events, &tz, now).into_bytes())
     }
+}
+
+impl Api {
+    /// The time zone of a task's property; `fallback` when the property
+    /// cannot be read or names a zone nobody knows.
+    fn zone_of(&self, t: &Task, fallback: &TimeZone) -> TimeZone {
+        self.store
+            .fetch::<Property>(&t.property.to_string())
+            .ok()
+            .and_then(|p| TimeZone::get(&p.time_zone).ok())
+            .unwrap_or_else(|| fallback.clone())
+    }
+}
+
+/// Private for a file that leaves the app: the thing is marked private, or
+/// the note saying where it is kept is.
+fn private_thing(t: &Task, names: &Names) -> bool {
+    t.item.and_then(|i| names.items.get(&i)).is_some_and(|i| {
+        i.sensitivity == Sensitivity::Sensitive
+            || i.location_note
+                .as_ref()
+                .is_some_and(|n| n.sensitivity == Sensitivity::Sensitive)
+    })
 }
 
 #[cfg(test)]

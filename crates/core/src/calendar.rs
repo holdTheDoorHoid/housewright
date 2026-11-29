@@ -39,6 +39,7 @@ pub fn upcoming(
         return Ok(out);
     }
     let mut due = w.due;
+    let climate = store.fetch::<Property>(&task.property.to_string())?.climate;
     // Later occurrences: add pretend completions on each due date.
     let mut pretend: Vec<Timestamp> = store
         .effective_completions(task.id)?
@@ -67,7 +68,7 @@ pub fn upcoming(
             completions: &pretend,
             snoozes: &[],
             readings: &[],
-            climate: &store.fetch::<Property>(&task.property.to_string())?.climate,
+            climate: &climate,
             paused: false,
             not_applicable: false,
         };
@@ -110,7 +111,9 @@ fn text(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             ';' => out.push_str("\\;"),
             ',' => out.push_str("\\,"),
-            '\n' => out.push_str("\\n"),
+            // Unicode's own line and paragraph separators count as a line
+            // break too, so no reader can take one for the end of a field.
+            '\n' | '\u{2028}' | '\u{2029}' => out.push_str("\\n"),
             c if c.is_control() => {}
             c => out.push(c),
         }
@@ -269,6 +272,14 @@ mod tests {
             s.contains("SUMMARY:A\\;B\\,C\\\\D\\nBEGIN:VEVENT\r\n"),
             "{s}"
         );
+        // Unicode's line and paragraph separators are line breaks too.
+        let s = ics(
+            "Housewright",
+            &[ev("A\u{2028}B\u{2029}C", None)],
+            &ny(),
+            Timestamp::from_second(1_800_000_000).unwrap(),
+        );
+        assert!(s.contains("SUMMARY:A\\nB\\nC\r\n"), "{s}");
         assert_eq!(s.matches("\r\nBEGIN:VEVENT\r\n").count(), 1);
     }
 }
