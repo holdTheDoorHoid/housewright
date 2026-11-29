@@ -77,7 +77,7 @@ pub struct JobShare {
 }
 
 /// A report link or a job link (D-179). Edited in place (revoked, expiry
-/// extended). The two secrets are sensitive: never printed, never in a
+/// extended). The three secrets are sensitive: never printed, never in a
 /// reminder, never sent to Home Assistant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShareLink {
@@ -103,6 +103,17 @@ pub struct ShareLink {
     pub secret: Flagged<String>,
     /// The link's private key (P-256, base64url) that opens what arrives.
     pub private_key: Flagged<String>,
+    /// The key that signs the link's manifest (ECDSA P-256, base64url).
+    /// The link itself carries its fingerprint, so the page shows only what
+    /// the household signed (review CR-2). Missing on links made by test
+    /// builds before manifests were signed: those links no longer open and
+    /// are shown as needing to be made again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<Flagged<String>>,
+    /// The version of the manifest last sent. Every update sends a higher
+    /// one; the page refuses a manifest older than one it has seen (CR-3).
+    #[serde(default)]
+    pub manifest_version: u64,
     pub shares: LinkShares,
     pub created_by: MemberId,
     pub created_at: Timestamp,
@@ -116,6 +127,20 @@ impl ShareLink {
     /// Whether the link still accepts reports at `now`.
     pub fn active(&self, now: Timestamp) -> bool {
         self.revoked_at.is_none() && now < self.expires
+    }
+
+    /// Whether this link can still be opened: links made before manifests
+    /// were signed cannot, and must be made again.
+    pub fn usable(&self) -> bool {
+        self.signing_key.is_some()
+    }
+
+    /// The version for the next manifest: above the last one, and at least
+    /// `now` in milliseconds, so two devices updating the same link without
+    /// having synced still move forward.
+    pub fn next_manifest_version(&self, now: Timestamp) -> u64 {
+        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or(0);
+        self.manifest_version.saturating_add(1).max(now_ms)
     }
 }
 

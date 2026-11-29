@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use housewright_core::store::WallClock;
 use housewright_crypto::encoding::{b64, unb64};
-use housewright_crypto::link::{LinkKey, LinkSecret, ReplySecret, id16, new_id16};
+use housewright_crypto::link::{LinkKey, LinkSecret, LinkSigningKey, ReplySecret, id16, new_id16};
 use housewright_crypto::wire::{CreateLink, Inbox, LinkView, PostReply, ReplyList};
 use housewright_sync::{HttpRequest, HttpResponse};
 
@@ -41,6 +41,7 @@ fn public(
 struct TestLink {
     secret: LinkSecret,
     key: LinkKey,
+    signing: LinkSigningKey,
 }
 
 fn owner(lab: &Lab) -> Device {
@@ -57,7 +58,10 @@ fn make_link(lab: &Lab, d: &mut Device, kind: &str, days: u64) -> TestLink {
         r#"{{"v":1,"kind":"{kind}","title":"12 Oak Street","areas":["Kitchen"],"pk":"{}","expires_ms":0}}"#,
         key.public().to_b64()
     );
-    let sealed = secret.seal_manifest(manifest.as_bytes()).unwrap();
+    let signing = LinkSigningKey::generate().unwrap();
+    let sealed = secret
+        .seal_manifest(&signing, 1, manifest.as_bytes())
+        .unwrap();
     d.client
         .link_create(
             &d.store,
@@ -70,7 +74,11 @@ fn make_link(lab: &Lab, d: &mut Device, kind: &str, days: u64) -> TestLink {
             },
         )
         .unwrap();
-    TestLink { secret, key }
+    TestLink {
+        secret,
+        key,
+        signing,
+    }
 }
 
 fn submission(l: &TestLink, text: &str, reply: &ReplySecret) -> (String, Vec<u8>) {
@@ -123,10 +131,14 @@ fn the_server_keeps_only_ciphertext_and_serves_only_link_holders() {
     let r = view(&lab, &l, &l.secret.server_token());
     assert_eq!(r.status, 200);
     let v: LinkView = serde_json::from_slice(&r.body).unwrap();
-    let m = l
+    let (version, m) = l
         .secret
-        .open_manifest(&unb64(&v.manifest).unwrap())
+        .open_manifest(
+            &l.signing.public().fingerprint(),
+            &unb64(&v.manifest).unwrap(),
+        )
         .unwrap();
+    assert_eq!(version, 1);
     assert!(String::from_utf8(m).unwrap().contains("12 Oak Street"));
     // A wrong token and an unknown link look the same.
     let other = LinkSecret::generate().unwrap();
@@ -157,6 +169,7 @@ fn the_server_keeps_only_ciphertext_and_serves_only_link_holders() {
         "555-0199-7788",
         "12 Oak Street",
         &l.secret.token(),
+        &l.secret.fragment(&l.signing.public()),
         &l.secret.server_token(),
         &reply.to_b64(),
     ] {
@@ -423,8 +436,32 @@ fn the_page_is_served_with_a_strict_policy() {
     let html = String::from_utf8(public(&lab, "GET", "/l/", &[], vec![]).body).unwrap();
     // No inline script, no inline handlers.
     assert!(!html.contains("<script>") && !html.contains("onclick") && !html.contains("onload"));
-    let js = String::from_utf8(public(&lab, "GET", "/l/report.js", &[], vec![]).body).unwrap();
-    assert!(!js.contains("innerHTML") && !js.contains("eval(") && !js.contains("document.write"));
+    for path in ["/l/report.js", "/l/link-crypto.js"] {
+        let js = String::from_utf8(public(&lab, "GET", path, &[], vec![]).body).unwrap();
+        assert!(
+            !js.contains("innerHTML")
+                && !js.contains("outerHTML")
+                && !js.contains("insertAdjacentHTML")
+                && !js.contains("eval(")
+                && !js.contains("new Function")
+                && !js.contains("document.write"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn link_ids_must_be_lowercase_hex() {
+    // Review CR-8 follow-up: one spelling per id, as everywhere else.
+    let lab = Lab::new("links-ids");
+    let mut a = owner(&lab);
+    let l = make_link(&lab, &mut a, "report", 30);
+    let upper = l.secret.id_hex().to_uppercase();
+    let e = a.client.link_revoke(&a.store, &upper).unwrap_err();
+    assert!(e.to_string().contains("bad link id"), "{e}");
+    assert!(a.client.link_revoke(&a.store, "0g").is_err());
+    // The lowercase one works.
+    a.client.link_revoke(&a.store, &l.secret.id_hex()).unwrap();
 }
 
 #[test]

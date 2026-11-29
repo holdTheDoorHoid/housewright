@@ -64,12 +64,14 @@ const SIG_LABEL: &str = "housewright tenant page release v2\n";
 /// belongs to). Signed releases carry their number, and an app never
 /// accepts a signed release older than its own or than the newest it has
 /// accepted (review N5: no rollback to an old signed page).
-pub const PAGE_RELEASE: u64 = 1;
+///
+/// Release 2 (2026-11-29): signed link manifests, HWM2 (review CR-2, CR-3).
+pub const PAGE_RELEASE: u64 = 2;
 
 /// The digest of release [`PAGE_RELEASE`]; a test fails when the page
 /// changes without the number moving.
 pub const PAGE_RELEASE_DIGEST: &str =
-    "53814a0919ecc4823a5d1df675cb74b40fa917ee6bff01245d58582b468a809c";
+    "21224611c1130ca1257d086126df7d69e8551915d4e573767d129ef8712708d1";
 
 /// Public Ed25519 keys (hex) whose signed page releases this build
 /// accepts besides its own. Empty until the owner makes the offline
@@ -356,7 +358,9 @@ mod tests {
             .extend_from_slice(b"\n/* v2 */");
         let m = PageManifest::of(s.clone(), CSP, "9.9.9");
         let seed = [7u8; 32];
-        let r = PageRelease::sign(m.clone(), 2, &seed);
+        // Numbers relative to this build's own release.
+        let n = PAGE_RELEASE;
+        let r = PageRelease::sign(m.clone(), n + 1, &seed);
         let key = r.key.clone().unwrap();
         assert!(check_served(&s, CSP, Some(&r), &[key.as_str()], 0).matches);
         assert_eq!(
@@ -380,24 +384,24 @@ mod tests {
         assert!(forged.verify(&[key.as_str()]).is_err());
         // Review N5: the number is signed, and old releases are refused.
         let mut renumbered = r.clone();
-        renumbered.release = 9;
+        renumbered.release = n + 8;
         assert!(renumbered.verify(&[key.as_str()]).is_err());
         assert_eq!(
             check_served(&s, CSP, Some(&r), &[key.as_str()], 0).release,
-            2
+            n + 1
         );
         assert!(
-            !check_served(&s, CSP, Some(&r), &[key.as_str()], 3).matches,
+            !check_served(&s, CSP, Some(&r), &[key.as_str()], n + 2).matches,
             "rollback"
         );
-        let stale = PageRelease::sign(m, 1, &seed);
+        let stale = PageRelease::sign(m, n, &seed);
         assert!(
             !check_served(&s, CSP, Some(&stale), &[key.as_str()], 0).matches,
             "not newer than the app's own"
         );
         // The app's own page after a newer one was accepted: a rollback too,
         // and said so (so the app can offer "trust this server again").
-        let c = check_served(&served(), CSP, None, &[], 2);
+        let c = check_served(&served(), CSP, None, &[], n + 1);
         assert!(!c.matches && c.rolled_back);
         assert!(
             !check_served(&s, CSP, None, &[], 0).rolled_back,

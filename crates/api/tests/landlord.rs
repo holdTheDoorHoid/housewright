@@ -9,7 +9,9 @@ use std::net::SocketAddr;
 use housewright_api::Api;
 use housewright_core::store::{Store, SystemClock};
 use housewright_crypto::encoding::{b64, unb64};
-use housewright_crypto::link::{LinkPublic, LinkSecret, ReplySecret, id16, new_id16};
+use housewright_crypto::link::{
+    FINGERPRINT_LEN, LinkPublic, LinkSecret, ReplySecret, id16, new_id16,
+};
 use housewright_server::{AppState, Config, Listen, serve};
 use housewright_sync::native::UreqTransport;
 use housewright_sync::{HttpRequest, Transport};
@@ -248,27 +250,40 @@ fn costs_per_property_and_category_and_the_tax_year_csv() {
 
 struct Tenant {
     secret: LinkSecret,
+    fingerprint: [u8; FINGERPRINT_LEN],
     t: UreqTransport,
     base: String,
 }
 
 impl Tenant {
     fn open(url: &str) -> (Tenant, Value) {
-        let (base, token) = url.split_once("/l/#").unwrap();
-        let secret = LinkSecret::from_token(token).unwrap();
+        let (t, m, _) = Tenant::open_versioned(url);
+        (t, m)
+    }
+    /// As the page does: the manifest must be signed by the key whose
+    /// fingerprint is in the link (review CR-2); also returns its version.
+    fn open_versioned(url: &str) -> (Tenant, Value, u64) {
+        let (base, fragment) = url.split_once("/l/#").unwrap();
+        let (secret, fingerprint) = LinkSecret::from_fragment(fragment).unwrap();
         let mut t = Tenant {
             secret,
+            fingerprint,
             t: UreqTransport::default(),
             base: base.to_string(),
         };
-        let r = t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]);
+        let (version, m) = t.manifest();
+        (t, serde_json::from_slice(&m).unwrap(), version)
+    }
+    fn manifest(&mut self) -> (u64, Vec<u8>) {
+        let r = self.get(&format!("/v1/l/{}", self.secret.id_hex()), &[]);
         assert_eq!(r.0, 200);
         let v: Value = serde_json::from_slice(&r.1).unwrap();
-        let m = t
-            .secret
-            .open_manifest(&unb64(v["manifest"].as_str().unwrap()).unwrap())
-            .unwrap();
-        (t, serde_json::from_slice(&m).unwrap())
+        self.secret
+            .open_manifest(
+                &self.fingerprint,
+                &unb64(v["manifest"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap()
     }
     fn get(&mut self, path: &str, extra: &[(&str, String)]) -> (u16, Vec<u8>) {
         let mut headers = vec![("hw-link-token".to_string(), self.secret.server_token())];
@@ -1159,5 +1174,162 @@ fn a_failed_acknowledgement_is_sent_again_at_the_next_check() {
     a.set_link_ack_fault(false);
     call(&mut a, "links_check", Value::Null);
     assert_eq!(acked(&db), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn manifests_are_signed_and_each_update_has_a_higher_version() {
+    // Review CR-2, CR-3.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (_, _) = link_setup(&mut a, &url);
+    let link = call(&mut a, "share_links", Value::Null)[0].clone();
+    assert_eq!(link["needs_remaking"], false);
+    let u = link["url"].as_str().unwrap().to_string();
+    // The fragment is the secret and the signing key's fingerprint.
+    let fragment = u.split_once("/l/#").unwrap().1;
+    assert_eq!(unb64(fragment).unwrap().len(), 32 + FINGERPRINT_LEN);
+    let (mut t, _, v1) = Tenant::open_versioned(&u);
+    call(&mut a, "extend_link", json!({"id": link["id"], "days": 30}));
+    let (v2, _) = t.manifest();
+    assert!(v2 > v1, "{v2} > {v1}");
+    call(&mut a, "extend_link", json!({"id": link["id"], "days": 60}));
+    let (v3, _) = t.manifest();
+    assert!(v3 > v2, "{v3} > {v2}");
+    // Any other fingerprint does not open this link's manifest.
+    let wrong = [0u8; FINGERPRINT_LEN];
+    let r = t.get(&format!("/v1/l/{}", t.secret.id_hex()), &[]);
+    let v: Value = serde_json::from_slice(&r.1).unwrap();
+    assert!(
+        t.secret
+            .open_manifest(&wrong, &unb64(v["manifest"].as_str().unwrap()).unwrap())
+            .is_err()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_link_from_before_signing_is_shown_as_needing_to_be_made_again() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (_, _) = link_setup(&mut a, &url);
+    let id = call(&mut a, "share_links", Value::Null)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // As an earlier test build stored it: no signing key, no version.
+    let current: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    let mut j = serde_json::to_value(&current).unwrap();
+    j.as_object_mut().unwrap().remove("signing_key");
+    j.as_object_mut().unwrap().remove("manifest_version");
+    let old: housewright_core::landlord::ShareLink = serde_json::from_value(j).unwrap();
+    assert!(old.signing_key.is_none() && old.manifest_version == 0);
+    a.store_mut().put(&old).unwrap();
+    let l = call(&mut a, "share_links", Value::Null)[0].clone();
+    assert_eq!(l["needs_remaking"], true);
+    assert!(l["url"].is_null() && l["qr_svg"].is_null(), "{l}");
+    let e = a
+        .call("extend_link", json!({"id": id, "days": 30}))
+        .unwrap_err();
+    assert!(e.message.contains("make a new one"), "{}", e.message);
+    // It can still be stopped, and checking for reports still works.
+    let stopped = call(&mut a, "revoke_link", json!({"id": id}));
+    assert!(stopped["revoked_at"].is_string());
+    call(&mut a, "links_check", Value::Null);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job_links_take_only_the_tasks_own_thing_photos_and_skip_unreadable_ones() {
+    // Review CO-10, CO-7, CO-8.
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let thing = add_thing(&mut a, "water-heater", "Basement storage");
+    let item = thing["item_id"].as_str().unwrap().to_string();
+    let task = thing["tasks"][0]["id"].as_str().unwrap().to_string();
+    let other = add_thing(&mut a, "furnace", "Basement storage");
+    let other_item = other["item_id"].as_str().unwrap().to_string();
+    let attach = |a: &mut Api, kind: &str, id: &str, bytes: &[u8], name: &str| {
+        a.call_upload(
+            "attach",
+            json!({"about_kind": kind, "about_id": id, "name": name}),
+            bytes,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let own = attach(&mut a, "item", &item, &jpeg(400, 300), "front.jpg");
+    let others = attach(&mut a, "item", &other_item, &jpeg(400, 300), "other.jpg");
+    // A photo on something other than a thing (here a completion), which
+    // the old block-list let through.
+    let mut on_completion: housewright_core::model::Attachment = a.store().fetch(&own).unwrap();
+    on_completion.id = housewright_core::ids::AttachmentId::new();
+    on_completion.about.kind = housewright_core::model::EntityKind::Completion;
+    a.store_mut().append(&on_completion).unwrap();
+    let on_completion = on_completion.id.to_string();
+    // Another thing's photo, or one on a completion: refused.
+    for p in [&others, &on_completion] {
+        assert!(
+            a.call(
+                "create_job_link",
+                json!({"task_id": task, "photo_ids": [p]})
+            )
+            .is_err(),
+            "{p}"
+        );
+    }
+    // The task's own thing: in. A copy of its record pointing at a file
+    // that does not exist, and a PNG (decode_stored reads JPEG only), are
+    // left out without failing the link.
+    let png_id = attach(&mut a, "item", &item, &png(40, 30), "plan.png");
+    let mut missing: housewright_core::model::Attachment = a.store().fetch(&own).unwrap();
+    missing.id = housewright_core::ids::AttachmentId::new();
+    missing.sha256 = "ab".repeat(32);
+    a.store_mut().append(&missing).unwrap();
+    let link = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": task, "photo_ids": [own, missing.id.to_string(), png_id]}),
+    );
+    let (_, m) = Tenant::open(link["url"].as_str().unwrap());
+    assert_eq!(
+        m["job"]["photos"].as_array().unwrap().len(),
+        1,
+        "{}",
+        m["job"]
+    );
+    assert!(
+        m["job"]["place"]
+            .as_str()
+            .unwrap()
+            .contains("Basement storage")
+    );
+    // Extend with the file now gone too: still works, photo left out.
+    call(&mut a, "extend_link", json!({"id": link["id"], "days": 30}));
+
+    // Where it is marked sensitive: the link does not say where it is,
+    // when made or when extended.
+    let mut it: housewright_core::model::Item = a.store().fetch(&item).unwrap();
+    it.location_note = Some(housewright_core::model::Flagged::sensitive(
+        "behind the panel".to_string(),
+    ));
+    a.store_mut().put(&it).unwrap();
+    let l2 = call(&mut a, "create_job_link", json!({"task_id": task}));
+    let (_, m2) = Tenant::open(l2["url"].as_str().unwrap());
+    assert!(m2["job"]["place"].is_null(), "{m2}");
+    assert!(!m2.to_string().contains("Basement storage"));
+    call(&mut a, "extend_link", json!({"id": link["id"], "days": 30}));
+    let (_, m3) = Tenant::open(link["url"].as_str().unwrap());
+    assert!(m3["job"]["place"].is_null(), "{m3}");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1667,6 +1667,9 @@ export interface LinkInfo {
   task_title: string | null;
   contractor_name: string | null;
   url: string | null;
+  /** Made by a test build before link pages were signed: it no longer
+   * opens and has to be made again. */
+  needs_remaking: boolean;
   qr_svg: string | null;
   created_at: string;
   expires: string;
