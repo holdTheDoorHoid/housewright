@@ -1,7 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
-// Written for the web UI security review (WE-2, WE-3). NOT RUN locally: needs
-// the WebAssembly build; CI runs it.
+// Written for the web UI security review (WE-2, WE-3, WE-6); first run in a
+// browser on 2026-11-29.
 
 test('WE-2: the web app refuses a sync server on its own address', async ({ page }) => {
   await page.goto('/');
@@ -13,16 +15,38 @@ test('WE-2: the web app refuses a sync server on its own address', async ({ page
 });
 
 test('WE-3: inside a frame the app says so and starts no worker', async ({ page, context }) => {
+  // The parent is a real page on 127.0.0.1 (another origin and site than
+  // localhost:4173). A page made up with route() has no address, so Chrome
+  // treats it as public and its Local Network Access check refuses to load
+  // localhost in its frame (net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS):
+  // that, not the guard, is why the first version of this test saw nothing.
+  const parent = createServer((_req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end('<iframe id="f" src="http://localhost:4173/"></iframe>');
+  });
+  await new Promise<void>((done) => parent.listen(0, '127.0.0.1', done));
+  const { port } = parent.address() as AddressInfo;
+  // Every request from every frame and worker: the app's worker script and
+  // its WebAssembly must never be fetched.
+  const fetched: string[] = [];
+  context.on('request', (r) => fetched.push(r.url()));
   const workers: string[] = [];
   page.on('worker', (w) => workers.push(w.url()));
-  await context.route('http://parent.test/', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<iframe id="f" src="http://localhost:4173/"></iframe>' }),
-  );
-  await page.goto('http://parent.test/');
-  const frame = page.frameLocator('#f');
-  await expect(frame.getByRole('heading', { name: 'Open Housewright in its own tab' })).toBeVisible();
-  await page.waitForTimeout(1000);
-  expect(workers).toEqual([]);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/`);
+    const frame = page.frameLocator('#f');
+    await expect(frame.getByRole('heading', { name: 'Open Housewright in its own tab' })).toBeVisible();
+    await expect(frame.getByRole('link', { name: 'Open Housewright' })).toHaveAttribute('target', '_blank');
+    await page.waitForTimeout(1000);
+    expect(workers).toEqual([]);
+    expect(fetched.filter((u) => /worker|\.wasm/.test(u))).toEqual([]);
+    // The same page on its own does start them, so the checks above can fail.
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Welcome to Housewright' })).toBeVisible();
+    expect(fetched.filter((u) => /worker|\.wasm/.test(u)).length).toBeGreaterThan(0);
+  } finally {
+    parent.close();
+  }
 });
 
 // WE-1 (attachment of type text/html is only downloaded, never opened as a
