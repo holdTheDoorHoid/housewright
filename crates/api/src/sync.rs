@@ -101,6 +101,18 @@ pub struct NoticeOut {
     pub text: String,
 }
 
+/// `sync_step`'s optional arguments (D-316).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncStepArgs {
+    /// A step while the app is closed: time-limited, no work after a sync.
+    #[serde(default)]
+    background: bool,
+    /// The time the whole background step may take, in milliseconds
+    /// (`housewright_sync::BACKGROUND_ALLOWANCE_MIN_MS` to `_MAX_MS`).
+    allowance_ms: Option<u64>,
+}
+
 #[derive(Deserialize)]
 struct ServerArgs {
     server: String,
@@ -402,10 +414,32 @@ impl Api {
                 // this again while `done` is false, and can release its
                 // lock between calls so other commands get through. The
                 // work after a sync (links, hosting) runs with the last step.
+                //
+                // `{"background": true, "allowance_ms": n}` is the phone's
+                // background sync while the app is closed (D-316, review
+                // B1): the whole step ends within n milliseconds, and the
+                // work after a sync never runs then (fetching tenants'
+                // reports and their photos, the hosting plan and reminders,
+                // the tenant page check have no time limit of their own):
+                // it waits for the next time the app is open. Nothing
+                // passed is an ordinary step.
+                let a: SyncStepArgs = args(a)?;
+                let background = match (a.background, a.allowance_ms) {
+                    (false, None) => None,
+                    (true, Some(ms)) => Some(ms),
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "A background sync step needs `allowance_ms`, and only a background step takes it.",
+                        ));
+                    }
+                };
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
-                let report = c.sync_step(&mut self.store, self.blobs.as_mut());
+                let report = match background {
+                    Some(ms) => c.sync_step_background(&mut self.store, self.blobs.as_mut(), ms),
+                    None => c.sync_step(&mut self.store, self.blobs.as_mut()),
+                };
                 let done = matches!(&report, Ok(r) if !r.unfinished);
-                if done {
+                if done && background.is_none() {
                     let _ = self.links_check();
                     self.hosting_after_sync();
                 }

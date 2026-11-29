@@ -5,10 +5,12 @@
   import TaskRow from './TaskRow.svelte';
   import SuggestionCard from './SuggestionCard.svelte';
   import Portfolio from './Portfolio.svelte';
+  import Focus from './Focus.svelte';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
   let dismissed = $state(false);
+  let focusing = $state(false);
 
   $effect(() => {
     void app.tick;
@@ -158,7 +160,10 @@
           <p>Nothing needs doing right now.</p>
         {/if}
       </div>
+    {:else if focusing}
+      <Focus cards={today.tasks} onclose={() => (focusing = false)} />
     {:else}
+      <p><button class="focus-start" onclick={() => (focusing = true)} data-testid="do-one-now">Do one now</button></p>
       <ul class="stack list" aria-label="Due now and soon">
         {#each tasks as card (card.id)}
           <TaskRow {card} owner={ownerOf(card)} />
