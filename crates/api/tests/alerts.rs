@@ -160,7 +160,7 @@ fn licence_and_insurance_notices_only_for_use_again() {
     }
     let n = notices(&mut a);
     assert_eq!(n.len(), 1, "{n:?}");
-    assert_eq!(n[0]["title"], "Use Again Co: licence ends Feb 15, 2027");
+    assert_eq!(n[0]["title"], "Use Again Co: license ends Feb 15, 2027");
     assert!(n[0]["open"].as_str().unwrap().starts_with("contractor/"));
     // 30 days before, at 9:00 New York time (14:00 UTC).
     let at = jiff::Timestamp::from_millisecond(n[0]["at_ms"].as_i64().unwrap()).unwrap();

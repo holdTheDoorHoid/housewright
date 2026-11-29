@@ -54,6 +54,8 @@ export interface Member {
   name: string;
   role: Role;
   reminders: ReminderPrefs;
+  /** A person, not the Home Assistant bridge (D-122). */
+  is_person?: boolean;
 }
 
 export interface PropertyInfo {

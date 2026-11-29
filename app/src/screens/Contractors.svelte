@@ -43,7 +43,7 @@
 
   function credentialNote(c: ContractorInfo): string | null {
     const bad = [
-      c.licence?.state === 'ended' ? 'licence ended' : c.licence?.state === 'ending_soon' ? 'licence ends soon' : null,
+      c.licence?.state === 'ended' ? 'license ended' : c.licence?.state === 'ending_soon' ? 'license ends soon' : null,
       c.insurance?.state === 'ended'
         ? 'insurance ended'
         : c.insurance?.state === 'ending_soon'
@@ -79,7 +79,7 @@
     {/if}
     {#if list.length === 0}
       <p class="muted">
-        Nobody yet. Add the plumber, electrician or handyman you call, with their licence and insurance
+        Nobody yet. Add the plumber, electrician or handyman you call, with their license and insurance
         if you have them. After a job is done, “Who did it” links it to them, so you can see what they
         did and what it cost.
       </p>

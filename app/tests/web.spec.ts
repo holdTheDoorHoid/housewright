@@ -132,7 +132,7 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
   await page.getByRole('link', { name: 'History', exact: true }).click();
   await expect(page.getByTestId('history')).toContainText(`marked '${title}' done`);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByText('private browser storage')).toBeVisible();
+  await expect(page.getByText('in this browser only, in its private storage', { exact: false })).toBeVisible();
 
   expect(errors).toEqual([]);
 });

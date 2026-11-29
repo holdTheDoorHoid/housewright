@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, type Today } from '../lib/api';
+  import { call, type Today, type Card, type Member } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import TaskRow from './TaskRow.svelte';
@@ -48,6 +48,36 @@
     banner = null;
   }
 
+  // Whose job is it (P8)? Owners show once two or more people share the
+  // home; then "Mine" narrows the list to the tasks that are yours.
+  let people = $state<Member[]>([]);
+  call('members')
+    .then((ms) => (people = ms.filter((m) => m.is_person !== false)))
+    .catch(() => (people = []));
+  const shared = $derived(people.length > 1);
+  const meId = $derived(app.status?.me?.id ?? null);
+  let mine = $state(false);
+  try {
+    mine = localStorage.getItem('hw-today-mine') === '1';
+  } catch {
+    /* private mode */
+  }
+  function setMine(v: boolean) {
+    mine = v;
+    try {
+      localStorage.setItem('hw-today-mine', v ? '1' : '0');
+    } catch {
+      /* private mode */
+    }
+  }
+  function ownerOf(c: Card): string | null {
+    if (!shared) return null;
+    return c.owner_id === meId ? 'You' : c.owner_name;
+  }
+  const narrow = (cs: Card[]) => (shared && mine && meId ? cs.filter((c) => c.owner_id === meId) : cs);
+  const tasks = $derived(today ? narrow(today.tasks) : []);
+  const comingUp = $derived(today ? narrow(today.coming_up) : []);
+
   // A copy from a backup or another phone (SH-1): said once, until OK.
   let moved = $state<string | null>(null);
   call('sync_status')
@@ -76,6 +106,12 @@
     </div>
   {/if}
   {#if app.status?.all_properties}<Portfolio compact />{/if}
+  {#if shared && meId && today && !showWelcome}
+    <div class="seg" role="group" aria-label="Whose tasks">
+      <button type="button" aria-pressed={!mine} onclick={() => setMine(false)}>Everyone</button>
+      <button type="button" aria-pressed={mine} onclick={() => setMine(true)}>Mine</button>
+    </div>
+  {/if}
   {#if error}
     <p role="alert">{error}</p>
   {:else if !today}
@@ -89,15 +125,18 @@
       </p>
       <ul class="stack list">
         {#each today.welcome_back.focus as card (card.id)}
-          <TaskRow {card} />
+          <TaskRow {card} owner={ownerOf(card)} />
         {/each}
       </ul>
       <button class="quiet" onclick={back}>Show my full list</button>
     </div>
   {:else}
-    {#if today.tasks.length === 0}
+    {#if tasks.length === 0}
       <div class="card">
-        {#if today.active_count === 0}
+        {#if mine && today.tasks.length > 0}
+          <p>Nothing of yours needs doing right now.</p>
+          <p class="muted small">{today.tasks.length === 1 ? 'One task is' : `${today.tasks.length} tasks are`} due for others.</p>
+        {:else if today.active_count === 0}
           <p>No tasks are switched on yet.</p>
           {#if !today.has_profile}
             <p class="muted">
@@ -121,8 +160,8 @@
       </div>
     {:else}
       <ul class="stack list" aria-label="Due now and soon">
-        {#each today.tasks as card (card.id)}
-          <TaskRow {card} />
+        {#each tasks as card (card.id)}
+          <TaskRow {card} owner={ownerOf(card)} />
         {/each}
       </ul>
     {/if}
@@ -145,17 +184,17 @@
     {#if today.suggestion}
       {#key today.suggestion.key}<SuggestionCard suggestion={today.suggestion} />{/key}
     {/if}
-    {#if today.coming_up.length > 0}
+    {#if comingUp.length > 0}
       <h2>Coming up</h2>
       <ul class="stack list">
-        {#each today.coming_up as card (card.id)}
-          <TaskRow {card} showDone={false} />
+        {#each comingUp as card (card.id)}
+          <TaskRow {card} showDone={false} owner={ownerOf(card)} />
         {/each}
       </ul>
     {/if}
     {#if today.suggested_count > 0}
       <p class="muted small suggest">
-        {today.suggested_count} more suggested tasks are switched off.
+        {today.suggested_count === 1 ? 'One more suggested task is' : `${today.suggested_count} more suggested tasks are`} switched off.
         <a href="#/suggested">See everything we suggested</a>
       </p>
     {/if}
@@ -173,6 +212,27 @@
   .list {
     padding: 0;
     margin: 0;
+  }
+  .seg {
+    display: inline-flex;
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .seg button {
+    min-height: var(--tap);
+    padding: 0 1.1rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  .seg button[aria-pressed='true'] {
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
   }
   .welcome h2 {
     margin-top: 0;

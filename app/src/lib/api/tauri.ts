@@ -7,7 +7,7 @@ import type { Backend } from './backend';
 export class TauriBackend implements Backend {
   readonly kind = 'tauri' as const;
   storage(): string {
-    return 'on this device (SQLite in the app data folder)';
+    return 'on this device only, in the app';
   }
   call(cmd: string, args: unknown): Promise<unknown> {
     return invoke('api', { cmd, args });
