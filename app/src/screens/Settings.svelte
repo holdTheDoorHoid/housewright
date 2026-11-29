@@ -79,6 +79,12 @@
   let winStart = $state(prefs.maintenance_window?.start.slice(0, 5) ?? '10:00');
   let winEnd = $state(prefs.maintenance_window?.end.slice(0, 5) ?? '12:00');
   let digestOn = $state(prefs.weekly_digest !== false);
+  // D-317: only offered once Home Assistant is part of the household.
+  let haOn = $state(prefs.via_home_assistant === true);
+  let hasHa = $state(false);
+  call('members')
+    .then((ms) => (hasHa = ms.some((m) => m.is_person === false)))
+    .catch(() => (hasHa = false));
   let calMine = $state(false);
   async function downloadCalendar() {
     try {
@@ -104,6 +110,7 @@
           quiet_hours: quietOn ? { start: quietStart, end: quietEnd } : null,
           maintenance_window: windowOn ? { days: winDays, start: winStart, end: winEnd } : null,
           weekly_digest: digestOn ? null : false,
+          via_home_assistant: haOn ? true : null,
         },
       });
       if (app.status) app.status.me = m;
@@ -237,6 +244,16 @@
       Each task gets one reminder and at most one follow-up. After that it goes on this list, once a week
       {windowOn && winDays.length ? 'on your usual day' : 'on Sunday'}, so nothing is forgotten and nothing nags.
     </p>
+    {#if hasHa || haOn}
+      <label class="check"
+        ><input type="checkbox" bind:checked={haOn} data-testid="ha-reminds" /> Home Assistant sends my reminders</label
+      >
+      <p class="muted small">
+        This app then sends none for your tasks, and no weekly list: your Home Assistant automations
+        do it (the integration's "tell me when one of my house jobs comes due" blueprint, for example).
+        Warranty and recall notices still come from the app.
+      </p>
+    {/if}
     <button class="primary" type="submit">Save reminder times</button>
   </form>
 
@@ -282,6 +299,10 @@
   </p>
 
   <h2>Your data</h2>
+  <p>
+    <a class="button" href="#/import-history" data-testid="import-history-link">Bring in old records</a>
+    <span class="muted small">From a notebook or spreadsheet of past jobs.</span>
+  </p>
   <p class="muted small">Stored {currentBackend()?.storage() ?? 'on this device'}.</p>
   <p class="muted small">
     An export is one file with everything, including the full history. It can be restored on a new

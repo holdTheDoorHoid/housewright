@@ -3182,6 +3182,139 @@ only (0600), does not replace an existing file without `--force`, never
 follows a symbolic link, and says the file holds sensitive values in plain
 text.
 
+## Feature review follow-up (2026-11-29)
+
+From the feature review (docs/research/feature-review/: 21 apps compared,
+nine simulated personas, an expert UX review) and the owner's answers the
+same day.
+
+**D-310 The emergency page never cuts text short (Proposed; PR #16).**
+Refines D-81. Body text never goes below 11pt (13pt at 85%) and no entry is
+cut with an ellipsis (a hard bound of 1,000 characters per entry, far above
+real use, from the security review of PR #16). A crowded page carries on overleaf and its
+front says "This page continues on the back." An ordinary household's page
+is still one sheet.
+
+**D-311 The weekly digest (Proposed; PR #18).** Implements P5's digest,
+left unbuilt by D-59. Once a week, on Sunday or the first weekend day of the
+person's maintenance window (else its first day), at the window's start and
+never in quiet hours: one notice naming the person's own tasks whose
+reminder and follow-up have both passed, at most three by name, most
+important first ("and 2 more"); no count of what is late (P10). Skipped when
+nothing waits; snoozed tasks are left out. It is a notice (D-140), so it
+opens Today and needs no platform code. `ReminderPrefs.weekly_digest`:
+absent means on; Settings has a switch.
+
+**D-312 Calendar files now, a live feed later (Owner, 2026-11-29).**
+Answers R12. Files: one task (its next due date, or the day and time picked
+when rescheduling, P6) and the next 12 months, as iCalendar (RFC 5545):
+all-day unless a time was picked, no alarms (the app reminds), event ids
+stable per task and day so a newer file updates rather than doubles. A file
+leaves the app, so the many-month file leaves out the tasks of things marked
+private, and a single task names neither a private thing nor its place
+(security review, PR #18). An opt-in live feed comes later, on hosting
+only: it shows the server task titles and dates, so switching it on carries
+a plain warning (D-16). Not built.
+
+**D-313 Four areas: Today, House, Plan, More (Owner, 2026-11-29; PR #19).**
+The owner approved the mockup. Today: what to do now, with Later under Done,
+and cards for a warranty ending soon or things to buy, only when there is
+something to act on. House (was Things): things by room, home facts at the
+top, a List / Floor plan switch. Plan: every task, switched on or
+suggested. More: Records, Supplies, Rentals, Settings in labelled groups;
+History becomes "Activity" there. Every old address still works. Rental
+tools (reports, links, inspections) appear only once there is a second
+property or a unit, once one has been used, or on request (P3 for features).
+
+**D-314 A Helper role (Owner, 2026-11-29).** Refines D-23. A fourth role
+for family who help from afar: a helper sees everything that is due, can add
+tasks and contractors, and is told when something is ignored; a helper
+cannot remove people, change roles, or open the sealed volume. Not built.
+
+**D-315 Publishing (Owner, 2026-11-29).** Answers part of Q-12. The
+self-hosting server is published as a public container image from CI on
+tagged releases (D-302's release path). The Home Assistant integration is
+not submitted to HACS until it has been tried on a real Home Assistant.
+Not built.
+
+## Home Assistant mode (2026-11-29)
+
+**D-317 Home Assistant can be the one that reminds (Proposed).** From the
+feature review's Home Assistant persona ("HA is the actor of record").
+(1) The integration fires `housewright_task_due` when a task becomes due or
+overdue (including one a sensor event has just switched on) and
+`housewright_task_done` when one is marked done anywhere, with the task's
+title, owner, thing, room, time and priority; nothing for what was already
+so at start-up. Home Assistant glue only (D-117). (2) A blueprint sends one
+notification per due task through a notify service, optionally for one
+person's jobs. (3) Each person can choose "Home Assistant sends my
+reminders" (`ReminderPrefs.via_home_assistant`), offered once the household
+has Home Assistant: the app then plans none of that person's task
+reminders and no weekly list; warranty and recall notices still come from
+the app. (4) The integration's README lists every entity, its attributes
+and the events.
+
+## Bringing old records in (2026-11-29)
+
+**D-318 Old records from a spreadsheet (Proposed).** From the feature
+review (the DIY veteran's notebook, the inspector's "back-fill past work",
+the self-hoster's spreadsheet). A CSV with a header row naming at least a
+date column and a what column (Thing, Cost and any other column optional;
+the other columns go into the note as "Header: value"). Dates as people
+write them (2026-03-14, 3/14/2026 in US order, 2009-06, March 2009, 1998).
+Each row becomes a completion of a matching task on that date (title
+matched without case or small words, the named thing's tasks first), with
+its cost; otherwise a note dated that day on the thing, or on the house.
+The person sees every row's outcome first; nothing is written until they
+say so, in one batch. The same file imported again records nothing twice
+(same task and day, or the same note text). At most 5,000 rows and 2 MB.
+A completion dated in the past counts like any other (D-54): it becomes
+the last time done only if it is later than what is recorded.
+
+## For a buyer (2026-11-29)
+
+**D-319 At a glance, and every thing's age (Proposed).** From the feature
+review's inspector persona ("how old is the roof, the water heater, the
+furnace?"). The handover edition's first page after "About" is "At a
+glance": when the house was built, then one row per big system (structure,
+heating and cooling, plumbing, electrical, outside, safety, plus anything
+with an install date) with the year it was put in (install, else purchase),
+its age in whole years, when it was last looked after and its warranty
+("Until Oct 3, 2029, passes to a new owner", "Ended", "None recorded").
+"Not recorded" is printed as such: it says nobody wrote it down, not that
+nothing was done. Things marked private are left out. A thing's page shows
+its install date with its age ("May 12, 2017 · 9 years old"). Expected
+lifetimes are not shown: they need sourced figures (P9), left for later.
+
+## Search (2026-11-29)
+
+**D-320 Search across everything (Proposed).** From the feature review's
+DIY veteran. One box (House › Search) finds things (name, make, model,
+serial, where it is), tasks, jobs done (their notes: part numbers, where
+bought), contractors (name, company, trade, phone, e-mail), home facts and
+notes. Every word typed must appear, in any order and case; at most 60
+results, grouped by kind, each opening its page. Values marked private
+(D-41) are never searched and never shown in a result. A limited member
+(D-98) finds only their own tasks and the things those are about.
+
+## The Helper role as built (2026-11-29)
+
+**D-321 A helper is a member with one more notice (Proposed).** Implements
+the owner's D-314. A fourth role in the signed roster would change its
+format and old devices could not read it; and what D-314 lets a helper do
+(see everything due, add tasks and contractors) and not do (remove people,
+change roles, print the sealed volume) is already a Member's lot. So a
+helper is a Member whose member record says `helper` (left out when false,
+so older files and devices read it as before). What it adds: once a week,
+on the helper's own reminder day and never in quiet hours, one notice
+"Still waiting at <home>: Clean the gutters (Mum), ... A call or a hand
+might help." naming other people's tasks that have gone past their own
+reminders (the weekly digest's rule, D-311). Only an owner sets it, and
+only on a member (Sync and devices: "Helper: family who helps from afar"
+when inviting, or "Helps from afar" on the person's row). It has no
+security effect: like any member's device, a helper's holds the household
+key (D-98).
+
 ## Renovations and permits (2026-11-29)
 
 **D-322 A facts group for renovations and permits (Proposed).** From the

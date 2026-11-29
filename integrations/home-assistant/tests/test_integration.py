@@ -14,7 +14,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from custom_components.housewright.const import (
     CONF_LINKS,
@@ -336,6 +336,35 @@ async def test_services(hass: HomeAssistant, bridge: Bridge) -> None:
 
 
 # -- options ------------------------------------------------------------------
+
+
+async def test_events_when_a_task_comes_due_or_is_done(hass: HomeAssistant, bridge: Bridge) -> None:
+    """D-317: automations can react (a phone notification, a light)."""
+    entry = await setup(hass, bridge)
+    due = async_capture_events(hass, "housewright_task_due")
+    done = async_capture_events(hass, "housewright_task_done")
+    # Nothing on the first poll: what was already so is not news.
+    await refresh(hass, entry)
+    assert due == [] and done == []
+    # A leak switches on a task that is due at once.
+    await hass.services.async_call(
+        DOMAIN, "report_event", {"item": "Washing machine", "event": "leak"}, blocking=True
+    )
+    await refresh(hass, entry)
+    assert len(due) == 1 and "leak" in due[0].data["title"]
+    assert due[0].data["state"] == "due"
+    assert due[0].data["task_id"]
+    # Done anywhere (here, through the service) fires once.
+    await hass.services.async_call(
+        DOMAIN,
+        "complete",
+        {"task": "Replace the smoke alarm battery", "member": "Ben"},
+        blocking=True,
+    )
+    await refresh(hass, entry)
+    await refresh(hass, entry)
+    assert [e.data["title"] for e in done] == ["Replace the smoke alarm battery"]
+    assert done[0].data["owner_name"]
 
 
 async def test_options_device_import(hass: HomeAssistant, bridge: Bridge) -> None:

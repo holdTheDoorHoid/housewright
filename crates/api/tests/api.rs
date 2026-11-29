@@ -413,6 +413,109 @@ fn a_bad_time_zone_does_not_stop_the_calendar_file() {
 }
 
 #[test]
+fn when_home_assistant_reminds_the_app_plans_no_task_reminders() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let tasks = |p: &Value| {
+        p.as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] != "notice")
+            .count()
+    };
+    let before = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert!(tasks(&before) > 0);
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"via_home_assistant": true}}),
+    );
+    let after = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert_eq!(tasks(&after), 0, "{after:#}");
+    assert!(
+        !after.to_string().contains("digest:"),
+        "no weekly list either"
+    );
+}
+
+#[test]
+fn a_helper_hears_about_other_peoples_waiting_tasks() {
+    // D-314: family who help from afar.
+    use housewright_core::ids::MemberId;
+    use housewright_core::model::{Member, MemberKind, Role};
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let title = call(&mut a, "today", Value::Null)["tasks"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let alex = a.store_mut().author().unwrap();
+    let ben = MemberId::new();
+    a.store_mut()
+        .put(&Member {
+            id: ben,
+            name: "Ben".into(),
+            role: Role::Member,
+            kind: MemberKind::Person,
+            contact: None,
+            reminders: None,
+            helper: false,
+        })
+        .unwrap();
+    // Only an owner marks someone as a helper, and only a member.
+    let out = call(
+        &mut a,
+        "set_member_helper",
+        json!({"member_id": ben.to_string(), "helper": true}),
+    );
+    assert_eq!(out["helper"], true);
+    assert!(
+        a.call(
+            "set_member_helper",
+            json!({"member_id": alex.to_string(), "helper": true})
+        )
+        .is_err(),
+        "an owner is not a helper"
+    );
+    // As Ben: a weekly note naming Alex's waiting task.
+    a.store_mut().set_author(ben).unwrap();
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    let notes: Vec<&Value> = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["task_id"].as_str().unwrap().starts_with("helper-digest:"))
+        .collect();
+    assert!(!notes.is_empty(), "{plan:#}");
+    let body = notes[0]["body"].as_str().unwrap();
+    assert!(body.contains(&format!("{title} (Alex)")), "{body}");
+    assert!(
+        notes[0]["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Still waiting at")
+    );
+    // And a member who is not an owner cannot mark anyone.
+    assert!(
+        a.call(
+            "set_member_helper",
+            json!({"member_id": ben.to_string(), "helper": false})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

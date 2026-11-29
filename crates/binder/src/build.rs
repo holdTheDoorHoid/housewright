@@ -10,6 +10,7 @@ use crate::data::{FactData, HouseData, ItemData, Recovery, SEALED_LOCATION_KEY, 
 use crate::doc::{Action, Block, Document, Edition, Photo, Section, Volume};
 use crate::redact::Public;
 use crate::text;
+use jiff::civil::Date;
 
 /// Choices that change what is printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -344,6 +345,121 @@ fn about_section(c: &Ctx<'_>, contents: &[(String, String)]) -> Section {
             .map(|(a, b)| vec![a.clone(), b.clone()])
             .collect(),
     });
+    s
+}
+
+/// The categories of the house's big systems, in the order a buyer asks
+/// about them.
+const SYSTEMS: [&str; 6] = [
+    "structure",
+    "heating_cooling",
+    "plumbing",
+    "electrical",
+    "exterior",
+    "safety",
+];
+
+/// Whole years from `from` to `to` ("under a year", "1 year", "12 years").
+fn age_text(from: Date, to: Date) -> String {
+    let mut y = to.year() - from.year();
+    if (to.month(), to.day()) < (from.month(), from.day()) {
+        y -= 1;
+    }
+    match y {
+        i16::MIN..=0 => "under a year".into(),
+        1 => "1 year".into(),
+        n => format!("{n} years"),
+    }
+}
+
+/// At a glance, for a buyer (feature review 2026-11-29, the inspector
+/// persona; D-319): when the house was built and, for each big system, when
+/// it was put in, how old it is, when it was last looked after and whether
+/// its warranty is still running. The first page after "About" in the
+/// handover edition.
+fn glance_section(c: &Ctx<'_>) -> Section {
+    let mut s = Section::new("glance", "Glance", "At a glance");
+    let built =
+        c.d.profile
+            .as_ref()
+            .map(text::profile)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(k, _)| k == "Built")
+            .map(|(_, v)| v);
+    s.push(Block::Pairs {
+        rows: vec![(
+            "Built".into(),
+            built.unwrap_or_else(|| "Not recorded".into()),
+        )],
+    });
+    let rank = |cat: &Option<String>| {
+        cat.as_deref()
+            .and_then(|k| SYSTEMS.iter().position(|x| *x == k))
+            .unwrap_or(SYSTEMS.len())
+    };
+    let mut things: Vec<&ItemData> =
+        c.d.items
+            .iter()
+            .filter(|i| i.item.sensitivity != Sensitivity::Sensitive)
+            .filter(|i| rank(&i.item.category) < SYSTEMS.len() || i.item.installed.is_some())
+            .collect();
+    things.sort_by_key(|i| (rank(&i.item.category), i.item.name.to_lowercase()));
+    let today = c.d.today;
+    let rows: Vec<Vec<String>> = things
+        .iter()
+        .map(|i| {
+            let installed = i.item.installed.or(i.item.purchased);
+            let last =
+                c.d.completions
+                    .iter()
+                    .find(|x| x.item == Some(i.item.id))
+                    .map(|x| text::date(x.at));
+            let warranty = match &i.item.warranty {
+                Some(w) if w.expires >= today => format!(
+                    "Until {}{}",
+                    text::date(w.expires),
+                    if w.transferable {
+                        ", passes to a new owner"
+                    } else {
+                        ""
+                    }
+                ),
+                Some(w) => format!("Ended {}", text::date(w.expires)),
+                None => "None recorded".into(),
+            };
+            vec![
+                i.item.name.clone(),
+                installed
+                    .map(|d| d.year().to_string())
+                    .unwrap_or_else(|| "Not recorded".into()),
+                installed
+                    .map(|d| age_text(d, today))
+                    .unwrap_or_else(|| "—".into()),
+                last.unwrap_or_else(|| "Not recorded".into()),
+                warranty,
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        s.push(Block::Para {
+            text: "No systems recorded yet: the furnace, water heater, roof and electrical panel are what a buyer asks about first.".into(),
+        });
+    } else {
+        s.push(Block::Table {
+            columns: vec![
+                "System".into(),
+                "Put in".into(),
+                "Age".into(),
+                "Last looked after".into(),
+                "Warranty".into(),
+            ],
+            rows,
+        });
+        s.push(Block::Note {
+            text: "Years come from the install or purchase dates the household recorded. \"Not recorded\" means nobody wrote it down, not that it was never done; the history section has every job on record.".into(),
+        });
+    }
     s
 }
 
@@ -959,7 +1075,11 @@ pub fn main_volume(p: &Public, edition: Edition, opts: Options) -> Document {
             sections: vec![emergency_section(&c)],
         };
     }
-    let mut body = vec![house_section(&c), facts_section(&c)];
+    let mut body = Vec::new();
+    if edition == Edition::Handover {
+        body.push(glance_section(&c));
+    }
+    body.extend([house_section(&c), facts_section(&c)]);
     body.extend(crate::plans::plan_sections(d, &shutoff_facts(&c)));
     body.extend(things_sections(&c));
     body.push(calendar_section(&c));

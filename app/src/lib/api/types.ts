@@ -44,6 +44,8 @@ export interface ReminderPrefs {
   maintenance_window?: MaintenanceWindow | null;
   /** The weekly digest (P5); on unless false. */
   weekly_digest?: boolean | null;
+  /** Home Assistant sends this person's task reminders (D-317). */
+  via_home_assistant?: boolean | null;
 }
 
 export interface ApiError {
@@ -58,6 +60,8 @@ export interface Member {
   reminders: ReminderPrefs;
   /** A person, not the Home Assistant bridge (D-122). */
   is_person?: boolean;
+  /** Family who help from afar (D-314). */
+  helper?: boolean;
 }
 
 export interface PropertyInfo {
@@ -927,6 +931,10 @@ type None = Record<string, never> | undefined;
 
 /** Every command: [arguments, result]. */
 export interface Commands {
+  history_import_preview: [{ csv: string }, HistoryPreview];
+  history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
+  search: [{ q: string }, SearchHit[]];
+  set_member_helper: [{ member_id: string; helper: boolean }, Member];
   status: [None, Status];
   init: [
     { household_name?: string; property_name: string; your_name: string; time_zone: string },
@@ -1832,6 +1840,46 @@ export interface UploadCommands {
   attach_manual: [{ item_id: string; url: string }, AttachmentInfo];
 }
 
+// -- bringing old records in (D-318) -------------------------------------------
+
+export type HistoryOutcome =
+  | { kind: 'completion'; task: string; task_title: string }
+  | { kind: 'note_on_thing'; item: string; thing_name: string }
+  | { kind: 'note_on_house' }
+  | { kind: 'already_recorded' }
+  | { kind: 'skipped'; reason: string };
+
+export interface HistoryRow {
+  line: number;
+  date: DateStr | null;
+  date_text: string;
+  what: string;
+  thing: string | null;
+  cost_minor: number | null;
+  notes: string[];
+  outcome: HistoryOutcome;
+}
+
+export interface HistoryPreview {
+  rows: HistoryRow[];
+  completions: number;
+  notes: number;
+  already: number;
+  skipped: number;
+  extra_columns: string[];
+}
+
+// -- search (D-320) -------------------------------------------------------------
+
+export interface SearchHit {
+  kind: 'thing' | 'task' | 'job' | 'contractor' | 'fact' | 'note';
+  id: string;
+  title: string;
+  detail: string;
+  /** Route without "#/": thing/<id>, task/<id>, contractor/<id>, home. */
+  open: string;
+}
+
 /** Commands that return bytes: their arguments. */
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
@@ -1916,6 +1964,10 @@ export const COMMANDS: Command[] = [
   'starting_plan',
   'all_suggested',
   'answer_suggestion',
+  'history_import_preview',
+  'history_import',
+  'search',
+  'set_member_helper',
   'attachments',
   'delete_attachment',
   'update_item',

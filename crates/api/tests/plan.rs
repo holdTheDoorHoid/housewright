@@ -407,6 +407,7 @@ fn limited_members_cannot_change_the_plan() {
         kind: Default::default(),
         contact: None,
         reminders: None,
+        helper: false,
     })
     .unwrap();
     s.set_author(m).unwrap();

@@ -608,7 +608,7 @@ impl Api {
         }
     }
 
-    fn need_writer(&self) -> Result<Member, ApiError> {
+    pub(crate) fn need_writer(&self) -> Result<Member, ApiError> {
         let me = self.me()?;
         if me.role.can_edit_plan() {
             Ok(me)

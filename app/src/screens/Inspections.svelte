@@ -49,7 +49,7 @@
 </script>
 
 <section aria-labelledby="ins-h">
-  <p><a href="#/home">← Home</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="ins-h">Inspections</h1>
   <p class="muted small">Walk through room by room when a tenant moves in and again when they move out. Both of you sign; the PDF is the record.</p>
   {#if !making}

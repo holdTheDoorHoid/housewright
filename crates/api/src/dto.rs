@@ -191,6 +191,8 @@ pub struct MemberDto {
     /// A person, not a device that acts for people (the Home Assistant
     /// bridge, D-122). Today shows owners only when two or more people share.
     pub is_person: bool,
+    /// Family who help from afar (D-314).
+    pub helper: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

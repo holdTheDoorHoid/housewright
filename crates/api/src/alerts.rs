@@ -251,6 +251,57 @@ impl Api {
                 open: Some("today".into()),
             });
         }
+        // A helper (D-314) also hears, once a week, about other people's
+        // tasks that have gone past their own reminders: who has which, so
+        // a call can help. Never the tasks' details beyond their titles.
+        if me.helper {
+            let others: Vec<(Task, _)> = self
+                .store
+                .ranked_tasks(me.id, now, false)?
+                .into_iter()
+                .filter(|(t, _)| t.owner != me.id && t.active)
+                .collect();
+            let statuses: Vec<_> = others.iter().map(|(_, s)| s.clone()).collect();
+            let names = self.names()?;
+            let place = self.first_property()?.name;
+            for d in reminders::plan_digest(&reminders::PlanInput {
+                statuses: &statuses,
+                texts: &[],
+                prefs,
+                now,
+                tz: &tz,
+                horizon_days: horizon_days.unwrap_or(reminders::DEFAULT_HORIZON_DAYS),
+            }) {
+                let named: Vec<String> = d
+                    .waiting
+                    .iter()
+                    .filter_map(|id| others.iter().find(|(t, _)| t.id == *id))
+                    .map(|(t, _)| match names.members.get(&t.owner) {
+                        Some(who) => format!("{} ({who})", t.title),
+                        None => t.title.clone(),
+                    })
+                    .collect();
+                let shown = named
+                    .iter()
+                    .take(reminders::DIGEST_NAMES)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let rest = named.len().saturating_sub(shown.len());
+                let list = match rest {
+                    0 => shown.join(", "),
+                    1 => format!("{}, and one more", shown.join(", ")),
+                    n => format!("{}, and {n} more", shown.join(", ")),
+                };
+                out.push(ReminderOut {
+                    task_id: format!("helper-digest:{}", d.date),
+                    kind: ReminderKind::Notice,
+                    at_ms: d.at.as_millisecond(),
+                    title: format!("Still waiting at {place}"),
+                    body: format!("Past their reminders: {list}. A call or a hand might help."),
+                    open: Some("today".into()),
+                });
+            }
+        }
         Ok(out)
     }
 }
