@@ -5,8 +5,10 @@
 //! ```text
 //! library-sync copy --from ../housewright-library [--version 2026.11.28]
 //!     copy a local checkout (must be clean); the commit is recorded
-//! library-sync fetch --tag v2026.11.28 [--version ...]
-//!     download that tag's tarball from GitHub and copy it
+//! library-sync fetch --tag v2026.11.28 [--version ...] [--expect-commit SHA]
+//!     download that tag's tarball from GitHub and copy it; with
+//!     --expect-commit (the full 40-character commit, which a tag, being
+//!     movable, is not) it stops if the tarball is a different commit
 //! library-sync check
 //!     check library/ against templates/ (what the tests also do)
 //! library-sync bundle --out DIR
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
             None => Err("copy needs --from <library checkout>".into()),
         },
         Some("fetch") => match flag("--tag") {
-            Some(tag) => fetch_tag(&tag, flag("--version")),
+            Some(tag) => fetch_tag(&tag, flag("--version"), flag("--expect-commit")),
             None => Err("fetch needs --tag <tag>".into()),
         },
         Some("check") => check().map(|l| {
@@ -62,7 +64,7 @@ fn main() -> ExitCode {
             None => Err("bundle needs --out <dir>".into()),
         },
         _ => Err(
-            "usage: library-sync copy --from DIR | fetch --tag TAG | check | bundle --out DIR"
+            "usage: library-sync copy --from DIR | fetch --tag TAG [--expect-commit SHA] | check | bundle --out DIR"
                 .into(),
         ),
     };
@@ -88,7 +90,17 @@ fn read_tree(root: &Path) -> Result<(BTreeMap<String, String>, String), String> 
             .collect();
         entries.sort();
         for p in entries {
-            if p.is_dir() {
+            // Never follow a link: a symlink in the tree could point at any
+            // file the person running this can read (TL-4).
+            let meta =
+                std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing a symbolic link in the library: {}",
+                    p.display()
+                ));
+            }
+            if meta.is_dir() {
                 walk(root, &p, out)?;
                 continue;
             }
@@ -107,14 +119,55 @@ fn read_tree(root: &Path) -> Result<(BTreeMap<String, String>, String), String> 
     }
     let mut files = BTreeMap::new();
     for d in DATA_DIRS {
+        refuse_symlink(&root.join(d))?;
         walk(root, &root.join(d), &mut files)?;
     }
+    refuse_symlink(&root.join("LICENSE"))?;
     let licence =
         std::fs::read_to_string(root.join("LICENSE")).map_err(|e| format!("LICENSE: {e}"))?;
     if !licence.contains("Attribution 4.0 International") {
         return Err("the library's LICENSE is not CC BY 4.0; stopping".into());
     }
     Ok((files, licence))
+}
+
+/// Fail if `p` is a symbolic link (a missing path is left for the caller's
+/// own error).
+fn refuse_symlink(p: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "refusing a symbolic link in the library: {}",
+            p.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `--expect-commit` must be a full commit hash (lowercased here).
+fn parse_expected_commit(expected: Option<&str>) -> Result<Option<String>, String> {
+    let Some(want) = expected else {
+        return Ok(None);
+    };
+    let want = want.trim().to_ascii_lowercase();
+    if want.len() != 40 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("--expect-commit needs the full 40-character commit hash".into());
+    }
+    Ok(Some(want))
+}
+
+/// The fetched archive must name exactly the expected commit (a tag can be
+/// moved after you reviewed it).
+fn check_expected_commit(actual: &str, expected: Option<&str>) -> Result<(), String> {
+    let Some(want) = parse_expected_commit(expected)? else {
+        return Ok(());
+    };
+    if actual.trim().to_ascii_lowercase() != want {
+        return Err(format!(
+            "the downloaded archive is commit {}, not the expected {want}; the tag may have been moved. Nothing was written",
+            actual.trim()
+        ));
+    }
+    Ok(())
 }
 
 fn snapshot_toml(version: &str, commit: &str, published: &str) -> String {
@@ -208,7 +261,13 @@ fn copy_checkout(from: &Path, version: Option<String>) -> Result<(), String> {
     install(files, licence, &commit, &published, version)
 }
 
-fn fetch_tag(tag: &str, version: Option<String>) -> Result<(), String> {
+fn fetch_tag(
+    tag: &str,
+    version: Option<String>,
+    expect_commit: Option<String>,
+) -> Result<(), String> {
+    // Reject a malformed hash before any download.
+    parse_expected_commit(expect_commit.as_deref())?;
     if !tag
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -234,6 +293,7 @@ fn fetch_tag(tag: &str, version: Option<String>) -> Result<(), String> {
         .map_err(|e| format!("not a gzip tarball: {e}"))?;
     let (entries, commit) = untar(&tar)?;
     let commit = commit.ok_or("the tarball does not say which commit it is")?;
+    check_expected_commit(&commit, expect_commit.as_deref())?;
     let mut files = BTreeMap::new();
     let mut licence = None;
     for (path, bytes) in entries {
@@ -363,4 +423,84 @@ fn write_release(out: &Path) -> Result<(), String> {
         gz.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hw-library-sync-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn empty_tree(root: &Path) {
+        for d in DATA_DIRS {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("LICENSE"), "Attribution 4.0 International\n").unwrap();
+    }
+
+    #[test]
+    fn expected_commit_must_match() {
+        assert!(check_expected_commit(SHA, None).is_ok());
+        assert!(check_expected_commit(SHA, Some(SHA)).is_ok());
+        assert!(check_expected_commit(SHA, Some(&SHA.to_uppercase())).is_ok());
+        let other = "f".repeat(40);
+        let e = check_expected_commit(SHA, Some(&other)).unwrap_err();
+        assert!(e.contains("not the expected"), "{e}");
+    }
+
+    #[test]
+    fn expected_commit_must_be_a_full_hash() {
+        for bad in ["", "abc1234", "zzzz", &"a".repeat(41)] {
+            let e = check_expected_commit(SHA, Some(bad)).unwrap_err();
+            assert!(e.starts_with("--expect-commit"), "{bad}: {e}");
+        }
+        assert!(fetch_tag("v1", None, Some("abc".into())).is_err());
+    }
+
+    #[test]
+    fn an_empty_tree_is_read() {
+        let root = scratch("plain");
+        empty_tree(&root);
+        let (files, _) = read_tree(&root).unwrap();
+        assert!(files.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_refused() {
+        let root = scratch("link-file");
+        empty_tree(&root);
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, "private").unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("brands/x.toml")).unwrap();
+        let e = read_tree(&root).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_or_licence_is_refused() {
+        let root = scratch("link-dir");
+        empty_tree(&root);
+        let outside = scratch("link-dir-outside");
+        std::os::unix::fs::symlink(&outside, root.join("brands/sub")).unwrap();
+        assert!(read_tree(&root).unwrap_err().contains("symbolic link"));
+        std::fs::remove_file(root.join("brands/sub")).unwrap();
+
+        std::fs::remove_file(root.join("LICENSE")).unwrap();
+        std::fs::write(outside.join("LICENSE"), "Attribution 4.0 International\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("LICENSE"), root.join("LICENSE")).unwrap();
+        assert!(read_tree(&root).unwrap_err().contains("symbolic link"));
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
 }
