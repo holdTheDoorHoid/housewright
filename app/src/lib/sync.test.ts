@@ -132,6 +132,18 @@ describe('sync in short steps', () => {
     vi.doUnmock('./reminders');
   });
 
+  it('stopping sync re-plans reminders at once, so the background alarm goes too (D-316)', async () => {
+    const resync = vi.fn();
+    vi.resetModules();
+    vi.doMock('./reminders', () => ({ resync }));
+    const sync = await import('./sync');
+    sync.changed('sync_stop');
+    sync.changed('sync_setup');
+    sync.changed('today');
+    expect(resync).toHaveBeenCalledTimes(2);
+    vi.doUnmock('./reminders');
+  });
+
   it('"Stop syncing" between steps ends the sync quietly', async () => {
     const s = stepper(10);
     const sync = await freshSync(s.fake);

@@ -116,12 +116,25 @@ async function runSteps(): Promise<SyncStatus | null> {
  * to another server, or the hosting account (and with it sync) is gone. */
 const LEAVES = new Set<string>(['sync_stop', 'sync_move_server', 'hosting_delete_account']);
 
+/** Commands after which sync may have been switched on or off here: the
+ * reminders are re-planned straight away, which also sets or cancels the
+ * phone's background sync (D-316), instead of waiting for its next alarm. */
+const SWITCHES = new Set<string>([
+  ...LEAVES,
+  'sync_setup',
+  'sync_join_confirm',
+  'sync_restore',
+  'hosting_start',
+  'hosting_cancel',
+]);
+
 /** After a change: sync a few seconds later (changes in a burst go together). */
 export function changed(cmd: Command | string): void {
   if (LEAVES.has(cmd)) {
     generation++;
     if (cmd !== 'sync_move_server') enabled = false;
   }
+  if (SWITCHES.has(cmd)) resync();
   if (!enabled || cmd.startsWith('sync_') || READS.has(cmd)) return;
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
