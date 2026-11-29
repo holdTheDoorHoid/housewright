@@ -4,7 +4,9 @@
   import { markDone, errorText } from '../lib/actions';
   import { toast } from '../lib/state.svelte';
 
-  let { card, showDone = true }: { card: Card; showDone?: boolean } = $props();
+  // `owner`: who owns it ("You", "Sam"), shown only when people share the
+  // home (P8: everyone sees whose job it is).
+  let { card, showDone = true, owner = null }: { card: Card; showDone?: boolean; owner?: string | null } = $props();
   let busy = $state(false);
 
   async function done() {
@@ -23,7 +25,9 @@
   <a class="body" href={`#/task/${card.id}`}>
     <span class="title">{card.title}</span>
     {#if placeText(card)}<span class="muted small">{placeText(card)}</span>{/if}
-    <span class="small due" class:attention={card.state === 'overdue'}>{dueText(card)}</span>
+    <span class="small due" class:attention={card.state === 'overdue'}
+      >{dueText(card)}{#if owner}<span class="owner" data-testid="task-owner"> · {owner}</span>{/if}</span
+    >
     {#if card.needs_review}<span class="pill attention">Moved a few times: review</span>{/if}
   </a>
   {#if showDone}
@@ -57,6 +61,10 @@
   }
   .due.attention {
     color: var(--attention);
+  }
+  .owner {
+    color: var(--text);
+    font-weight: 600;
   }
   .done {
     min-width: 5.5rem;
