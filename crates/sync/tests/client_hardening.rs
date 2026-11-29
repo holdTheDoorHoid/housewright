@@ -386,3 +386,77 @@ fn far_ahead_batches_are_not_hoarded_and_a_removed_device_leaves_none() {
     assert!(a.store.sync_keys(&format!("gap:{ben}:")).unwrap().is_empty());
     assert!(a.store.sync_keys(&format!("held:{ben}:")).unwrap().is_empty());
 }
+
+// -- SY-5: founding history is applied only as the committed chain ---------
+
+#[test]
+fn a_forged_history_batch_is_never_applied() {
+    use housewright_crypto::batch::{ZERO_HASH, new_batch_id, seal_batch};
+    let lab = Lab::new("sy5-history");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    // Enough history before sync is set up for several history batches.
+    for i in 0..450u128 {
+        a.room(1000 + i, &format!("Room {i}"));
+    }
+    a.setup();
+    a.sync();
+    let mut b = lab.device("ben");
+    pair(
+        &mut a,
+        &mut b,
+        housewright_sync::Invitee::NewPerson {
+            name: "Ben".into(),
+            role: Role::Member,
+        },
+    );
+    // A change in Ben's name, never synced by Ben...
+    b.room(9000, "Written as Ben");
+    let ops: Vec<housewright_core::oplog::Op> = b
+        .store
+        .unsynced_ops(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .map(|(_, o)| o)
+        .filter(|o| o.entity == housewright_core::ids::RoomId(uuid::Uuid::from_u128(9000)).to_string())
+        .collect();
+    assert!(!ops.is_empty());
+    // ...that the founding device (colluding with the server) puts into a
+    // forged "history batch 1", shown only to a new device.
+    let founder = secret_of(&a);
+    let forged = seal_batch(
+        &founder,
+        &chain_of(&a),
+        space_of(&a),
+        new_batch_id().unwrap(),
+        1,
+        ZERO_HASH,
+        lab.clock.now_ms(),
+        &serde_json::to_vec(&json!({"rosters": [], "ops": ops})).unwrap(),
+    )
+    .unwrap();
+    let forged = serde_json::to_value(&forged).unwrap();
+    let fid = founder.public().id.to_string();
+    let mut c = lab.device("ana2");
+    let mut inner = lab.transport(c.online.clone());
+    hook(&lab, &mut c, move |req| {
+        if !is_pull(req) {
+            return None;
+        }
+        let mut r = inner.send(req.clone()).unwrap();
+        let mut v: Value = serde_json::from_slice(&r.body).unwrap();
+        for p in v["batches"].as_array_mut().unwrap() {
+            let h = &p["batch"]["header"];
+            if h["device"].as_str() == Some(&fid) && h["device_seq"] == json!(1) {
+                p["batch"] = forged.clone();
+            }
+        }
+        r.body = serde_json::to_vec(&v).unwrap();
+        Some(r)
+    });
+    pair(&mut a, &mut c, housewright_sync::Invitee::MyDevice);
+    c.sync();
+    assert_eq!(c.room_name(9000), None, "nothing of the forged batch");
+    assert_eq!(c.room_name(1000).as_deref(), Some("Room 0"), "the real history");
+    assert_eq!(c.room_name(1449).as_deref(), Some("Room 449"));
+}

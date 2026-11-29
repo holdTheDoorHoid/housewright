@@ -976,6 +976,17 @@ impl SyncClient {
                 break;
             }
         }
+        // Founding history that is not complete yet: fetch what is
+        // missing by number (review SY-5).
+        let founder = st.rosters[0].signer;
+        if founder != st.config.device
+            && Self::is_history(st, founder, st.heads.get(&founder).map(|h| h.seq).unwrap_or(0) + 1)
+            && !store.sync_keys(&format!("hist:{founder}:"))?.is_empty()
+            && let Author::Current(entry) = author_of(st.latest(), founder)
+        {
+            self.resolve_history(store, st, &entry, report)?;
+            self.drain_gap(store, st, founder, &entry, report)?;
+        }
         self.retry_unreadable(store, st, report)
     }
 
@@ -1070,6 +1081,33 @@ impl SyncClient {
                 if verify_batch(b, &entry.device).is_err() {
                     report.rejected_batches += 1;
                     report.tampered += 1;
+                    return Ok(());
+                }
+                // Founding history: held until the whole committed chain is
+                // here and hashes to the genesis roster's commitment, then
+                // applied in order; never one by one (review SY-5).
+                if Self::is_history(st, dev, seq) {
+                    let key = format!("hist:{dev}:{seq:020}:{hash}");
+                    let json =
+                        serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
+                    if store.sync_get(&key)?.is_none() {
+                        if store.sync_keys(&format!("hist:{dev}:{seq:020}:"))?.len() as u64
+                            >= HELD_PER_NUMBER
+                        {
+                            // Forks of its own history: the walk back fetches
+                            // the batch it needs by number.
+                            report.tampered += 1;
+                        } else if hold_room(store, dev, &json)? {
+                            store.sync_set(&key, &json)?;
+                            report.held += 1;
+                        }
+                    }
+                    // Try once the last one has arrived (earlier ones
+                    // usually come in order on the same pages).
+                    if seq == st.bodies[0].history_batches {
+                        self.resolve_history(store, st, &entry, report)?;
+                        self.drain_gap(store, st, dev, &entry, report)?;
+                    }
                     return Ok(());
                 }
                 if seq == head.seq + 1 {
@@ -1174,6 +1212,15 @@ impl SyncClient {
         loop {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
             let next = head.seq + 1;
+            if Self::is_history(st, dev, next) {
+                // Founding history is never applied a batch at a time
+                // (review SY-5).
+                self.resolve_history(store, st, &entry, report)?;
+                if st.heads.get(&dev).map(|h| h.seq).unwrap_or(0) < next {
+                    return Ok(());
+                }
+                continue;
+            }
             if store.sync_get(&format!("{prefix}{next:020}"))?.is_some() {
                 self.drain_gap(store, st, dev, &entry, report)?;
                 continue;
@@ -1273,10 +1320,57 @@ impl SyncClient {
         r: &RemovedEntry,
         report: &mut SyncReport,
     ) -> Result<()> {
-        let dev = r.entry.device.id;
-        let prefix = format!("held:{dev}:");
+        self.resolve_chain(store, st, &r.entry, r.last_seq, &r.last_hash, "held", report)
+    }
+
+    /// The founding device's history batches (D-110), held until the whole
+    /// chain up to the hash the genesis roster commits to is here, then
+    /// applied in order (review SY-5).
+    fn resolve_history(
+        &mut self,
+        store: &mut Store,
+        st: &mut State,
+        entry: &RosterEntry,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let genesis = st.bodies[0].clone();
+        self.resolve_chain(
+            store,
+            st,
+            entry,
+            genesis.history_batches,
+            &genesis.history_head,
+            "hist",
+            report,
+        )
+    }
+
+    /// Whether a batch of `dev` numbered `seq` is founding history (D-110)
+    /// that is not applied yet.
+    fn is_history(st: &State, dev: DeviceId, seq: u64) -> bool {
+        let n = st.bodies[0].history_batches;
+        n > 0 && st.rosters[0].signer == dev && seq <= n
+    }
+
+    /// Apply the batches of `entry`'s device held under `kind` once the
+    /// chain from our head to `last_hash` (number `last_seq`) is complete:
+    /// walk back from that hash, picking exactly the batch each link needs
+    /// (held, or fetched by number), then apply in order.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_chain(
+        &mut self,
+        store: &mut Store,
+        st: &mut State,
+        entry: &RosterEntry,
+        last_seq: u64,
+        last_hash: &str,
+        kind: &str,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let dev = entry.device.id;
+        let prefix = format!("{kind}:{dev}:");
         let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-        if head.seq >= r.last_seq {
+        if head.seq >= last_seq {
             for k in store.sync_keys(&prefix)? {
                 store.sync_remove(&k)?;
             }
@@ -1284,9 +1378,10 @@ impl SyncClient {
         }
         // Walk back from the recorded last hash to our head.
         let mut chain: Vec<(Pulled, SealedBatch)> = Vec::new();
-        let mut want = r.last_hash.clone();
-        for n in (head.seq + 1..=r.last_seq).rev() {
-            let v = match store.sync_get(&format!("{prefix}{n:020}:{want}"))? {
+        let mut want = last_hash.to_string();
+        for n in (head.seq + 1..=last_seq).rev() {
+            let key = format!("{prefix}{n:020}:{want}");
+            let v = match store.sync_get(&key)? {
                 Some(v) => v,
                 None => {
                     // Ask the server for that number; use it only if it is
@@ -1312,13 +1407,18 @@ impl SyncClient {
                         b.header.device == dev
                             && b.header.device_seq == n
                             && batch_hash(b).ok().as_deref() == Some(want.as_str())
-                            && verify_batch(b, &r.entry.device).is_ok()
+                            && verify_batch(b, &entry.device).is_ok()
                     });
                     if !ok {
                         return Ok(());
                     }
-                    serde_json::to_string(&one.batch)
-                        .map_err(|e| SyncError::Invalid(e.to_string()))?
+                    let v = serde_json::to_string(&one.batch)
+                        .map_err(|e| SyncError::Invalid(e.to_string()))?;
+                    // Kept, so a long chain completes over several syncs.
+                    if hold_room(store, dev, &v)? {
+                        store.sync_set(&key, &v)?;
+                    }
+                    v
                 }
             };
             let p: Pulled =
@@ -1336,7 +1436,7 @@ impl SyncClient {
         }
         chain.reverse();
         for (p, b) in &chain {
-            if !self.consume(store, st, p, b, &r.entry, report)? {
+            if !self.consume(store, st, p, b, entry, report)? {
                 break;
             }
             st.heads.insert(
