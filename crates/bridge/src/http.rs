@@ -147,6 +147,8 @@ impl IntoResponse for Failure {
             "not_found" => StatusCode::NOT_FOUND,
             "not_paired" | "not_initialized" => StatusCode::CONFLICT,
             "invalid" | "bad_request" => StatusCode::BAD_REQUEST,
+            // A limit on writes from Home Assistant (security review BR-2).
+            "too_many" => StatusCode::TOO_MANY_REQUESTS,
             "internal" => StatusCode::INTERNAL_SERVER_ERROR,
             // Sync's own codes: the server could not be reached, refused...
             _ => StatusCode::BAD_GATEWAY,

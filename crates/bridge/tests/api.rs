@@ -412,15 +412,20 @@ async fn events_trigger_tasks() {
     .await;
     assert_eq!(e["tasks"][0]["state"], "due");
     assert_eq!(e["switched_on"].as_array().unwrap().len(), 0);
-    // An event no task follows is still recorded, and says so.
-    let e = ok(
+    // An event no task follows is refused, and says so (BR-2).
+    let (st, e) = send(
         &s,
         "POST",
         "/api/v1/events",
+        Some(TOKEN),
         json!({"item": "Tank water heater", "event": "battery_low"}),
     )
     .await;
-    assert!(e["message"].as_str().unwrap().contains("No task"), "{e}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains("No task"),
+        "{e}"
+    );
     let (st, _) = send(
         &s,
         "POST",
@@ -848,4 +853,287 @@ async fn slow_or_many_connections_cannot_starve_the_bridge() {
         .expect("served once a slot was free")
         .unwrap();
     assert!(String::from_utf8_lossy(&buf[..n]).contains("200 OK"));
+}
+
+// -- limits on what Home Assistant can write (security review BR-2) ---------
+
+const MINUTE_MS: u64 = 60_000;
+const HOUR_MS: u64 = 3_600_000;
+
+fn meters_on(s: &Shared, item: &str) -> usize {
+    use housewright_core::model::{Item, Meter};
+    let mut b = s.bridge.lock().unwrap();
+    let store = b.api().store();
+    let i = store
+        .list::<Item>()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.name == item)
+        .unwrap();
+    store
+        .list_by::<Meter>("item", &i.id.to_string())
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn readings_have_a_floor_and_a_daily_cap() {
+    let (s, clock) = demo();
+    let post =
+        |v: u64| json!({"item": "Washing machine", "meter": "loads", "value": v, "delta": false});
+    let (st, _) = send(&s, "POST", "/api/v1/readings", Some(TOKEN), post(1)).await;
+    assert_eq!(st, StatusCode::OK);
+    // A second reading a minute later is refused, even without throttle.
+    clock.advance(MINUTE_MS);
+    let (st, v) = send(&s, "POST", "/api/v1/readings", Some(TOKEN), post(2)).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["error"]["code"], "too_many");
+    // A thousand pushes, one every five minutes: at most the daily cap
+    // in any 24 hours.
+    let mut stored = 0;
+    for n in 0..1000u64 {
+        clock.advance(5 * MINUTE_MS);
+        let (st, v) = send(&s, "POST", "/api/v1/readings", Some(TOKEN), post(10 + n)).await;
+        match st {
+            StatusCode::OK => stored += 1,
+            StatusCode::TOO_MANY_REQUESTS => {}
+            other => panic!("{other}: {v}"),
+        }
+    }
+    // 1000 pushes span about 3.5 days: at most 100 a day.
+    assert!(stored <= 4 * READINGS_PER_DAY, "{stored} stored");
+    let mut at: Vec<i64> = {
+        let mut b = s.bridge.lock().unwrap();
+        let api = b.api();
+        let m: housewright_core::model::Meter = api
+            .store()
+            .list::<housewright_core::model::Meter>()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.key == "loads")
+            .unwrap();
+        let rs = api.store().readings(m.id).unwrap();
+        rs.iter().map(|r| r.at.as_millisecond()).collect()
+    };
+    at.sort();
+    for w in at.windows(READINGS_PER_DAY + 1) {
+        assert!(
+            w[READINGS_PER_DAY] - w[0] >= DAY_MS as i64,
+            "more than {READINGS_PER_DAY} readings within a day"
+        );
+    }
+    let st = ok(&s, "GET", "/api/v1/status", Value::Null).await;
+    assert!(
+        st["warnings"].to_string().contains("readings"),
+        "a status warning: {st}"
+    );
+}
+
+#[tokio::test]
+async fn events_must_be_ones_a_task_follows() {
+    let (s, _) = demo();
+    let before = meters_on(&s, "Washing machine");
+    for n in 0..100 {
+        let (st, v) = send(
+            &s,
+            "POST",
+            "/api/v1/events",
+            Some(TOKEN),
+            json!({"item": "Washing machine", "event": format!("made_up_{n}")}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    }
+    assert_eq!(meters_on(&s, "Washing machine"), before, "no meters made");
+    // One a task follows is fine.
+    let e = ok(
+        &s,
+        "POST",
+        "/api/v1/events",
+        json!({"item": "Washing machine", "event": "leak"}),
+    )
+    .await;
+    assert_eq!(e["recorded"], true);
+}
+
+#[tokio::test]
+async fn an_event_its_kind_follows_counts_even_without_the_task() {
+    use housewright_core::model::{EntityKind, Task};
+    use housewright_core::schedule::Schedule;
+    let (s, _) = demo();
+    {
+        // Remove the water heater's leak task: its kind still follows leaks.
+        let mut b = s.bridge.lock().unwrap();
+        let store = b.api().store_mut();
+        let t: Task = store
+            .list::<Task>()
+            .unwrap()
+            .into_iter()
+            .find(|t| {
+                t.title == "Check the tank water heater after a leak alert"
+                    && matches!(&t.schedule, Schedule::Triggered { .. })
+            })
+            .unwrap();
+        store.delete(EntityKind::Task, &t.id.to_string()).unwrap();
+    }
+    let e = ok(
+        &s,
+        "POST",
+        "/api/v1/events",
+        json!({"item": "Tank water heater", "event": "leak"}),
+    )
+    .await;
+    assert_eq!(e["recorded"], true, "{e}");
+}
+
+#[tokio::test]
+async fn meters_per_thing_are_capped() {
+    use housewright_core::ids::TaskId;
+    use housewright_core::model::Task;
+    use housewright_core::schedule::Schedule;
+    let (s, clock) = demo();
+    {
+        // Twenty tasks following twenty events (made in the app).
+        let mut b = s.bridge.lock().unwrap();
+        let store = b.api().store_mut();
+        let leak: Task = store
+            .list::<Task>()
+            .unwrap()
+            .into_iter()
+            .find(|t| {
+                t.title.contains("washer") && matches!(&t.schedule, Schedule::Triggered { .. })
+            })
+            .unwrap_or_else(|| {
+                store
+                    .list::<Task>()
+                    .unwrap()
+                    .into_iter()
+                    .find(|t| matches!(&t.schedule, Schedule::Triggered { .. }))
+                    .unwrap()
+            });
+        let item = store
+            .list::<housewright_core::model::Item>()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.name == "Washing machine")
+            .unwrap();
+        for n in 0..20 {
+            let mut t = leak.clone();
+            t.id = TaskId::new();
+            t.item = Some(item.id);
+            t.schedule = Schedule::Triggered {
+                event: format!("event_{n}"),
+            };
+            store.put(&t).unwrap();
+        }
+    }
+    let mut refused = 0;
+    for n in 0..20 {
+        clock.advance(MINUTE_MS);
+        let (st, v) = send(
+            &s,
+            "POST",
+            "/api/v1/events",
+            Some(TOKEN),
+            json!({"item": "Washing machine", "event": format!("event_{n}")}),
+        )
+        .await;
+        match st {
+            StatusCode::OK => {}
+            StatusCode::BAD_REQUEST => {
+                assert!(
+                    v["error"]["message"].as_str().unwrap().contains("16"),
+                    "{v}"
+                );
+                refused += 1;
+            }
+            other => panic!("{other}: {v}"),
+        }
+    }
+    assert!(refused > 0);
+    assert_eq!(meters_on(&s, "Washing machine"), METERS_PER_ITEM);
+}
+
+#[tokio::test]
+async fn an_hourly_budget_for_all_changes() {
+    let (s, clock) = demo();
+    let done = json!({"task": "Test the smoke alarm"});
+    for n in 0..WRITES_PER_HOUR {
+        let (st, v) = send(&s, "POST", "/api/v1/complete", Some(TOKEN), done.clone()).await;
+        assert_eq!(st, StatusCode::OK, "change {n}: {v}");
+    }
+    let (st, v) = send(&s, "POST", "/api/v1/complete", Some(TOKEN), done.clone()).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("this hour"),
+        "{v}"
+    );
+    for p in ["/api/v1/snooze", "/api/v1/readings", "/api/v1/events"] {
+        let body = match p {
+            "/api/v1/snooze" => json!({"task": "Test the smoke alarm", "days": 2}),
+            "/api/v1/readings" => json!({"item": "Washing machine", "meter": "loads", "value": 5}),
+            _ => json!({"item": "Washing machine", "event": "leak"}),
+        };
+        let (st, v) = send(&s, "POST", p, Some(TOKEN), body).await;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{p}: {v}");
+    }
+    // Reading still works, and the status says why changes are refused.
+    let st = ok(&s, "GET", "/api/v1/status", Value::Null).await;
+    assert!(st["warnings"].to_string().contains("this hour"), "{st}");
+    clock.advance(HOUR_MS);
+    let (st, _) = send(&s, "POST", "/api/v1/complete", Some(TOKEN), done).await;
+    assert_eq!(st, StatusCode::OK, "a new hour");
+}
+
+#[tokio::test]
+async fn budgets_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("hw-bridge-budget-{}", uuid::Uuid::now_v7()));
+    let clock = ManualClock::new(1_795_867_200_000);
+    let mut b = Bridge::open_with_clock(&dir, Some(Box::new(clock.clone()))).unwrap();
+    b.seed_demo().unwrap();
+    let s = Shared::new(b, TOKEN);
+    let done = json!({"task": "Test the smoke alarm"});
+    for _ in 0..WRITES_PER_HOUR {
+        let (st, v) = send(&s, "POST", "/api/v1/complete", Some(TOKEN), done.clone()).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    drop(s);
+    let b = Bridge::open_with_clock(&dir, Some(Box::new(clock.clone()))).unwrap();
+    let s = Shared::new(b, TOKEN);
+    let (st, v) = send(&s, "POST", "/api/v1/complete", Some(TOKEN), done).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_daily_budget_for_imported_devices() {
+    let (s, clock) = demo();
+    let batch = |from: u32, n: u32| {
+        let devices: Vec<Value> = (from..from + n)
+            .map(|i| json!({"id": format!("d{i}"), "name": format!("Washer {i}"), "template": "washing-machine"}))
+            .collect();
+        json!({ "devices": devices })
+    };
+    let out = ok(&s, "POST", "/api/v1/devices/import", batch(0, 200)).await;
+    assert_eq!(out["added"].as_array().unwrap().len(), 200);
+    let out = ok(&s, "POST", "/api/v1/devices/import", batch(200, 100)).await;
+    let added = out["added"].as_array().unwrap().len() as u32;
+    assert_eq!(added, IMPORTS_PER_DAY - 200);
+    assert!(out["skipped"].to_string().contains("today"), "{out}");
+    let (st, v) = send(
+        &s,
+        "POST",
+        "/api/v1/devices/import",
+        Some(TOKEN),
+        batch(400, 1),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    clock.advance(DAY_MS);
+    let out = ok(&s, "POST", "/api/v1/devices/import", batch(500, 1)).await;
+    assert_eq!(out["added"].as_array().unwrap().len(), 1);
 }
