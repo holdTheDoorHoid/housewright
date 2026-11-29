@@ -22,6 +22,11 @@ impl UreqTransport {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
+            // Never follow a redirect (review SY-6): ureq would carry the
+            // signed request's headers to wherever the server points, plain
+            // http:// included. A 3xx comes back as an answer and is
+            // refused as an error by the client.
+            .max_redirects(0)
             .build()
             .into();
         Self { agent }
@@ -30,6 +35,14 @@ impl UreqTransport {
 
 impl Transport for UreqTransport {
     fn send(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
+        // https:// only, or plain http:// to this device (review SY-6), so
+        // nothing of a request can travel unprotected over a network.
+        if !crate::transport_url_ok(&req.url) {
+            return Err(
+                "the app only connects over https:// (plain http:// only to this same device)"
+                    .into(),
+            );
+        }
         let mut b = ureq::http::Request::builder()
             .method(req.method.as_str())
             .uri(&req.url);

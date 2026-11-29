@@ -132,6 +132,7 @@ impl SyncError {
                 "rate_limited" => "Too many tries in a short time. Wait a minute and try again.".into(),
                 "no_invitation" => "That invitation has expired or was cancelled. Ask for a new code.".into(),
                 "revoked" => "This device was removed from the household.".into(),
+                "redirect" => "The server tried to send this device to a different address. The app does not follow that, so its requests only ever go to the address you set up. Check the server address.".into(),
                 _ => format!("The sync server refused: {message}"),
             },
             SyncError::Crypto(e) => format!("A security check failed, so nothing was changed ({e})."),
@@ -141,6 +142,15 @@ impl SyncError {
     }
 
     pub(crate) fn from_response(r: &HttpResponse) -> SyncError {
+        // Redirects are never followed (review SY-6): a signed request
+        // goes only to the address the person set up.
+        if (300..400).contains(&r.status) {
+            return SyncError::Server {
+                status: r.status,
+                code: "redirect".into(),
+                message: String::new(),
+            };
+        }
         match serde_json::from_slice::<ErrorBody>(&r.body) {
             Ok(b) => match b.error.code.as_str() {
                 "revoked" => SyncError::Removed,
@@ -187,23 +197,7 @@ pub fn check_server_url(text: &str) -> Result<String> {
     match u.scheme() {
         "https" => Ok(text.to_string()),
         "http" => {
-            let ip: Option<std::net::IpAddr> = match &host {
-                url::Host::Ipv4(a) => Some((*a).into()),
-                url::Host::Ipv6(a) => Some((*a).into()),
-                url::Host::Domain(_) => None,
-            };
-            let local = matches!(&host, url::Host::Domain(d) if *d == "localhost")
-                || ip.is_some_and(|i| i.is_loopback());
-            // Debug builds only: the Android emulator's host and private
-            // networks, by address, never by a name that merely starts
-            // with "10." (D-96).
-            let debug_ok = cfg!(debug_assertions)
-                && match ip {
-                    Some(std::net::IpAddr::V4(a)) => a.is_private(),
-                    Some(std::net::IpAddr::V6(a)) => (a.segments()[0] & 0xfe00) == 0xfc00,
-                    None => false,
-                };
-            if local || debug_ok {
+            if plain_http_allowed(&host) {
                 Ok(text.to_string())
             } else {
                 Err(SyncError::Invalid(
@@ -212,6 +206,41 @@ pub fn check_server_url(text: &str) -> Result<String> {
             }
         }
         _ => Err(bad()),
+    }
+}
+
+/// Plain `http://` is only for this computer (and, in debug builds only,
+/// the Android emulator's host and private networks, by address, never by
+/// a name that merely starts with "10.", D-96).
+pub(crate) fn plain_http_allowed(host: &url::Host<&str>) -> bool {
+    let ip: Option<std::net::IpAddr> = match host {
+        url::Host::Ipv4(a) => Some((*a).into()),
+        url::Host::Ipv6(a) => Some((*a).into()),
+        url::Host::Domain(_) => None,
+    };
+    let local = matches!(host, url::Host::Domain(d) if *d == "localhost")
+        || ip.is_some_and(|i| i.is_loopback());
+    let debug_ok = cfg!(debug_assertions)
+        && match ip {
+            Some(std::net::IpAddr::V4(a)) => a.is_private(),
+            Some(std::net::IpAddr::V6(a)) => (a.segments()[0] & 0xfe00) == 0xfc00,
+            None => false,
+        };
+    local || debug_ok
+}
+
+/// Whether the native transport may connect to `url` at all (review
+/// SY-6): `https://`, or plain `http://` by the same rule as
+/// [`check_server_url`].
+#[cfg_attr(not(feature = "native-http"), allow(dead_code))]
+pub(crate) fn transport_url_ok(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    match (u.scheme(), u.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(h)) => plain_http_allowed(&h),
+        _ => false,
     }
 }
 
@@ -236,5 +265,16 @@ mod tests {
             check_server_url("http://10.0.2.2:8787").is_ok(),
             cfg!(debug_assertions)
         );
+    }
+
+    #[test]
+    fn the_transport_connects_only_over_https_or_to_this_device() {
+        assert!(transport_url_ok("https://hw.example.org/v1/health"));
+        assert!(transport_url_ok("http://127.0.0.1:8787/v1/health"));
+        assert!(transport_url_ok("http://localhost:8787/x"));
+        assert!(!transport_url_ok("http://example.org/x"));
+        assert!(!transport_url_ok("http://127.0.0.2.example.org/x"));
+        assert!(!transport_url_ok("ftp://example.org/x"));
+        assert!(!transport_url_ok("not a url"));
     }
 }

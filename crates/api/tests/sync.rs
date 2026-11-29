@@ -419,3 +419,62 @@ fn sync_in_steps_through_the_api() {
     assert_eq!(call(&mut a, "sync_status", Value::Null)["pending_changes"], 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Review SY-6: a server that answers with a redirect does not get this
+/// device's signed requests sent on to another address (here a plain
+/// http:// one), and the person is told plainly.
+#[test]
+fn redirects_are_not_followed() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The second host: counts every connection it gets.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for s in other.incoming() {
+            h.fetch_add(1, Ordering::SeqCst);
+            drop(s);
+        }
+    });
+    // The first: every answer is "302, go there".
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = first.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in first.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 302 Found\r\nLocation: http://localhost:{other_port}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    let mut a = api();
+    let e = a
+        .call(
+            "sync_check_server",
+            json!({"server": format!("http://127.0.0.1:{port}")}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "redirect", "{}", e.message);
+    assert!(e.message.contains("different address"), "{}", e.message);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the other host got nothing");
+
+    // Plain http:// to anything but this device is refused by the
+    // transport itself, before connecting.
+    let mut t = UreqTransport::default();
+    let r = housewright_sync::Transport::send(
+        &mut t,
+        housewright_sync::HttpRequest {
+            method: "GET".into(),
+            url: "http://example.org/v1/health".into(),
+            headers: vec![],
+            body: vec![],
+        },
+    );
+    assert!(r.is_err());
+}
