@@ -716,7 +716,7 @@ Home Assistant Python tests were not re-run.
 
 Sizes: the web's main WebAssembly module is 13.52 MB (4.97 MB gzip) with
 the link cryptography (P-256 and AES-GCM); it was not measured on main
-before this phase. The tenant page is about 25 KB of plain files compiled
+before this phase. The tenant page is about 40 KB of plain files compiled
 into the server.
 
 Not built in Phase 12: per-property members and roles (D-187), costs and
