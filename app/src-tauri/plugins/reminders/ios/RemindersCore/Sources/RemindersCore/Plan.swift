@@ -18,10 +18,16 @@ public struct PlannedReminder: Equatable {
     public let open: String?
     /// A test reminder: its Done must never record a completion.
     public var test: Bool
+    /// Set by the core when this device hides reminder details on the lock
+    /// screen: the only text the notification may show. iOS cannot hide
+    /// text on the lock screen alone per app, so it is shown everywhere.
+    public let publicTitle: String?
+    public let publicBody: String?
 
     public init(
         taskId: String, kind: String, atMs: Int64, title: String, body: String,
-        open: String? = nil, test: Bool = false
+        open: String? = nil, test: Bool = false,
+        publicTitle: String? = nil, publicBody: String? = nil
     ) {
         self.taskId = taskId
         self.kind = kind
@@ -30,6 +36,8 @@ public struct PlannedReminder: Equatable {
         self.body = body
         self.open = open
         self.test = test
+        self.publicTitle = publicTitle
+        self.publicBody = publicBody
     }
 
     /// From the core's JSON object; nil when the task or the time is missing.
@@ -38,6 +46,7 @@ public struct PlannedReminder: Equatable {
             let at = json["at_ms"] as? NSNumber
         else { return nil }
         let open = json["open"] as? String
+        let plain = json["public"] as? [String: Any]
         self.init(
             taskId: id,
             kind: json["kind"] as? String ?? "",
@@ -45,7 +54,9 @@ public struct PlannedReminder: Equatable {
             title: json["title"] as? String ?? "",
             body: json["body"] as? String ?? "",
             open: (open?.isEmpty ?? true) ? nil : open,
-            test: json["test"] as? Bool ?? false
+            test: json["test"] as? Bool ?? false,
+            publicTitle: plain?["title"] as? String,
+            publicBody: plain?["body"] as? String
         )
     }
 
@@ -55,9 +66,19 @@ public struct PlannedReminder: Equatable {
     /// Done or Reschedule; tapping it opens what it is about.
     public var isNotice: Bool { kind == "notice" && !(open ?? "").isEmpty }
 
-    /// What the notification says at the top, as on Android.
+    /// Whether the core asked for the details to stay off the lock screen.
+    public var hidesDetails: Bool { publicTitle != nil || publicBody != nil }
+
+    /// What the notification says at the top, as on Android (only the
+    /// plain line when details are hidden).
     public var displayTitle: String {
-        (test ? "Test: " : "") + (title.isEmpty ? "Home maintenance" : title)
+        let shown = hidesDetails ? (publicTitle ?? "") : title
+        return (test ? "Test: " : "") + (shown.isEmpty ? "Home maintenance" : shown)
+    }
+
+    /// The notification's text (only the plain line when details are hidden).
+    public var displayBody: String {
+        hidesDetails ? (publicBody ?? "") : body
     }
 
     /// Carried in the notification, so a tap or a button knows what it is about.

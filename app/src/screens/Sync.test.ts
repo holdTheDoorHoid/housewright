@@ -75,7 +75,7 @@ describe('Sync screen', () => {
       sync_setup: () => ({ recovery_key: 'ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567-ABCD', status: status({ enabled: true }) }),
       sync_confirm_recovery: () => status({ enabled: true, recovery_confirmed: true }),
       sync_devices: () => [],
-      sync_now: () => ({ report: {}, status: status({ enabled: true, recovery_confirmed: true }) }),
+      sync_step: () => ({ done: true, report: {}, status: status({ enabled: true, recovery_confirmed: true }) }),
     });
     useBackend(fake);
     render(Sync);

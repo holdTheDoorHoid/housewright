@@ -118,6 +118,8 @@ export interface Today {
   recall_matches: number;
   /** Things with no model recorded that share a brand and kind with a recall (quiet cards). */
   recall_quiet: number;
+  /** Tasks left off because their status could not be worked out. */
+  skipped_tasks: number;
 }
 
 export interface CompletionInfo {
@@ -750,6 +752,8 @@ export interface Reminder {
   body: string;
   /** A notice opens this (`item/<id>`, `contractor/<id>`). */
   open?: string;
+  /** Set when this device hides reminder details on the lock screen: the only text shown there. */
+  public?: { title: string; body: string };
 }
 
 /** Answers to the home questions (core `Profile` without its id). Absent = not sure. */
@@ -972,6 +976,9 @@ export interface Commands {
   set_reminder_prefs: [{ member_id?: string; prefs: ReminderPrefs }, Member];
   reminder_plan: [{ horizon_days?: number }, Reminder[]];
   test_reminder: [{ task_id?: string; in_seconds?: number }, Reminder];
+  /** "Hide reminder details on the lock screen" (this device only; off by default). */
+  lock_screen_hidden: [None, boolean];
+  set_lock_screen_hidden: [{ hidden: boolean }, boolean];
   export: [None, { filename: string; json: string }];
   import: [{ json: string }, Status];
   climate_lookup: [{ zip: string }, ClimateInfo | null];
@@ -1117,6 +1124,8 @@ export interface Commands {
   sync_setup: [{ server: string; device_name: string; registration_token?: string }, RecoveryKeyOut];
   sync_confirm_recovery: [None, SyncStatus];
   sync_now: [None, { report: SyncReport; status: SyncStatus }];
+  /** One short step of a sync (review SY-1): call again until `done`. */
+  sync_step: [None, { done: boolean; report: SyncReport; status: SyncStatus }];
   sync_devices: [None, SyncDevice[]];
   sync_invite: [{ who: 'device' | 'person' | 'home_assistant'; name?: string; role?: Role }, Invitation];
   sync_invite_poll: [None, PairState];
@@ -1389,6 +1398,8 @@ export interface SyncReport {
   refused_future_ops: number;
   files_up: number;
   files_down: number;
+  /** This step (or sync) stopped at a clean point; more is to come. */
+  unfinished?: boolean;
 }
 
 export interface RecoveryKeyOut {
@@ -1879,6 +1890,8 @@ export const COMMANDS: Command[] = [
   'set_reminder_prefs',
   'reminder_plan',
   'test_reminder',
+  'lock_screen_hidden',
+  'set_lock_screen_hidden',
   'export',
   'import',
   'climate_lookup',
@@ -1952,6 +1965,7 @@ export const COMMANDS: Command[] = [
   'sync_setup',
   'sync_confirm_recovery',
   'sync_now',
+  'sync_step',
   'sync_devices',
   'sync_invite',
   'sync_invite_poll',
