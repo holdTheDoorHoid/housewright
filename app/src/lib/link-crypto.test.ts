@@ -44,7 +44,7 @@ describe('link cryptography in the browser', () => {
     const ver = new Uint8Array(8);
     new DataView(ver.buffer).setBigUint64(0, BigInt(v.manifest_version + 1));
     const msg = lc.transcript('housewright/v1/link/manifest-sig', [l.id, ver, json]);
-    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, msg));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, new Uint8Array(msg)));
     const inner = new Uint8Array([...vk, ...ver, ...sig, ...json]);
     const forged = await lc.sealManifestLayerForTest(l, inner);
     await expect(lc.openManifest(l, forged)).rejects.toThrow();

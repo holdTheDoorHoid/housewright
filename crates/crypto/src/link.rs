@@ -102,12 +102,13 @@ impl LinkSecret {
         }
     }
 
-    /// From the URL fragment (base64url, no padding).
+    /// From the stored secret alone (base64url, no padding; see [`LinkSecret::token`]).
     pub fn from_token(token: &str) -> Result<Self> {
         Ok(Self::from_bytes(unb64_array::<32>(token.trim())?))
     }
 
-    /// What goes after `#` in the link.
+    /// The secret alone, as the household stores it. The link handed out is
+    /// [`LinkSecret::fragment`], which adds the signing key's fingerprint.
     pub fn token(&self) -> String {
         b64(self.s.as_ref())
     }
