@@ -41,7 +41,9 @@ pub fn unhex(s: &str) -> Result<Vec<u8>> {
     if !b.len().is_multiple_of(2) {
         return Err(bad());
     }
-    b.chunks_exact(2)
+    b.as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| match (digit(p[0]), digit(p[1])) {
             (Some(hi), Some(lo)) => Ok(hi << 4 | lo),
             _ => Err(bad()),

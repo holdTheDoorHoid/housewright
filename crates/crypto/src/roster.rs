@@ -329,10 +329,7 @@ pub fn verify_next(
         .ok_or_else(|| bad("not signed by an owner"))?;
     next.check_sig(&signer.device)?;
     check_devices(&n)?;
-    if n.removed
-        .iter()
-        .any(|r| !is_hex(&r.last_hash, 32))
-    {
+    if n.removed.iter().any(|r| !is_hex(&r.last_hash, 32)) {
         return Err(bad("bad removal record"));
     }
 

@@ -65,11 +65,8 @@ impl RecoveryKey {
 
     /// Read a typed key. Case, spaces and dashes do not matter.
     pub fn parse(text: &str) -> Result<Self> {
-        let clean: Zeroizing<String> = Zeroizing::new(
-            text.chars()
-                .filter(|c| !is_code_separator(*c))
-                .collect(),
-        );
+        let clean: Zeroizing<String> =
+            Zeroizing::new(text.chars().filter(|c| !is_code_separator(*c)).collect());
         // Only ASCII is ever part of a key; checking first also means the
         // split below always falls between characters.
         if !clean.is_ascii() {
@@ -163,7 +160,9 @@ mod tests {
         assert!(RecoveryKey::parse(&"ä".repeat(18)).is_err());
         let k = RecoveryKey::generate().unwrap();
         let shown = k.display();
-        for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'] {
+        for dash in [
+            '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+        ] {
             let typed = shown.replace('-', &dash.to_string());
             assert_eq!(RecoveryKey::parse(&typed).unwrap(), k, "dash {dash:?}");
         }
