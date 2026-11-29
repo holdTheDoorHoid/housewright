@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::encoding::hex;
+use crate::encoding::{hex, is_hex};
 use crate::keys::{Purpose, b64_64, b64_vec};
 use crate::primitives::{open, seal, sha256, transcript};
 use crate::{CryptoError, DeviceId, DevicePublic, DeviceSecret, KeyChain, Result, SpaceId};
@@ -277,6 +277,7 @@ pub fn verify_genesis(s: &SignedRoster) -> Result<RosterBody> {
         || b.prev != ZERO_HASH
         || !b.genesis.is_empty()
         || (b.history_batches == 0) != b.history_head.is_empty()
+        || (!b.history_head.is_empty() && !is_hex(&b.history_head, 32))
     {
         return Err(bad("not a valid first version"));
     }
@@ -330,7 +331,7 @@ pub fn verify_next(
     check_devices(&n)?;
     if n.removed
         .iter()
-        .any(|r| r.last_hash.len() != 64 || r.last_hash.bytes().any(|b| !b.is_ascii_hexdigit()))
+        .any(|r| !is_hex(&r.last_hash, 32))
     {
         return Err(bad("bad removal record"));
     }
@@ -842,6 +843,50 @@ mod tests {
         verify_next(&s2, &b2, &s3).unwrap();
         s3.cosign(&rec);
         assert!(verify_next(&s2, &b2, &s3).is_err());
+    }
+
+    /// CR-5: hashes in the roster are lowercase hex, one spelling only.
+    #[test]
+    fn roster_hashes_are_strict_lowercase_hex() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let gone = DeviceSecret::generate().unwrap();
+        let stays = DeviceSecret::generate().unwrap();
+        let (s2, b2) = removed_one(&owner, &rec, &gone, &stays);
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices.retain(|e| e.device.id != stays.id());
+        b3.removed.push(RemovedEntry {
+            entry: entry(&stays, DeviceRole::Member, 1),
+            removed_in: 3,
+            last_seq: 4,
+            last_hash: "0A".repeat(32),
+        });
+        b3.epoch = 2;
+        b3.sort();
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+        let i = b3
+            .removed
+            .iter()
+            .position(|r| r.entry.device.id == stays.id())
+            .unwrap();
+        b3.removed[i].last_hash = format!("+a{}", "0a".repeat(31));
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        assert!(verify_next(&s2, &b2, &s3).is_err());
+        b3.removed[i].last_hash = "0a".repeat(32);
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        verify_next(&s2, &b2, &s3).unwrap();
+
+        // The genesis history head too.
+        let space = SpaceId::random().unwrap();
+        let (_, mut gb) = genesis(&owner, &rec, space);
+        gb.history_batches = 2;
+        gb.history_head = "AB".repeat(32);
+        assert!(verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).is_err());
+        gb.history_head = "ab".repeat(31);
+        assert!(verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).is_err());
+        gb.history_head = "ab".repeat(32);
+        verify_genesis(&SignedRoster::sign(&gb, &owner).unwrap()).unwrap();
     }
 
     #[test]

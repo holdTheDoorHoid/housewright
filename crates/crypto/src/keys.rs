@@ -44,10 +44,10 @@ macro_rules! id_type {
         impl FromStr for $name {
             type Err = CryptoError;
             fn from_str(s: &str) -> Result<Self> {
-                if s.len() != $len * 2 || s.bytes().any(|b| b.is_ascii_uppercase()) {
-                    return Err(CryptoError::Malformed(format!("bad {}", $what)));
-                }
-                Ok(Self(unhex_array(s)?))
+                // Lowercase hex only (CR-5), so an id has one spelling.
+                unhex_array(s)
+                    .map(Self)
+                    .map_err(|_| CryptoError::Malformed(format!("bad {}", $what)))
             }
         }
         impl Serialize for $name {
@@ -394,6 +394,17 @@ impl KeyChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR-5: ids have exactly one spelling.
+    #[test]
+    fn ids_are_strict_lowercase_hex() {
+        let id = DeviceSecret::generate().unwrap().id();
+        let s = id.to_string();
+        assert_eq!(s.parse::<DeviceId>().unwrap(), id);
+        assert!("+0+1".repeat(8).parse::<DeviceId>().is_err());
+        assert!(format!("+{}", &s[1..]).parse::<DeviceId>().is_err());
+        assert!("0A".repeat(16).parse::<SpaceId>().is_err());
+    }
 
     #[test]
     fn device_round_trip() {
