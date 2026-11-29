@@ -1,0 +1,274 @@
+//! The sync client against a server that misbehaves on purpose (security
+//! review 2026-11-29, findings SY-1 and later): a real server underneath,
+//! with a hook that rewrites or answers chosen requests.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::*;
+use housewright_sync::{HttpRequest, HttpResponse, SyncClient, Transport};
+use serde_json::{Value, json};
+
+type HookFn = Box<dyn FnMut(&mut HttpRequest) -> Option<HttpResponse> + Send>;
+
+/// The lab's transport with a hook in front. Stops answering after 5000
+/// requests, so a client that loops forever fails the test, not hangs it.
+struct Hooked {
+    inner: LabTransport,
+    hook: HookFn,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Transport for Hooked {
+    fn send(&mut self, mut req: HttpRequest) -> Result<HttpResponse, String> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) > 5000 {
+            return Err("the test stopped a client that does not stop".into());
+        }
+        if let Some(r) = (self.hook)(&mut req) {
+            return Ok(r);
+        }
+        self.inner.send(req)
+    }
+}
+
+/// Give `d` a hooked transport; returns its request counter.
+fn hook(
+    lab: &Lab,
+    d: &mut Device,
+    f: impl FnMut(&mut HttpRequest) -> Option<HttpResponse> + Send + 'static,
+) -> Arc<AtomicUsize> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    d.client = SyncClient::new(Box::new(Hooked {
+        inner: lab.transport(d.online.clone()),
+        hook: Box::new(f),
+        calls: calls.clone(),
+    }));
+    calls
+}
+
+fn answer(status: u16, v: Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: serde_json::to_vec(&v).unwrap(),
+    }
+}
+
+fn after_of(url: &str) -> u64 {
+    url.split("after=")
+        .nth(1)
+        .and_then(|r| r.split('&').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+fn is_pull(req: &HttpRequest) -> bool {
+    req.method == "GET" && req.url.contains("/ops?")
+}
+
+/// A hook that answers every pull with pages of one batch (the request is
+/// signed, so it is sent unchanged and the answer cut short).
+fn one_per_page(
+    lab: &Lab,
+    d: &Device,
+    mut then: impl FnMut() + Send + 'static,
+) -> impl FnMut(&mut HttpRequest) -> Option<HttpResponse> + Send + 'static {
+    let mut inner = lab.transport(d.online.clone());
+    move |req| {
+        if !is_pull(req) {
+            return None;
+        }
+        let mut r = inner.send(req.clone()).unwrap();
+        let mut v: Value = serde_json::from_slice(&r.body).unwrap();
+        let list = v["batches"].as_array_mut().unwrap();
+        if list.len() > 1 {
+            list.truncate(1);
+            v["more"] = json!(true);
+        }
+        r.body = serde_json::to_vec(&v).unwrap();
+        then();
+        Some(r)
+    }
+}
+
+// -- SY-1: every server-driven loop ends -----------------------------------
+
+#[test]
+fn a_server_that_always_has_more_cannot_keep_a_sync_going() {
+    let lab = Lab::new("sy1-more");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.room(1, "Hall");
+    a.setup();
+    a.sync();
+    let calls = hook(&lab, &mut a, |req| {
+        is_pull(req).then(|| {
+            answer(
+                200,
+                json!({"batches": [], "more": true, "head": after_of(&req.url), "roster_version": 0}),
+            )
+        })
+    });
+    let e = a.try_sync().unwrap_err();
+    assert_eq!(e.code(), "invalid", "{e}");
+    assert!(calls.load(Ordering::SeqCst) < 20, "ended within a few requests");
+    assert!(!e.plain().contains('{'), "plain words: {}", e.plain());
+}
+
+#[test]
+fn numbers_that_keep_going_back_are_not_a_restore() {
+    let lab = Lab::new("sy1-back");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.room(1, "Hall");
+    a.setup();
+    a.sync();
+    let app = lab.transport(a.online.clone());
+    let inner = Arc::new(std::sync::Mutex::new(app));
+    let calls = hook(&lab, &mut a, move |req| {
+        if !is_pull(req) {
+            return None;
+        }
+        if after_of(&req.url) > 0 {
+            // "I was restored": my numbers are below yours.
+            return Some(answer(
+                200,
+                json!({"batches": [], "more": false, "head": 0, "roster_version": 0}),
+            ));
+        }
+        // From the start: the real page, but always "more".
+        let mut r = inner.lock().unwrap().send(req.clone()).unwrap();
+        let mut v: Value = serde_json::from_slice(&r.body).unwrap();
+        v["more"] = json!(true);
+        r.body = serde_json::to_vec(&v).unwrap();
+        Some(r)
+    });
+    let e = a.try_sync().unwrap_err();
+    assert_eq!(e.code(), "invalid", "{e}");
+    assert!(calls.load(Ordering::SeqCst) < 20);
+}
+
+#[test]
+fn a_server_that_keeps_losing_this_devices_batches_cannot_loop_the_push() {
+    let lab = Lab::new("sy1-chain");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.setup();
+    a.sync();
+    // More than one batch's worth of changes.
+    for i in 0..450u128 {
+        a.room(1000 + i, &format!("Room {i}"));
+    }
+    let app = lab.transport(a.online.clone());
+    let inner = Arc::new(std::sync::Mutex::new(app));
+    let first: Arc<std::sync::Mutex<Option<u64>>> = Default::default();
+    let calls = hook(&lab, &mut a, move |req| {
+        if req.method == "POST" && req.url.ends_with("/ops") {
+            let v: Value = serde_json::from_slice(&req.body).unwrap();
+            let seq = v["batches"][0]["header"]["device_seq"].as_u64().unwrap();
+            let mut f = first.lock().unwrap();
+            if f.is_none() || *f == Some(seq) {
+                // The first batch is always accepted...
+                *f = Some(seq);
+                return Some(inner.lock().unwrap().send(req.clone()).unwrap());
+            }
+            // ...every later one "breaks the chain"...
+            return Some(answer(
+                409,
+                json!({"error": {"code": "chain", "message": "missing earlier batches"}}),
+            ));
+        }
+        // ...and the server says it holds none of this device's batches.
+        if req.method == "GET" && req.url.contains("/chain/") && req.url.matches('/').count() == 7
+        {
+            return Some(answer(200, json!({"seq": 0, "missing": []})));
+        }
+        None
+    });
+    let e = a.try_sync().unwrap_err();
+    assert_eq!(e.code(), "invalid", "{e}");
+    assert!(
+        calls.load(Ordering::SeqCst) < 30,
+        "{} requests",
+        calls.load(Ordering::SeqCst)
+    );
+}
+
+/// An honest server that is slow: one sync stops after its time, cleanly,
+/// and the next syncs carry on from where it stopped until everything is
+/// here. Each page here takes two minutes and holds one batch.
+#[test]
+fn a_long_first_sync_stops_cleanly_and_carries_on() {
+    let lab = Lab::new("sy1-budget");
+    let mut a = lab.device("ana");
+    let mut b = lab.device("ben");
+    a.init("Ana");
+    a.setup();
+    pair(&mut a, &mut b, housewright_sync::Invitee::MyDevice);
+    for i in 0..6u128 {
+        a.room(10 + i, &format!("Room {i}"));
+        a.sync();
+    }
+    let clock = lab.clock.clone();
+    let f = one_per_page(&lab, &b, move || clock.advance(2 * 60_000));
+    hook(&lab, &mut b, f);
+    let r = b.sync();
+    assert!(r.unfinished, "the first sync stops after its time");
+    assert!(b.room_name(15).is_none(), "not everything is here yet");
+    let s = b.client.status(&b.store).unwrap();
+    assert!(s.last_error.is_none(), "stopping for now is not an error");
+    let mut n = 1;
+    while b.sync().unfinished {
+        n += 1;
+        assert!(n < 10, "every sync makes progress");
+    }
+    for i in 0..6u128 {
+        assert_eq!(b.room_name(10 + i).as_deref(), Some(&*format!("Room {i}")));
+    }
+}
+
+/// Part 2: the same sync as short steps, each a few requests, with
+/// everything saved between them.
+#[test]
+fn sync_in_short_steps_gets_everything() {
+    let lab = Lab::new("sy1-steps");
+    let mut a = lab.device("ana");
+    let mut b = lab.device("ben");
+    a.init("Ana");
+    a.setup();
+    pair(&mut a, &mut b, housewright_sync::Invitee::MyDevice);
+    for i in 0..6u128 {
+        a.room(10 + i, &format!("Room {i}"));
+        a.sync();
+    }
+    let photo = a.attach_photo(b"a small photo of the boiler");
+    a.sync();
+    b.room(500, "Ben's shed");
+    let f = one_per_page(&lab, &b, || {});
+    let calls = hook(&lab, &mut b, f);
+    let mut steps = 0;
+    let mut most = 0;
+    loop {
+        let before = calls.load(Ordering::SeqCst);
+        let r = b
+            .client
+            .sync_step(&mut b.store, &mut b.blobs)
+            .expect("each step succeeds");
+        most = most.max(calls.load(Ordering::SeqCst) - before);
+        steps += 1;
+        assert!(steps < 50, "steps make progress");
+        if !r.unfinished {
+            break;
+        }
+    }
+    assert!(steps > 2, "it took several steps ({steps})");
+    assert!(most <= 8, "each step is short ({most} requests at most)");
+    for i in 0..6u128 {
+        assert_eq!(b.room_name(10 + i).as_deref(), Some(&*format!("Room {i}")));
+    }
+    assert!(has_blob(&b, &photo.sha256), "files came too");
+    a.sync();
+    assert_eq!(a.room_name(500).as_deref(), Some("Ben's shed"), "and went up");
+}

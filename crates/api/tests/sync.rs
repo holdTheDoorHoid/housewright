@@ -386,3 +386,36 @@ fn recalls_come_from_the_feed_and_fall_back_when_it_is_stale_or_off() {
     assert!(!r["next"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Review SY-1, part 2: the shell can sync in short steps, releasing its
+/// lock between them; the steps end with `done`.
+#[test]
+fn sync_in_steps_through_the_api() {
+    let (url, dir) = server();
+    let mut a = api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    for t in ["smoke-alarm", "water-heater", "furnace"] {
+        call(&mut a, "add_from_template", json!({"template": t}));
+    }
+    let mut steps = 0;
+    loop {
+        let out = call(&mut a, "sync_step", Value::Null);
+        steps += 1;
+        assert!(steps < 20, "steps end");
+        assert!(out["status"]["last_error"].is_null(), "{out}");
+        if out["done"] == true {
+            break;
+        }
+    }
+    assert_eq!(call(&mut a, "sync_status", Value::Null)["pending_changes"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

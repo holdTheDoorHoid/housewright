@@ -82,6 +82,10 @@ pub enum SyncError {
     StaleKeys,
     #[error("sync is not set up on this device")]
     NotSetUp,
+    /// One sync used its time (review SY-1): what it did is kept, and the
+    /// next sync carries on from there. Never shown as a failure.
+    #[error("sync stopped for now and carries on next time")]
+    Paused,
     #[error("{0}")]
     Invalid(String),
     #[error("a security check failed: {0}")]
@@ -102,6 +106,7 @@ impl SyncError {
             SyncError::RosterHidden => "roster_hidden",
             SyncError::StaleKeys => "stale_keys",
             SyncError::NotSetUp => "not_set_up",
+            SyncError::Paused => "paused",
             SyncError::Invalid(_) => "invalid",
             SyncError::Crypto(_) => "security",
             SyncError::Core(_) => "internal",
@@ -122,6 +127,7 @@ impl SyncError {
             SyncError::StaleKeys => "This file needs the household's newer keys; sync and try again.".into(),
             SyncError::RosterHidden => "Another of your devices has a newer list of the household's devices than the sync server is giving this one. To be safe, changes made here stay on this device until that list arrives. If this lasts, the server may be misbehaving: check who runs it.".into(),
             SyncError::NotSetUp => "Sync is not set up on this device.".into(),
+            SyncError::Paused => "Syncing has more to do and carries on next time.".into(),
             SyncError::Server { code, message, .. } => match code.as_str() {
                 "rate_limited" => "Too many tries in a short time. Wait a minute and try again.".into(),
                 "no_invitation" => "That invitation has expired or was cancelled. Ask for a new code.".into(),
