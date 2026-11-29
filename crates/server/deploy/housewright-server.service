@@ -15,6 +15,9 @@ Environment=HW_BEHIND_PROXY=true
 #Environment=HW_REGISTRATION_TOKEN=change-me
 StateDirectory=housewright
 Restart=on-failure
+# Room for many slow connections at once: the default of 1024 open files
+# can be used up by idle connections, and then nobody is answered.
+LimitNOFILE=65536
 # Hardening: the server needs only its data folder and the network.
 NoNewPrivileges=true
 ProtectSystem=strict
