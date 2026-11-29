@@ -7,7 +7,7 @@ configuration:
     description: A Housewright device that the Housewright integration talks to. It holds the household's keys.
   open_registration:
     name: Let anyone add a household
-    description: Off by default. When off, setting up sync needs the registration token printed in the log.
+    description: Off by default. When off, setting up sync needs the registration token, which is in Home Assistant's config folder as housewright/registration-token.
   household_quota_mb:
     name: Space per household (MB)
   ssl:

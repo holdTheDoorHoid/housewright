@@ -90,6 +90,48 @@ async def test_config_flow_success(hass: HomeAssistant, bridge: Bridge) -> None:
     assert again["reason"] == "already_configured"
 
 
+@pytest.fixture
+def addon_token_file(hass: HomeAssistant):
+    """Where the add-on leaves the bridge's token (housewright/bridge-token
+    in the config folder); start and end with none."""
+    path = Path(hass.config.path("housewright", "bridge-token"))
+    path.unlink(missing_ok=True)
+    yield path
+    path.unlink(missing_ok=True)
+    if path.parent.exists() and not any(path.parent.iterdir()):
+        path.parent.rmdir()
+
+
+async def test_config_flow_reads_the_add_on_token(
+    hass: HomeAssistant, bridge: Bridge, addon_token_file: Path
+) -> None:
+    """The add-on never prints the token (security review BR-1): with the
+    token box left empty, the flow reads the file the add-on left."""
+    addon_token_file.parent.mkdir(parents=True, exist_ok=True)
+    addon_token_file.write_text(f"{TOKEN}\n")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_URL: bridge.url}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_URL: bridge.url, CONF_TOKEN: TOKEN}
+
+
+async def test_config_flow_without_a_token(
+    hass: HomeAssistant, bridge: Bridge, addon_token_file: Path
+) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_URL: bridge.url, CONF_TOKEN: " "}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_TOKEN: "token_needed"}
+
+
 async def test_config_flow_bad_token(hass: HomeAssistant, bridge: Bridge) -> None:
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}

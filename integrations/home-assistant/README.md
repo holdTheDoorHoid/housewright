@@ -53,7 +53,12 @@ can be your sync server.
 1. **Run the bridge.**
    - Home Assistant OS: install the Housewright add-on (see
      [docs/SELF-HOSTING.md](../../docs/SELF-HOSTING.md#home-assistant-add-on)).
-     Its log shows the bridge's address and token.
+     Its log shows the bridge's address. It never prints a token: it leaves
+     the bridge's token in Home Assistant's config folder as
+     `housewright/bridge-token` (readable only by Home Assistant and by
+     add-ons you have given that folder, such as File editor), and the
+     sync server's registration token next to it as
+     `housewright/registration-token`.
    - Otherwise, on the machine running Home Assistant:
      ```sh
      cargo build --release --locked -p housewright-bridge
@@ -64,7 +69,8 @@ can be your sync server.
    Home Assistant's `config/custom_components/` (HACS: see Q-12 in
    DECISIONS.md), restart Home Assistant, then Settings, Devices and
    services, Add integration, Housewright. Enter the bridge's address and
-   token.
+   token. With the add-on, leave the token empty: Home Assistant reads
+   `housewright/bridge-token` itself.
 3. **Pair**: Home Assistant asks for a code. In the app: Sync and devices,
    Add a device or person, **Home Assistant**. Type the code, compare the
    six-digit number on both, tick "The numbers match", then tap "They

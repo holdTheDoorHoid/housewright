@@ -96,6 +96,15 @@ def test_addon_files_and_flags() -> None:
     )
     assert proxy.search(run), "--behind-proxy must depend on the behind_proxy option"
     assert run.count("--behind-proxy") == 1
+    # No token is ever printed (security review BR-1): neither the bridge's
+    # nor the server's registration token, which run.sh hands to the server
+    # itself so that the server does not print it either.
+    for line in run.splitlines():
+        if re.match(r"\s*(echo|printf)\b", line) and ">" not in line:
+            assert not re.search(r"\$\{?(token|reg_token|HW_REGISTRATION_TOKEN)\b", line), line
+    assert re.search(r'HW_REGISTRATION_TOKEN="\$reg_token" housewright-server', run)
+    cfg = yaml.safe_load((ADDON / "config.yaml").read_text())
+    assert "homeassistant_config:rw" in cfg["map"]
     for exe, flags in (
         (SERVER_BIN, re.findall(r"housewright-server.*", run)),
         (BIN, re.findall(r"housewright-bridge .*", run)),

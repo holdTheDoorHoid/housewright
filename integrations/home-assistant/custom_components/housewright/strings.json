@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect the Housewright bridge",
-        "description": "The bridge is a small Housewright program that runs next to Home Assistant (or as its add-on). Enter its address and the token it printed when it first started (also in its data folder as api-token).",
+        "description": "The bridge is a small Housewright program that runs next to Home Assistant (or as its add-on). Enter its address. With the add-on, leave the token empty: Home Assistant reads it from housewright/bridge-token in its config folder, where the add-on leaves it. Otherwise enter the token from the bridge's data folder (api-token).",
         "data": {
           "url": "Bridge address",
           "token": "Bridge token"
@@ -30,7 +30,7 @@
       },
       "reauth_confirm": {
         "title": "New bridge token",
-        "description": "The bridge did not accept the saved token. Enter the token from the bridge's data folder (api-token).",
+        "description": "The bridge did not accept the saved token. Enter the token from the bridge's data folder (api-token), or leave it empty to use the one the add-on left in housewright/bridge-token in Home Assistant's config folder.",
         "data": {
           "token": "Bridge token"
         }
@@ -41,7 +41,8 @@
       "invalid_auth": "The bridge did not accept that token.",
       "not_a_bridge": "Something answered at that address, but it is not a Housewright bridge.",
       "pairing_failed": "Pairing did not work. Get a new code in the app and try again.",
-      "not_finished": "The app has not finished yet. Tap \"They match\" in the app, then press Submit again."
+      "not_finished": "The app has not finished yet. Tap \"They match\" in the app, then press Submit again.",
+      "token_needed": "Enter the bridge's token (api-token in its data folder). Only the add-on supplies it by itself, in housewright/bridge-token in Home Assistant's config folder, and that file is not there."
     },
     "abort": {
       "already_configured": "This bridge is already set up.",
