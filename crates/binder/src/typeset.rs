@@ -359,13 +359,20 @@ pub const PRELUDE: &str = r##"
 // the section title above it.
 #let hw-emergency(shutoffs, photos, calls, actions) = layout(size => {
   let room = size.height - 18mm
-  let chosen = 0.55
-  for f in (1.0, 0.94, 0.88, 0.82, 0.76, 0.7, 0.64, 0.58) {
+  // Read in a crisis: body text never below 11pt (13pt x 0.85). A page
+  // that still does not fit carries on overleaf rather than shrinking.
+  let chosen = 0.85
+  let fits = false
+  for f in (1.0, 0.94, 0.88, 0.85) {
     let h = measure(block(width: size.width, hw-emergency-at(f, shutoffs, photos, calls, actions))).height
     if h <= room {
       chosen = f
+      fits = true
       break
     }
+  }
+  if not fits {
+    block(below: 0.6em, text(size: 12pt, weight: "bold")[This page continues on the back.])
   }
   hw-emergency-at(chosen, shutoffs, photos, calls, actions)
 })

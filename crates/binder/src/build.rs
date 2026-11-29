@@ -261,16 +261,11 @@ fn emergency_section(c: &Ctx<'_>) -> Section {
     s
 }
 
-/// The emergency page must stay one page: very long entries are cut,
-/// with an ellipsis, and the rest of the text is in the binder.
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    }
+/// Life-safety text is never cut short: paper cannot be expanded, and
+/// "painted bl…" is no help with water on the floor. A crowded page
+/// carries on overleaf instead (see `hw-emergency`).
+fn clip(s: &str, _max: usize) -> String {
+    s.to_string()
 }
 
 fn capitalise(s: &str) -> String {
