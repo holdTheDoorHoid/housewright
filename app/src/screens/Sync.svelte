@@ -17,6 +17,7 @@
   import { errorText } from '../lib/actions';
   import { openFile } from '../lib/files';
   import { when } from '../lib/format';
+  import { holdSecureScreen } from '../lib/secure-screen';
   import { onSyncStatus, syncNow, syncSettingsChanged } from '../lib/sync';
   import Hosting from './Hosting.svelte';
   import type { RecoveryKeyOut } from '../lib/api';
@@ -44,6 +45,11 @@
   let personRole = $state<Role>('member');
   let invite = $state<Invitation | null>(null);
   let pair = $state<PairState | null>(null);
+  // The recovery key and a pairing code are kept out of screenshots (SH-8).
+  const showsSecret = $derived(!!recoveryKey || !!invite);
+  $effect(() => {
+    if (showsSecret) return holdSecureScreen();
+  });
   let poll: ReturnType<typeof setInterval> | null = null;
 
   async function load() {

@@ -6,7 +6,7 @@
 //
 // The commands the interface calls: `plugin:reminders|sync`, `|test`,
 // `|pending`, `|view_file` (Quick Look), `|share_file` (the share sheet),
-// `|open_link`, and the standard permission commands. Rust also passes on
+// `|open_link`, `|secure_screen`, and the standard permission commands. Rust also passes on
 // sticker links (`housewright://item/<id>`, D-30) through `captureLink`,
 // and they are reported through `pending` like a notification tap.
 
@@ -34,6 +34,10 @@ struct FileArgs: Decodable {
     let title: String?
 }
 
+struct SecureArgs: Decodable {
+    let on: Bool
+}
+
 class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewControllerDataSource,
     QLPreviewControllerDelegate
 {
@@ -44,6 +48,9 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
     private var previewItem: NSURL?
     /// The share sheet is open (its file must not be cleared yet).
     private var sharing = false
+    /// A screen shows a secret: cover it in the app switcher (SH-8).
+    private var secureOn = false
+    private var cover: UIView?
 
     override init() {
         super.init()
@@ -71,6 +78,12 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
         nc.addObserver(
             self, selector: #selector(enteredForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(
+            self, selector: #selector(willResignActive),
+            name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(
+            self, selector: #selector(didBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     /// `<Caches>/<bundle id>/shared`, where the Rust shell's
@@ -91,6 +104,20 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
     @objc private func enteredForeground() {
         // Not while Quick Look or the share sheet still shows the file.
         if previewItem == nil && !sharing { Self.clearShared() }
+    }
+
+    @objc private func willResignActive() {
+        guard secureOn, cover == nil, let window = manager.viewController?.view.window else { return }
+        let v = UIView(frame: window.bounds)
+        v.backgroundColor = .systemBackground
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        window.addSubview(v)
+        cover = v
+    }
+
+    @objc private func didBecomeActive() {
+        cover?.removeFromSuperview()
+        cover = nil
     }
 
     override func load(webview: WKWebView) {
@@ -271,6 +298,20 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
             UIApplication.shared.open(url, options: [:]) { ok in
                 if ok { invoke.resolve() } else { invoke.reject("No app on this phone can open that.") }
             }
+        }
+    }
+
+    /// Keep a screen that shows a secret (the recovery key, a pairing code,
+    /// a revealed sensitive value) out of the app switcher (SH-8): while it
+    /// is on, a plain cover is laid over the app whenever it stops being
+    /// active, so the snapshot iOS takes shows the cover. iOS gives apps no
+    /// way to block a screenshot itself.
+    @objc public func secureScreen(_ invoke: Invoke) {
+        let on = (try? invoke.parseArgs(SecureArgs.self))?.on ?? false
+        DispatchQueue.main.async {
+            self.secureOn = on
+            if !on { self.didBecomeActive() }
+            invoke.resolve()
         }
     }
 

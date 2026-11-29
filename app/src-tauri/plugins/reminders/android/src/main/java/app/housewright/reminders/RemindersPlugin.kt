@@ -7,6 +7,8 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.WindowManager
+import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import java.io.File
@@ -38,6 +40,11 @@ class FileArgs {
     var title: String = ""
 }
 
+@InvokeArg
+class SecureArgs {
+    var on: Boolean = false
+}
+
 /**
  * The commands the interface calls: `plugin:reminders|sync`, `|test`,
  * `|pending`, and (Phase 4) `|view_file` and `|share_file`, which hand a
@@ -62,6 +69,11 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
         capture(activity.intent)
         // Nothing shared in an earlier run stays behind (SH-4).
         sweepShared(0L)
+    }
+
+    /** Touches are ignored while another app draws over the WebView (SH-10, tapjacking). */
+    override fun load(webView: WebView) {
+        webView.filterTouchesWhenObscured = true
     }
 
     /**
@@ -102,10 +114,19 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         val action = intent?.getStringExtra(EXTRA_ACTION) ?: return
-        pendingAction = action
-        pendingTask = intent.getStringExtra(EXTRA_TASK)
+        val task = intent.getStringExtra(EXTRA_TASK)
+        val token = intent.getStringExtra(EXTRA_TOKEN)
         intent.removeExtra(EXTRA_ACTION)
         intent.removeExtra(EXTRA_TASK)
+        intent.removeExtra(EXTRA_TOKEN)
+        // Only the app's own notifications carry this install's token
+        // (SH-9); another app starting Housewright cannot pick the screen.
+        if (!LaunchToken.matches(activity, token)) {
+            Log.w(Scheduler.TAG, "launch extras without the app's token ignored")
+            return
+        }
+        pendingAction = action
+        pendingTask = task
         Log.i(Scheduler.TAG, "notification action $action for $pendingTask")
     }
 
@@ -228,9 +249,29 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Keep the screen out of screenshots, screen recordings and the recent
+     * apps view while it shows a secret (SH-8): the recovery key, a pairing
+     * code, a revealed sensitive value. The interface switches it on only
+     * on those screens and off again when they close.
+     */
+    @Command
+    fun secureScreen(invoke: Invoke) {
+        val args = invoke.parseArgs(SecureArgs::class.java)
+        activity.runOnUiThread {
+            if (args.on) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            invoke.resolve()
+        }
+    }
+
     companion object {
         const val EXTRA_ACTION = "housewright_action"
         const val EXTRA_TASK = "housewright_task"
+        const val EXTRA_TOKEN = "housewright_token"
 
         /** How long a shared file is left for the app it was handed to. */
         const val SHARE_GRACE_MS = 120_000L

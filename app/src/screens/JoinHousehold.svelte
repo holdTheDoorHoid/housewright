@@ -6,6 +6,7 @@
   import { onDestroy } from 'svelte';
   import { call, currentBackend, type PairState, type Status } from '../lib/api';
   import { errorText } from '../lib/actions';
+  import { holdSecureScreen } from '../lib/secure-screen';
 
   let { mode, ondone, onback }: { mode: 'join' | 'restore'; ondone: (s: Status) => void; onback: () => void } =
     $props();
@@ -17,6 +18,8 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let pair = $state<PairState | null>(null);
+  // A pairing code or recovery key is typed here: kept out of screenshots (SH-8).
+  $effect(() => holdSecureScreen());
   let poll: ReturnType<typeof setInterval> | null = null;
 
   onDestroy(() => stop());
