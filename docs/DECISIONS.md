@@ -3182,6 +3182,17 @@ only (0600), does not replace an existing file without `--force`, never
 follows a symbolic link, and says the file holds sensitive values in plain
 text.
 
+## Renovations and permits (2026-11-29)
+
+**D-322 A facts group for renovations and permits (Proposed).** From the
+feature review's inspector ("for a seller, the single largest trust
+item"). Not a new kind of record: a group on the home facts sheet,
+"Renovations and permits", one line per job (Roof replaced: 2019 · permit
+B-2019-0412 · Ruiz Roofing), with photos attached like any fact (before the
+drywall went up). It prints in every binder edition's facts section and is
+found by search. Structured fields (year, permit, contractor as their own
+columns) and an "At a glance" row can follow if people use it.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

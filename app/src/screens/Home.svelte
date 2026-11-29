@@ -182,12 +182,23 @@
   {#if form}
     <form class="card" onsubmit={save} data-testid="fact-form">
       <label for="ff-label">What</label>
-      <input id="ff-label" bind:value={form.label} placeholder="Water main shutoff, gate code, kitchen walls…" required />
+      <input
+        id="ff-label"
+        bind:value={form.label}
+        placeholder={form.group === 'renovations'
+          ? 'Roof replaced, kitchen remodel, new electrical panel…'
+          : 'Water main shutoff, gate code, kitchen walls…'}
+        required
+      />
       <label for="ff-value">Answer</label>
       <input
         id="ff-value"
         bind:value={form.value}
-        placeholder={form.hidden ? 'Set, hidden. Type to replace it.' : ''}
+        placeholder={form.hidden
+          ? 'Set, hidden. Type to replace it.'
+          : form.group === 'renovations'
+            ? 'When, permit number, who did it: 2019 · permit B-2019-0412 · Ruiz Roofing'
+            : ''}
         autocomplete="off"
       />
       {#if form.group === 'finishes'}
