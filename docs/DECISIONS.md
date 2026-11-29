@@ -2521,7 +2521,59 @@ Every entry is *Proposed* except D-296, which the owner decided on
 the entries are the ones the fix streams chose; none was checked against
 real use yet beyond what the notes say.
 
-<!-- SH-1 device keys: to be filled in -->
+### Device keys at rest (SH-1)
+
+**D-304 The sync secrets are sealed in the database under a device-local key
+(Proposed; SH-1).** The device secret, the key chain and the hosting session
+and pending sign-in are stored as `hwdk1:` followed by a sealed value
+(XChaCha20-Poly1305), with the key's name in the associated data so a sealed
+value cannot be moved to another key. Counters, hashes, ids, saved batches
+(already sealed under the household keys) and the signed device list stay as
+they are. Values from earlier builds are sealed on first start, and the plain
+bytes are wiped from the file and its log. The household's own data is not
+touched by this (Q-57).
+
+**D-305 Where the device-local key lives (Proposed; SH-1).** Android: a
+random 32-byte key wrapped by a non-exportable Keystore key (StrongBox when
+present, no user authentication so reminders work on a locked phone), the
+wrapped bytes in the app's no-backup folder. iOS: a Keychain item readable
+after the first unlock and only on this device, never in iCloud Keychain or a
+restore onto another phone; the data folder is set to "complete until first
+user authentication", in code, not by entitlement, which would need a signing
+step. Desktop: a 0600 file beside the database (one code path, not a backup
+defence).
+
+**D-306 "No key right now" is not "a key that does not open it" (Proposed;
+SH-1).** If the platform cannot give a key now (Keystore error, launch before
+first unlock, the bridge or CLI), nothing is changed, sync is paused and the
+screen says so; it carries on when the key arrives. A new key is made only
+when the platform knows there is none (Android: no wrapped file, or its
+Keystore key is gone; iOS: item not found). Only a key that is given and does
+not open the sealed values means the database is a copy. The web view cannot
+send a key; only the shell's native command can.
+
+**D-307 A restored or transferred copy keeps its data and loses its identity
+(Proposed; SH-1).** Records, photos and history stay and work offline; the
+sealed values and sync settings are removed, as "stop syncing" does, with a
+small note so the app says once, on Today and in Settings, that this phone's
+copy came from a backup or another phone and must be added as a new device.
+The steps: remove the old phone if lost, make a full backup of anything
+changed since the restore, remove Housewright and install it again, join (or
+restore with the recovery key). Whether this can be made easier is Q-77.
+
+**D-308 The Home Assistant bridge and the CLI get no device key; the web
+build is unchanged (Proposed; SH-1).** A key file beside their database would
+sit in the same folder and the same backups, and would only add a way to lose
+the pairing. The web build cannot protect a key from script in its own page.
+They keep the stored form as before and read sealed values only if a key is
+handed to them (it is not, so they pause rather than guess).
+
+**D-309 Android backup rules keep the data in and the keys out (Proposed;
+SH-1).** `data_extraction_rules.xml` (API 31 and up) and `backup_rules.xml`
+(API 23 to 30), both named in the manifest, leave out `no_backup/` (the
+wrapped key), `app_webview/`, `cache/`, `code_cache/` and the launch-token
+preferences (made again on a new phone). The database and `files/blobs/` stay
+in, as before, until Q-57 is answered.
 
 ### Sync protocol and client
 
@@ -3331,8 +3383,9 @@ text.
   (as built), or exclude them so only Housewright's own sync and export
   hold copies?
   *See also (2026-11-29, SH-1): the same question applies to Android's
-  cloud backup and phone-to-phone transfer, and to the keys that let a
-  phone act as a household device. Answering this one answers those.*
+  cloud backup and phone-to-phone transfer. The keys that let a phone act as a
+  household device are no longer in those copies (D-304 to D-309); only the
+  household's data is. Answering this one answers that.*
 - **Q-58** Buying hosting from the iOS app (D-240). App Review guideline
   3.1.1 asks for in-app purchase for digital subscriptions bought inside
   an app; on the US storefront, since the 2025 court ruling in Epic v.
@@ -3458,8 +3511,10 @@ the owner can decide or do. The fix notes and the reasons are in
   browser only from named origins (`--app-origin`, HO-7). Both need to know the
   web app's final address, and it must not be the sync server's own.
 
-*Backups and phone transfers on Android (SH-1).* Whether a phone restored
-from a backup, or a phone-to-phone transfer, should carry the household's
-data and the keys that let it act as a household device is the same question
-as Q-57 (written for iPhone). It is not repeated here; answer Q-57 and the
-Android side follows.
+- **Q-77** Should a phone restored from a backup (or moved to a new phone) be
+  able to join the household again without being emptied first, keeping its
+  records and merging them? Today the steps are: back up, remove Housewright,
+  install it again, join (D-307), because joining and restoring refuse a phone
+  that already has a household. Merging needs a sync-protocol design of its own
+  (re-sending records written by other members is refused by every device,
+  D-104). The Android side of backups is Q-57 (SH-1).
