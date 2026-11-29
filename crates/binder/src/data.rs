@@ -409,7 +409,7 @@ pub fn gather(store: &Store, property: Option<PropertyId>, now: Timestamp) -> Re
         units: household.units(),
         today,
         household_name: household.name.clone(),
-        currency: household.currency().to_string(),
+        currency: currency_code(household.currency()),
         profile: store.get::<Profile>(&pid)?,
         property,
         rooms,
@@ -435,4 +435,15 @@ pub fn gather(store: &Store, property: Option<PropertyId>, now: Timestamp) -> Re
 /// Whether a task's state means it is waiting to be done now.
 pub fn is_due_now(s: TaskState) -> bool {
     matches!(s, TaskState::Due | TaskState::Overdue)
+}
+
+/// The household's currency as printed: a three-letter code ("USD",
+/// "EUR"), or USD when the stored value is anything else (CO-4: it comes
+/// from synced data, and the app only ever sets a three-letter code).
+pub fn currency_code(stored: &str) -> String {
+    if stored.len() == 3 && stored.bytes().all(|b| b.is_ascii_uppercase()) {
+        stored.to_string()
+    } else {
+        "USD".to_string()
+    }
 }

@@ -510,7 +510,8 @@ pub fn csv(inv: &Inventory) -> String {
             minor: inv.total_value,
             currency: inv.currency.clone()
         })),
-        inv.currency
+        // Like every other cell (CO-4): the currency comes from synced data.
+        cell(&inv.currency)
     ));
     out
 }
@@ -541,5 +542,33 @@ mod tests {
         assert_eq!(decimal(&m(129999)), "1299.99");
         assert_eq!(decimal(&m(5)), "0.05");
         assert_eq!(decimal(&None), "");
+    }
+
+    /// CO-4: the household's currency reaches the Total line; a synced
+    /// household could hold a formula there.
+    #[test]
+    fn co4_the_total_currency_cell_is_never_a_formula() {
+        let inv = Inventory {
+            lines: Vec::new(),
+            withheld_items: 0,
+            not_included: 0,
+            withheld_details: 0,
+            total_price: 100,
+            total_value: 200,
+            other_currency: 0,
+            currency: "=HYPERLINK(\"https://evil.example\",\"x\")".into(),
+        };
+        // The printed currency is a real code or USD.
+        assert_eq!(crate::data::currency_code("EUR"), "EUR");
+        assert_eq!(crate::data::currency_code(&inv.currency), "USD");
+        assert_eq!(crate::data::currency_code("eur"), "USD");
+        assert_eq!(crate::data::currency_code("ÉUR"), "USD");
+        let out = csv(&inv);
+        let total = out.lines().last().unwrap();
+        assert!(!total.contains(",=HYPERLINK"), "{total}");
+        assert!(
+            total.ends_with(",\"'=HYPERLINK(\"\"https://evil.example\"\",\"\"x\"\")\",,,,"),
+            "{total}"
+        );
     }
 }
