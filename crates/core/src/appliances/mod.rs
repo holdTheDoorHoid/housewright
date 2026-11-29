@@ -105,7 +105,17 @@ impl Library {
             return Err(format!("'{}' is not a library version", meta.version));
         }
         let domains: Domains = parse(b, "reference/domains.toml")?;
-        let shared = domains.shared;
+        // A shared domain that is not a public name (SH-7) is a problem,
+        // and is never used.
+        let mut shared = Vec::new();
+        for d in domains.shared {
+            match check::domain_problem(&d) {
+                Some(why) => problems
+                    .0
+                    .push(format!("reference/domains.toml: shared domain '{d}' {why}")),
+                None => shared.push(d),
+            }
+        }
 
         let mut categories = BTreeMap::new();
         let mut brands = BTreeMap::new();

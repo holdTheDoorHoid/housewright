@@ -324,6 +324,41 @@ fn co3_patterns_with_many_stars_are_refused() {
     Library::load(&b, &templates, true).unwrap();
 }
 
+/// SH-7: a brand (or the shared list) naming a local address as one of
+/// its domains is refused by the strict load; the lenient load leaves the
+/// brand out.
+#[test]
+fn sh7_local_brand_domains_are_refused() {
+    let templates = bundled_library().unwrap();
+    for local in ["192.168.1.1", "nas.local", "localhost", "router.lan", "nas"] {
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let k = b
+            .files
+            .keys()
+            .find(|k| k.starts_with("brands/") && b.files[*k].contains("domains = [\""))
+            .unwrap()
+            .clone();
+        let t = b.files[&k].replacen("domains = [\"", &format!("domains = [\"{local}\", \""), 1);
+        b.files.insert(k.clone(), t);
+        let e = Library::load(&b, &templates, true).unwrap_err();
+        assert!(e.contains(&format!("domain '{local}'")), "{e}");
+        let l = Library::load(&b, &templates, false).unwrap();
+        assert!(l.skipped.contains(&k), "{local}: {:?}", l.skipped);
+
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let t = b.files["reference/domains.toml"].replacen(
+            "shared = [\"",
+            &format!("shared = [\"{local}\", \""),
+            1,
+        );
+        b.files.insert("reference/domains.toml".into(), t);
+        let e = Library::load(&b, &templates, true).unwrap_err();
+        assert!(e.contains("shared domain"), "{e}");
+        let l = Library::load(&b, &templates, false).unwrap();
+        assert!(!l.shared_domains.iter().any(|d| d == local));
+    }
+}
+
 // -- on a thing ---------------------------------------------------------------
 
 /// A family with a task override, for the page and the choice.
