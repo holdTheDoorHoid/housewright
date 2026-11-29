@@ -98,6 +98,7 @@ test('the house binder: every edition, the sealed volume, and reprinting what ch
   await expect(page.getByRole('button', { name: 'Reveal Gate code' })).toBeVisible();
 
   // The binder screen.
+  await page.getByRole('link', { name: 'More', exact: true }).click();
   await page.getByRole('link', { name: 'House binder' }).click();
   await expect(page.getByRole('heading', { name: 'House binder', level: 1 })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Not printed yet' })).toBeVisible();
@@ -168,6 +169,7 @@ test('the house binder: every edition, the sealed volume, and reprinting what ch
   await ff.getByLabel('Answer').fill('16 x 25 x 1');
   await ff.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('16 x 25 x 1')).toBeVisible();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
   await page.getByRole('link', { name: 'House binder' }).click();
   await page.getByRole('radio', { name: /Household binder/ }).check();
   await expect(page.getByRole('status').filter({ hasText: '1 section has changed since you printed on' })).toBeVisible();
