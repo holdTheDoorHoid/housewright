@@ -274,12 +274,15 @@ impl SyncClient {
                 Ok(PairState::Compare {
                     other_confirmed,
                     safety_number: safety_number(&id, &inv.r, &st.secret.public(), &j.device),
-                    other_name: j.label.clone(),
+                    // As typed on the other device, made safe to show
+                    // (review SY-7).
+                    other_name: housewright_core::landlord::clean_text(&j.label, 64, false),
                 })
             }
             "accepted" => Ok(PairState::Done),
-            other => Ok(PairState::Failed {
-                reason: format!("Unexpected invitation state '{other}'."),
+            // Not the server's word (review SY-7).
+            _ => Ok(PairState::Failed {
+                reason: "The sync server answered in a way this app doesn't understand.".into(),
             }),
         }
     }
@@ -362,7 +365,12 @@ impl SyncClient {
                 member: inv.member.clone(),
                 role: inv.role,
                 added_in: next.version,
-                label: seal_label(&chain, latest.space, joiner.device.id, &joiner.label)?,
+                label: seal_label(
+                    &chain,
+                    latest.space,
+                    joiner.device.id,
+                    &housewright_core::landlord::clean_text(&joiner.label, 64, false),
+                )?,
             });
             next.sort();
             match self.publish_roster(store, &mut st, next, &chain, None, Some(id.clone()), None) {

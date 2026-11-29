@@ -28,6 +28,7 @@ pub const SYNC_COMMANDS: &[&str] = &[
     "sync_setup",
     "sync_confirm_recovery",
     "sync_now",
+    "sync_step",
     "sync_devices",
     "sync_invite",
     "sync_invite_poll",
@@ -159,6 +160,14 @@ struct RestoreArgs {
 
 #[derive(Serialize)]
 struct SyncNowOut {
+    report: SyncReport,
+    status: SyncStatusOut,
+}
+
+#[derive(Serialize)]
+struct SyncStepOut {
+    /// Nothing is left to do: stop calling `sync_step`.
+    done: bool,
     report: SyncReport,
     status: SyncStatusOut,
 }
@@ -346,6 +355,28 @@ impl Api {
                 match report {
                     Ok(report) => ok(SyncNowOut { report, status }),
                     // Offline and similar: say so, keep the status.
+                    Err(e) => Err(e.into()),
+                }
+            }
+            "sync_step" => {
+                // One short step (review SY-1, part 2): the platform calls
+                // this again while `done` is false, and can release its
+                // lock between calls so other commands get through. The
+                // work after a sync (links, hosting) runs with the last step.
+                let c = self.sync.as_mut().ok_or_else(unavailable)?;
+                let report = c.sync_step(&mut self.store, self.blobs.as_mut());
+                let done = matches!(&report, Ok(r) if !r.unfinished);
+                if done {
+                    let _ = self.links_check();
+                    self.hosting_after_sync();
+                }
+                let status = self.sync_status()?;
+                match report {
+                    Ok(report) => ok(SyncStepOut {
+                        done,
+                        report,
+                        status,
+                    }),
                     Err(e) => Err(e.into()),
                 }
             }

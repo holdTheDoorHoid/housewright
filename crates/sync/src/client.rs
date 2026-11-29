@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use housewright_core::blobs::{BlobStore, referenced};
+use housewright_core::blobs::{BlobStore, is_hash, referenced};
 use housewright_core::ids::MemberId;
 use housewright_core::model::{Attachment, Member, Role};
 use housewright_core::oplog::{Op, RECORD_FIELD};
@@ -34,10 +34,66 @@ const BATCH_OPS: usize = 400;
 const BATCH_BYTES: usize = 512 * 1024;
 /// One operation bigger than this cannot be sent at all.
 const MAX_OP_BYTES: usize = 900 * 1024;
-/// Candidate batches kept per number for a removed device.
-const HELD_PER_NUMBER: u64 = 4;
+/// Candidate batches kept per number for a removed device: the real one
+/// and one fork (review SY-4); the walk back from the recorded hash fetches
+/// any other by number.
+const HELD_PER_NUMBER: u64 = 2;
+/// Bytes of batches held waiting (gaps and removed devices' chains), per
+/// device and in all (review SY-4). Past them, batches are not kept and
+/// are fetched by number when their turn comes.
+const HOLD_BYTES_PER_DEVICE: usize = 32 * 1024 * 1024;
+const HOLD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 /// Files larger than this are fetched when opened, not during sync.
 const PREFETCH_MAX: u64 = 4 * 1024 * 1024;
+
+// Limits on what one sync does at a server's word (review SY-1). An
+// honest server never comes near them in one sync except the time and
+// page limits on a very large first sync, which stop cleanly ("carries on
+// next time", [`SyncReport::unfinished`]) and resume from the saved
+// cursor.
+
+/// After this long, a sync stops at the next point where it can resume
+/// cleanly (between pages, batches sent or files).
+const SYNC_SOFT_MS: u64 = 5 * 60_000;
+/// After this long, no further request is made at all.
+const SYNC_HARD_MS: u64 = 10 * 60_000;
+/// Pull pages per sync (up to 500 batches each).
+const MAX_PAGES: u32 = 1_000;
+/// Roster or key fetches one sync makes because a batch asked for them
+/// (an unknown author, a newer claimed roster, a newer epoch).
+const MAX_EXTRA_REFRESHES: u32 = 16;
+/// Batches one sync fetches by number to complete a removed device's chain.
+const MAX_HELD_FETCHES: u32 = 256;
+/// Numbers a chain head may list as lost (the server sends at most 1000).
+const MAX_MISSING: usize = 1_000;
+/// Copies of one file tried (one per uploading device, D-113).
+const MAX_COPIES: usize = 32;
+/// How far ahead of a device's chain its batches are held while the gap
+/// is filled (review SY-4); further ones are fetched by number later.
+const GAP_WINDOW: u64 = 64;
+/// Requests one [`SyncClient::sync_step`] makes before stopping at the next
+/// clean point.
+const STEP_REQUESTS: u32 = 4;
+
+/// What one sync has used so far (review SY-1). Lives only in memory.
+#[derive(Clone, Copy, Debug, Default)]
+struct Run {
+    started_ms: u64,
+    requests: u32,
+    /// One step of a stepwise sync: stop at the next clean point after
+    /// this many requests.
+    step_requests: Option<u32>,
+    /// This device's acknowledged number was lowered once already.
+    lowered_acked: bool,
+    /// The server's numbers went backwards once already.
+    server_reset: bool,
+    rosters_restored: bool,
+    extra_refreshes: u32,
+    held_fetches: u32,
+}
+
+/// Sync-state keys that "stop syncing" keeps (review SY-12).
+const KEPT_THROUGH_FORGET: &[&str] = &["hosting:page_min_release:", "hosting:hosted:"];
 
 /// What one sync did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -65,6 +121,12 @@ pub struct SyncReport {
     pub refused_future_ops: usize,
     pub files_up: usize,
     pub files_down: usize,
+    /// Attachment records naming a file by something that is not a
+    /// content hash: skipped (review SY-3).
+    pub files_skipped: usize,
+    /// This sync stopped before the end (it used its time, or it was one
+    /// step); what it did is kept, and the next sync carries on.
+    pub unfinished: bool,
 }
 
 /// A device in the household, for the devices list.
@@ -88,6 +150,8 @@ pub struct SyncClient {
     offset_ms: i64,
     pub(crate) invite: Option<crate::pairing::InviteSession>,
     pub(crate) join: Option<crate::pairing::JoinSession>,
+    /// The sync in progress, with its limits (review SY-1).
+    run: Option<Run>,
 }
 
 pub(crate) fn now_ms(store: &Store) -> u64 {
@@ -100,7 +164,8 @@ fn to_json<T: Serialize>(v: &T) -> Vec<u8> {
 
 pub(crate) fn from_json<T: DeserializeOwned>(r: &HttpResponse) -> Result<T> {
     serde_json::from_slice(&r.body)
-        .map_err(|e| SyncError::Invalid(format!("the server sent something unexpected: {e}")))
+        // No parser detail: it quotes the server's own text (review SY-7).
+        .map_err(|_| SyncError::Invalid("The sync server sent an answer this app doesn't understand. Try again later; if it keeps happening, check the server address.".into()))
 }
 
 pub(crate) fn role_of(r: Role) -> DeviceRole {
@@ -118,6 +183,29 @@ impl SyncClient {
             offset_ms: 0,
             invite: None,
             join: None,
+            run: None,
+        }
+    }
+
+    /// Whether the sync in progress should stop at this clean point: it
+    /// used its time, or its share of requests as one step.
+    fn pause_here(&self, store: &Store) -> bool {
+        self.run.is_some_and(|r| {
+            now_ms(store).saturating_sub(r.started_ms) >= SYNC_SOFT_MS
+                || r.step_requests.is_some_and(|n| r.requests >= n)
+        })
+    }
+
+    /// One more roster or key fetch because a batch asked for it, within
+    /// the sync's allowance (always allowed outside a sync).
+    fn extra_refresh_allowed(&mut self) -> bool {
+        match self.run.as_mut() {
+            Some(r) if r.extra_refreshes >= MAX_EXTRA_REFRESHES => false,
+            Some(r) => {
+                r.extra_refreshes += 1;
+                true
+            }
+            None => true,
         }
     }
 
@@ -137,6 +225,12 @@ impl SyncClient {
         body: Vec<u8>,
     ) -> Result<HttpResponse> {
         for attempt in 0..2 {
+            if let Some(run) = self.run.as_mut() {
+                if now_ms(store).saturating_sub(run.started_ms) >= SYNC_HARD_MS {
+                    return Err(SyncError::Paused);
+                }
+                run.requests += 1;
+            }
             let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
             if let Some(s) = signer {
                 let t = (now_ms(store) as i64).saturating_add(self.offset_ms).max(0) as u64;
@@ -145,12 +239,15 @@ impl SyncClient {
             }
             let res = self
                 .transport
-                .send(HttpRequest {
-                    method: method.to_string(),
-                    url: format!("{server}{path}"),
-                    headers,
-                    body: body.clone(),
-                })
+                .send_limited(
+                    HttpRequest {
+                        method: method.to_string(),
+                        url: format!("{server}{path}"),
+                        headers,
+                        body: body.clone(),
+                    },
+                    crate::limits::for_request(method, path),
+                )
                 .map_err(SyncError::Offline)?;
             if let Some(t) = res
                 .header(H_SERVER_TIME)
@@ -232,10 +329,26 @@ impl SyncClient {
 
     /// "Stop syncing on this device": forget the keys and settings here.
     /// The household's data stays on the device.
+    ///
+    /// Security state about hosting servers survives it (review SY-12):
+    /// the newest tenant page release accepted from each server (so a
+    /// server cannot roll its page back by waiting for "stop syncing"),
+    /// and which servers said they are hosted (sticky, review L1).
+    /// Everything else goes, the reminder consents included.
     pub fn forget(&mut self, store: &Store) -> Result<()> {
         self.invite = None;
         self.join = None;
+        let mut keep = Vec::new();
+        for prefix in KEPT_THROUGH_FORGET {
+            for k in store.sync_keys(prefix)? {
+                if let Some(v) = store.sync_get(&k)? {
+                    keep.push((k, v));
+                }
+            }
+        }
         store.sync_forget()?;
+        let pairs: Vec<(&str, &str)> = keep.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        store.sync_set_many(&pairs)?;
         Ok(())
     }
 
@@ -410,9 +523,50 @@ impl SyncClient {
 
     /// Push, pull and move files. Safe to call at any time, as often as
     /// wanted; safe to interrupt.
+    ///
+    /// One sync is bounded (review SY-1): after about five minutes, or a
+    /// thousand pages, it stops where it can resume and reports
+    /// [`SyncReport::unfinished`]; the next sync carries on.
     pub fn sync(&mut self, store: &mut Store, blobs: &mut dyn BlobStore) -> Result<SyncReport> {
+        self.sync_run(store, blobs, None)
+    }
+
+    /// One short step of a sync (review SY-1, part 2): the same work as
+    /// [`SyncClient::sync`], stopped at the first clean point after a few
+    /// requests, with everything saved. Call it again while the report
+    /// says [`SyncReport::unfinished`]; between calls the platform can do
+    /// other things (the app releases its lock, so "Stop syncing" and
+    /// every other command get through).
+    pub fn sync_step(
+        &mut self,
+        store: &mut Store,
+        blobs: &mut dyn BlobStore,
+    ) -> Result<SyncReport> {
+        self.sync_run(store, blobs, Some(STEP_REQUESTS))
+    }
+
+    fn sync_run(
+        &mut self,
+        store: &mut Store,
+        blobs: &mut dyn BlobStore,
+        step: Option<u32>,
+    ) -> Result<SyncReport> {
         let mut st = State::load(store)?;
-        let out = self.sync_inner(store, blobs, &mut st);
+        let outer = self.run.replace(Run {
+            started_ms: now_ms(store),
+            step_requests: step,
+            ..Default::default()
+        });
+        let mut report = SyncReport::default();
+        let out = match self.sync_inner(store, blobs, &mut st, &mut report) {
+            Ok(()) => Ok(report),
+            Err(SyncError::Paused) => {
+                report.unfinished = true;
+                Ok(report)
+            }
+            Err(e) => Err(e),
+        };
+        self.run = outer;
         st.status.clock_offset_ms = self.clock_offset();
         match &out {
             Ok(r) => {
@@ -441,11 +595,11 @@ impl SyncClient {
         store: &mut Store,
         blobs: &mut dyn BlobStore,
         st: &mut State,
-    ) -> Result<SyncReport> {
+        report: &mut SyncReport,
+    ) -> Result<()> {
         if st.status.removed {
             return Err(SyncError::Removed);
         }
-        let mut report = SyncReport::default();
         self.refresh(store, st)?;
         // A wrong clock does not stop sync: requests are signed with the
         // corrected time, pulling is safe, and the server holds back
@@ -453,7 +607,10 @@ impl SyncClient {
         // from `clock_offset_ms`.
         // Pull first, so a long-offline device has the latest roster
         // and keys before sealing anything; then push.
-        self.pull(store, st, &mut report)?;
+        self.pull(store, st, report)?;
+        if report.unfinished {
+            return Ok(());
+        }
         if store.meta("household_id")?.is_none() {
             let member: MemberId = st
                 .config
@@ -463,10 +620,13 @@ impl SyncClient {
             store.adopt_household(member)?;
         }
         if st.config.role != DeviceRole::Recovery {
-            self.push(store, st, &mut report)?;
-            self.sync_files(store, blobs, st, &mut report)?;
+            self.push(store, st, report)?;
+            if report.unfinished {
+                return Ok(());
+            }
+            self.sync_files(store, blobs, st, report)?;
         }
-        Ok(report)
+        Ok(())
     }
 
     /// Fetch newer roster versions and keys; check them all.
@@ -492,6 +652,13 @@ impl SyncClient {
                 let n = st.status.notices.len();
                 if n > 20 {
                     st.status.notices.drain(..n - 20);
+                }
+            }
+            // A device removed in this version: nothing of it waits in a
+            // gap any more (review SY-4).
+            for r in &body.removed {
+                if st.latest().find_removed(r.entry.device.id).is_none() {
+                    forget_gap(store, r.entry.device.id)?;
                 }
             }
             st.rosters.push(next);
@@ -556,10 +723,17 @@ impl SyncClient {
             let hp = format!("/v1/s/{}/chain/{}", st.config.space, st.config.device);
             let head: ChainHead =
                 from_json(&self.call(store, &server, Some(&st.secret), "GET", &hp, vec![])?)?;
-            for n in head.missing {
+            check_chain_head(st, &head)?;
+            // At most 1000, each once and in order (review SY-1).
+            let mut last = 0;
+            for n in head.missing.into_iter().take(MAX_MISSING) {
                 if n > st.acked_seq {
                     break;
                 }
+                if n <= last {
+                    continue;
+                }
+                last = n;
                 let p = load_sent(store, n)?;
                 let body = to_json(&PushOps {
                     batches: vec![p.batch],
@@ -570,12 +744,21 @@ impl SyncClient {
             if head.seq < st.acked_seq {
                 report.resent += (st.acked_seq - head.seq) as usize;
                 st.acked_seq = head.seq;
+                self.lower_acked_once()?;
             }
         }
+        let mut sent_here = 0u32;
         loop {
             // Send every sealed batch the server has not acknowledged, in
             // order (after a server restore, that can be many; D-107).
             while st.acked_seq + 1 < st.next_device_seq {
+                // A clean point to stop at: everything sent so far is
+                // acknowledged and saved.
+                if sent_here > 0 && self.pause_here(store) {
+                    report.unfinished = true;
+                    return Ok(());
+                }
+                sent_here += 1;
                 let seq = st.acked_seq + 1;
                 let mut p = load_sent(store, seq)?;
                 // The last one, sealed before this device learned of a newer
@@ -641,14 +824,19 @@ impl SyncClient {
                             &path,
                             vec![],
                         )?)?;
-                        if head.seq + 1 >= seq {
+                        check_chain_head(st, &head)?;
+                        if head.seq.saturating_add(1) >= seq {
                             return Err(SyncError::Invalid(
                                 "The server refused this device's changes; they are kept here."
                                     .into(),
                             ));
                         }
+                        // Once per sync: a server that keeps answering
+                        // "chain" would make this device send the same
+                        // batches forever (review SY-1).
+                        self.lower_acked_once()?;
                         st.acked_seq = head.seq;
-                        report.resent += (seq - head.seq - 1) as usize;
+                        report.resent += seq.saturating_sub(head.seq).saturating_sub(1) as usize;
                         continue;
                     }
                     // A server restored from an old backup, not yet given back
@@ -704,10 +892,32 @@ impl SyncClient {
         }
     }
 
+    /// This device's acknowledged number may be lowered (to send batches
+    /// again) once per sync; a second time is the server going round in
+    /// circles (review SY-1).
+    fn lower_acked_once(&mut self) -> Result<()> {
+        if let Some(r) = self.run.as_mut() {
+            if r.lowered_acked {
+                return Err(SyncError::Invalid(
+                    "The sync server keeps losing this device's changes, so sending stopped for now. They are kept here; syncing tries again later. If this lasts, check who runs the server.".into(),
+                ));
+            }
+            r.lowered_acked = true;
+        }
+        Ok(())
+    }
+
     fn pull(&mut self, store: &mut Store, st: &mut State, report: &mut SyncReport) -> Result<()> {
         let server = st.config.server.clone();
         let mut limit = 200u32;
+        let mut pages = 0u32;
         loop {
+            // A clean point to stop at: every page so far is applied and
+            // the cursor saved (review SY-1).
+            if pages > 0 && (pages >= MAX_PAGES || self.pause_here(store)) {
+                report.unfinished = true;
+                return Ok(());
+            }
             let path = format!(
                 "/v1/s/{}/ops?after={}&limit={limit}",
                 st.config.space, st.cursor
@@ -730,19 +940,45 @@ impl SyncClient {
                     }
                     Err(e) => return Err(e),
                 };
+            pages += 1;
+            let misbehaving = || {
+                SyncError::Invalid(
+                    "The sync server sent its list of changes in an order that makes no sense, so syncing stopped for now. Nothing was lost; it tries again later. If this lasts, check who runs the server.".into(),
+                )
+            };
             // A server restored from a backup: its numbers start again
             // below ours. Read everything again (duplicates are ignored),
-            // and give it back what it lost (D-107).
+            // and give it back what it lost (D-107). Once per sync: numbers
+            // that keep going back are not a restore (review SY-1).
             if page.head < st.cursor {
+                match self.run.as_mut() {
+                    Some(r) if r.server_reset => return Err(misbehaving()),
+                    Some(r) => r.server_reset = true,
+                    None => {}
+                }
                 st.cursor = 0;
                 report.server_restored = true;
                 continue;
             }
-            if page.roster_version > 0 && page.roster_version < st.latest().version {
+            if page.roster_version > 0
+                && page.roster_version < st.latest().version
+                && !self.run.is_some_and(|r| r.rosters_restored)
+            {
+                if let Some(r) = self.run.as_mut() {
+                    r.rosters_restored = true;
+                }
                 self.restore_rosters(store, st, page.roster_version)?;
                 report.server_restored = true;
             }
+            // Every page that says "more" moves forward, and numbers only
+            // rise (review SY-1).
+            if page.more && page.batches.is_empty() {
+                return Err(misbehaving());
+            }
             for p in &page.batches {
+                if p.seq <= st.cursor {
+                    return Err(misbehaving());
+                }
                 match &p.batch {
                     None => {
                         report.skipped_too_large += 1;
@@ -764,6 +1000,21 @@ impl SyncClient {
             if !page.more {
                 break;
             }
+        }
+        // Founding history that is not complete yet: fetch what is
+        // missing by number (review SY-5).
+        let founder = st.rosters[0].signer;
+        if founder != st.config.device
+            && Self::is_history(
+                st,
+                founder,
+                st.heads.get(&founder).map(|h| h.seq).unwrap_or(0) + 1,
+            )
+            && !store.sync_keys(&format!("hist:{founder}:"))?.is_empty()
+            && let Author::Current(entry) = author_of(st.latest(), founder)
+        {
+            self.resolve_history(store, st, &entry, report)?;
+            self.drain_gap(store, st, founder, &entry, report)?;
         }
         self.retry_unreadable(store, st, report)
     }
@@ -832,7 +1083,7 @@ impl SyncClient {
     ) -> Result<()> {
         let dev = b.header.device;
         let mut who = author_of(st.latest(), dev);
-        if matches!(who, Author::Unknown) {
+        if matches!(who, Author::Unknown) && self.extra_refresh_allowed() {
             // Perhaps added since we last looked.
             self.refresh(store, st)?;
             who = author_of(st.latest(), dev);
@@ -861,7 +1112,34 @@ impl SyncClient {
                     report.tampered += 1;
                     return Ok(());
                 }
-                if seq == head.seq + 1 {
+                // Founding history: held until the whole committed chain is
+                // here and hashes to the genesis roster's commitment, then
+                // applied in order; never one by one (review SY-5).
+                if Self::is_history(st, dev, seq) {
+                    let key = format!("hist:{dev}:{seq:020}:{hash}");
+                    let json =
+                        serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
+                    if store.sync_get(&key)?.is_none() {
+                        if store.sync_keys(&format!("hist:{dev}:{seq:020}:"))?.len() as u64
+                            >= HELD_PER_NUMBER
+                        {
+                            // Forks of its own history: the walk back fetches
+                            // the batch it needs by number.
+                            report.tampered += 1;
+                        } else if hold_room(store, dev, &json)? {
+                            store.sync_set(&key, &json)?;
+                            report.held += 1;
+                        }
+                    }
+                    // Try once the last one has arrived (earlier ones
+                    // usually come in order on the same pages).
+                    if seq == st.bodies[0].history_batches {
+                        self.resolve_history(store, st, &entry, report)?;
+                        self.drain_gap(store, st, dev, &entry, report)?;
+                    }
+                    return Ok(());
+                }
+                if Some(seq) == head.seq.checked_add(1) {
                     if b.header.prev != head.hash {
                         report.rejected_batches += 1;
                         report.tampered += 1;
@@ -873,8 +1151,17 @@ impl SyncClient {
                     }
                 } else {
                     // A gap: hold this one (one per number) and fetch the
-                    // missing ones by number (N2).
-                    if !hold(store, "gap", dev, seq, p, &hash, report)? {
+                    // missing ones by number (N2). Only within a window
+                    // ahead of the chain and a byte budget (review SY-4);
+                    // anything further is remembered by number only, and
+                    // fetched by number once the chain gets there.
+                    let top = gap_top(store, dev)?;
+                    if seq > top {
+                        store.sync_set(&format!("gaptop:{dev}"), &seq.to_string())?;
+                    }
+                    let room = seq <= head.seq.saturating_add(GAP_WINDOW)
+                        && hold_room(store, dev, &serde_json::to_string(p).unwrap_or_default())?;
+                    if room && !hold(store, "gap", dev, seq, p, &hash, report)? {
                         return Ok(());
                     }
                     self.fill_gap(store, st, dev, report)?;
@@ -889,29 +1176,34 @@ impl SyncClient {
                     report.rejected_batches += 1;
                     return Ok(());
                 }
+                // Nothing waits in its gap any more (review SY-4).
+                forget_gap(store, dev)?;
                 // Several candidates per number (the removed device can sign
                 // forks of its own chain); only the chain ending at the
                 // recorded hash is ever applied, so a fork shown first
                 // cannot block the real batches.
                 let key = format!("held:{dev}:{seq:020}:{hash}");
                 let head_seq = st.heads.get(&dev).map(|h| h.seq).unwrap_or(0);
-                let room = (r.last_seq - head_seq) * HELD_PER_NUMBER;
+                let room = r
+                    .last_seq
+                    .saturating_sub(head_seq)
+                    .saturating_mul(HELD_PER_NUMBER);
                 if store.sync_get(&key)?.is_some() {
                     return Ok(());
                 }
+                let json =
+                    serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
                 if store.sync_keys(&format!("held:{dev}:{seq:020}:"))?.len() as u64
                     >= HELD_PER_NUMBER
                     || store.sync_keys(&format!("held:{dev}:"))?.len() as u64 >= room
+                    || !hold_room(store, dev, &json)?
                 {
                     // Full (forks of its own chain): not kept, counted. The
                     // walk back from the recorded hash fetches the batch it
                     // needs by number instead (L-a).
                     report.tampered += 1;
                 } else {
-                    store.sync_set(
-                        &key,
-                        &serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?,
-                    )?;
+                    store.sync_set(&key, &json)?;
                     report.held += 1;
                 }
                 self.resolve_held(store, st, &r, report)?;
@@ -947,18 +1239,35 @@ impl SyncClient {
         };
         let server = st.config.server.clone();
         let prefix = format!("gap:{dev}:");
+        // No more fetches than the window held batches can be in (review
+        // SY-1); what is left is fetched next time.
+        let mut fetched = 0u64;
         loop {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-            let next = head.seq + 1;
+            let next = head.seq.saturating_add(1);
+            if Self::is_history(st, dev, next) {
+                // Founding history is never applied a batch at a time
+                // (review SY-5).
+                self.resolve_history(store, st, &entry, report)?;
+                if st.heads.get(&dev).map(|h| h.seq).unwrap_or(0) < next {
+                    return Ok(());
+                }
+                continue;
+            }
             if store.sync_get(&format!("{prefix}{next:020}"))?.is_some() {
                 self.drain_gap(store, st, dev, &entry, report)?;
                 continue;
             }
-            if store.sync_keys(&prefix)?.is_empty() {
+            if store.sync_keys(&prefix)?.is_empty() && gap_top(store, dev)? <= head.seq {
+                store.sync_remove(&format!("gaptop:{dev}"))?;
                 let name = device_name(st, dev);
                 st.status.missing_from.retain(|n| *n != name);
                 return Ok(());
             }
+            if fetched >= GAP_WINDOW {
+                return Ok(());
+            }
+            fetched += 1;
             let path = format!("/v1/s/{}/chain/{dev}/{next}", st.config.space);
             let one: OneBatch =
                 match self.call(store, &server, Some(&st.secret), "GET", &path, vec![]) {
@@ -1005,9 +1314,11 @@ impl SyncClient {
     ) -> Result<()> {
         loop {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-            let key = format!("gap:{dev}:{:020}", head.seq + 1);
+            let key = format!("gap:{dev}:{:020}", head.seq.saturating_add(1));
             let Some(v) = store.sync_get(&key)? else {
-                if store.sync_keys(&format!("gap:{dev}:"))?.is_empty() {
+                if store.sync_keys(&format!("gap:{dev}:"))?.is_empty()
+                    && gap_top(store, dev)? <= head.seq
+                {
                     let name = device_name(st, dev);
                     st.status.missing_from.retain(|n| *n != name);
                 }
@@ -1042,10 +1353,65 @@ impl SyncClient {
         r: &RemovedEntry,
         report: &mut SyncReport,
     ) -> Result<()> {
-        let dev = r.entry.device.id;
-        let prefix = format!("held:{dev}:");
+        self.resolve_chain(
+            store,
+            st,
+            &r.entry,
+            r.last_seq,
+            &r.last_hash,
+            "held",
+            report,
+        )
+    }
+
+    /// The founding device's history batches (D-110), held until the whole
+    /// chain up to the hash the genesis roster commits to is here, then
+    /// applied in order (review SY-5).
+    fn resolve_history(
+        &mut self,
+        store: &mut Store,
+        st: &mut State,
+        entry: &RosterEntry,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let genesis = st.bodies[0].clone();
+        self.resolve_chain(
+            store,
+            st,
+            entry,
+            genesis.history_batches,
+            &genesis.history_head,
+            "hist",
+            report,
+        )
+    }
+
+    /// Whether a batch of `dev` numbered `seq` is founding history (D-110)
+    /// that is not applied yet.
+    fn is_history(st: &State, dev: DeviceId, seq: u64) -> bool {
+        let n = st.bodies[0].history_batches;
+        n > 0 && st.rosters[0].signer == dev && seq <= n
+    }
+
+    /// Apply the batches of `entry`'s device held under `kind` once the
+    /// chain from our head to `last_hash` (number `last_seq`) is complete:
+    /// walk back from that hash, picking exactly the batch each link needs
+    /// (held, or fetched by number), then apply in order.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_chain(
+        &mut self,
+        store: &mut Store,
+        st: &mut State,
+        entry: &RosterEntry,
+        last_seq: u64,
+        last_hash: &str,
+        kind: &str,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let dev = entry.device.id;
+        let prefix = format!("{kind}:{dev}:");
         let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
-        if head.seq >= r.last_seq {
+        if head.seq >= last_seq {
             for k in store.sync_keys(&prefix)? {
                 store.sync_remove(&k)?;
             }
@@ -1053,32 +1419,47 @@ impl SyncClient {
         }
         // Walk back from the recorded last hash to our head.
         let mut chain: Vec<(Pulled, SealedBatch)> = Vec::new();
-        let mut want = r.last_hash.clone();
-        for n in (head.seq + 1..=r.last_seq).rev() {
-            let v = match store.sync_get(&format!("{prefix}{n:020}:{want}"))? {
+        let mut want = last_hash.to_string();
+        for n in (head.seq.saturating_add(1)..=last_seq).rev() {
+            let key = format!("{prefix}{n:020}:{want}");
+            let v = match store.sync_get(&key)? {
                 Some(v) => v,
                 None => {
                     // Ask the server for that number; use it only if it is
-                    // exactly the batch the chain needs.
+                    // exactly the batch the chain needs. A limited number
+                    // per sync (review SY-1): the rest arrive with later
+                    // pages or next time.
+                    match self.run.as_mut() {
+                        Some(r) if r.held_fetches >= MAX_HELD_FETCHES => return Ok(()),
+                        Some(r) => r.held_fetches += 1,
+                        None => {}
+                    }
                     let path = format!("/v1/s/{}/chain/{dev}/{n}", st.config.space);
                     let server = st.config.server.clone();
-                    let Ok(one) = self
+                    let one = match self
                         .call(store, &server, Some(&st.secret), "GET", &path, vec![])
                         .and_then(|r| from_json::<OneBatch>(&r))
-                    else {
-                        return Ok(()); // not complete yet
+                    {
+                        Ok(one) => one,
+                        Err(e @ SyncError::Paused) => return Err(e),
+                        Err(_) => return Ok(()), // not complete yet
                     };
                     let ok = one.batch.batch.as_ref().is_some_and(|b| {
                         b.header.device == dev
                             && b.header.device_seq == n
                             && batch_hash(b).ok().as_deref() == Some(want.as_str())
-                            && verify_batch(b, &r.entry.device).is_ok()
+                            && verify_batch(b, &entry.device).is_ok()
                     });
                     if !ok {
                         return Ok(());
                     }
-                    serde_json::to_string(&one.batch)
-                        .map_err(|e| SyncError::Invalid(e.to_string()))?
+                    let v = serde_json::to_string(&one.batch)
+                        .map_err(|e| SyncError::Invalid(e.to_string()))?;
+                    // Kept, so a long chain completes over several syncs.
+                    if hold_room(store, dev, &v)? {
+                        store.sync_set(&key, &v)?;
+                    }
+                    v
                 }
             };
             let p: Pulled =
@@ -1096,7 +1477,7 @@ impl SyncClient {
         }
         chain.reverse();
         for (p, b) in &chain {
-            if !self.consume(store, st, p, b, &r.entry, report)? {
+            if !self.consume(store, st, p, b, entry, report)? {
                 break;
             }
             st.heads.insert(
@@ -1136,7 +1517,13 @@ impl SyncClient {
                 // tried again after an update, never dropped (L3b).
                 let v = serde_json::to_string(&(p, author))
                     .map_err(|e| SyncError::Invalid(e.to_string()))?;
-                store.sync_set(&format!("unread:{:020}", p.seq), &v)?;
+                // Keyed by the author's own number, never the server's
+                // (review SY-8): a server's numbers restart after a restore,
+                // and two batches under one number would overwrite.
+                store.sync_set(
+                    &format!("unread:{}:{:020}", b.header.device, b.header.device_seq),
+                    &v,
+                )?;
                 report.unreadable += 1;
             }
             Opened::Refused => report.rejected_batches += 1,
@@ -1201,7 +1588,7 @@ impl SyncClient {
         if body.space != st.config.space || body.version == 0 {
             return false;
         }
-        if body.version > st.latest().version {
+        if body.version > st.latest().version && self.extra_refresh_allowed() {
             let _ = self.refresh(store, st);
         }
         if body.version <= st.latest().version {
@@ -1325,7 +1712,7 @@ impl SyncClient {
         if author.role == DeviceRole::Recovery {
             return Ok(Opened::Refused);
         }
-        if h.epoch > st.chain.current_epoch() {
+        if h.epoch > st.chain.current_epoch() && self.extra_refresh_allowed() {
             self.refresh(store, st)?;
             self.fetch_keys(store, st)?;
         }
@@ -1393,7 +1780,9 @@ impl SyncClient {
         }
         let server = st.config.server.clone();
         let space = st.config.space;
-        // Upload what we have and the server lacks.
+        // Upload what we have and the server lacks. Between files is a
+        // clean point to stop at (review SY-1).
+        let mut moved = 0u32;
         let local: Vec<String> = wanted
             .iter()
             .filter(|h| blobs.has(h).unwrap_or(false))
@@ -1424,9 +1813,14 @@ impl SyncClient {
                     let path = format!("/v1/s/{space}/blobs/{name}");
                     // One file failing (too big, out of space) does not stop
                     // the others (L2).
+                    if moved > 0 && self.pause_here(store) {
+                        report.unfinished = true;
+                        return Ok(());
+                    }
+                    moved += 1;
                     match self.call(store, &server, Some(&st.secret), "PUT", &path, sealed) {
                         Ok(_) => report.files_up += 1,
-                        Err(e @ SyncError::Offline(_)) => return Err(e),
+                        Err(e @ (SyncError::Offline(_) | SyncError::Paused)) => return Err(e),
                         Err(_) => report.files_failed += 1,
                     }
                 }
@@ -1444,9 +1838,21 @@ impl SyncClient {
             }
         }
         for hash in wanted.iter().filter(|h| small.contains(*h)) {
+            // A record naming something that is not a content hash (any
+            // member can write one into their own attachment) is skipped
+            // and counted; it never stops the other files (review SY-3).
+            if !is_hash(hash) {
+                report.files_skipped += 1;
+                continue;
+            }
             if blobs.has(hash)? {
                 continue;
             }
+            if moved > 0 && self.pause_here(store) {
+                report.unfinished = true;
+                return Ok(());
+            }
+            moved += 1;
             let mut got = self.download(store, blobs, st, hash, false);
             if matches!(got, Err(SyncError::StaleKeys)) {
                 self.refresh(store, st)?;
@@ -1458,7 +1864,7 @@ impl SyncClient {
             match got {
                 Ok(Some(_)) => report.files_down += 1,
                 Ok(None) => {}
-                Err(e @ SyncError::Offline(_)) => return Err(e),
+                Err(e @ (SyncError::Offline(_) | SyncError::Paused)) => return Err(e),
                 Err(_) => report.files_failed += 1,
             }
         }
@@ -1491,6 +1897,7 @@ impl SyncClient {
             .map(|h| {
                 h.split(',')
                     .filter(|c| !c.is_empty())
+                    .take(MAX_COPIES)
                     .map(str::to_string)
                     .collect()
             })
@@ -1523,8 +1930,10 @@ impl SyncClient {
                 break;
             }
             let p = format!("{path}?from={c}");
-            if let Ok(rc) = self.call(store, &server, Some(&st.secret), "GET", &p, vec![]) {
-                found = attempt(&rc.body);
+            match self.call(store, &server, Some(&st.secret), "GET", &p, vec![]) {
+                Ok(rc) => found = attempt(&rc.body),
+                Err(e @ SyncError::Paused) => return Err(e),
+                Err(_) => {}
             }
         }
         let bytes = match found {
@@ -1583,12 +1992,15 @@ impl SyncClient {
     /// downloads that are not sync (the CPSC recall list when there is no
     /// feed). No signature, no cookies, only `Accept: application/json`.
     pub fn get_public(&mut self, url: &str) -> std::result::Result<HttpResponse, String> {
-        self.transport.send(HttpRequest {
-            method: "GET".into(),
-            url: url.into(),
-            headers: vec![("accept".into(), "application/json".into())],
-            body: vec![],
-        })
+        self.transport.send_limited(
+            HttpRequest {
+                method: "GET".into(),
+                url: url.into(),
+                headers: vec![("accept".into(), "application/json".into())],
+                body: vec![],
+            },
+            crate::limits::PUBLIC,
+        )
     }
 
     // -- the recall feed (D-154) -----------------------------------------
@@ -1635,8 +2047,8 @@ impl SyncClient {
                 store.member_name(e.member.parse().unwrap_or(MemberId(Default::default())));
             out.push(DeviceInfo {
                 id: e.device.id.to_string(),
-                name: open_label(&st.chain, latest.space, e.device.id, &e.label)
-                    .unwrap_or_else(|_| "A device".into()),
+                name: label_text(&st.chain, latest.space, e.device.id, &e.label)
+                    .unwrap_or_else(|| "A device".into()),
                 member: e.member.clone(),
                 member_name,
                 role: e.role,
@@ -1769,6 +2181,11 @@ impl SyncClient {
             &path,
             to_json(&req),
         )?;
+        for r in &body.removed {
+            if prev.find_removed(r.entry.device.id).is_none() {
+                forget_gap(store, r.entry.device.id)?;
+            }
+        }
         st.rosters.push(signed);
         st.bodies.push(body);
         Ok(())
@@ -1956,6 +2373,17 @@ impl SyncClient {
     }
 }
 
+/// A chain head the server reports for this device must not be ahead of
+/// what this device ever numbered (review SY-10).
+fn check_chain_head(st: &State, head: &ChainHead) -> Result<()> {
+    if head.seq >= st.next_device_seq {
+        return Err(SyncError::Invalid(
+            "The sync server says it holds more of this device's changes than this device ever sent, so sending stopped for now. Your changes are kept here. If this lasts, check who runs the server.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A sealed batch of this device, kept under `sent:<seq>` (D-107).
 fn load_sent(store: &Store, seq: u64) -> Result<Pending> {
     let v = store.sync_get(&format!("sent:{seq:020}"))?.ok_or_else(|| {
@@ -2003,13 +2431,59 @@ fn hold(
     Ok(true)
 }
 
+/// The highest number of a device's batches seen ahead of its chain
+/// (review SY-4): the gap is not closed until the chain reaches it.
+fn gap_top(store: &Store, dev: DeviceId) -> Result<u64> {
+    Ok(store
+        .sync_get(&format!("gaptop:{dev}"))?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// Forget every batch of `dev` held in a gap.
+fn forget_gap(store: &Store, dev: DeviceId) -> Result<()> {
+    for k in store.sync_keys(&format!("gap:{dev}:"))? {
+        store.sync_remove(&k)?;
+    }
+    store.sync_remove(&format!("gaptop:{dev}"))?;
+    Ok(())
+}
+
+/// Whether one more held batch (`json`) of `dev` fits the byte budgets.
+fn hold_room(store: &Store, dev: DeviceId, json: &str) -> Result<bool> {
+    let mut mine = json.len();
+    let mut all = json.len();
+    for prefix in ["gap:", "held:"] {
+        for k in store.sync_keys(prefix)? {
+            let n = store.sync_get(&k)?.map(|v| v.len()).unwrap_or(0);
+            all += n;
+            if k[prefix.len()..].starts_with(&format!("{dev}:")) {
+                mine += n;
+            }
+        }
+    }
+    Ok(mine <= HOLD_BYTES_PER_DEVICE && all <= HOLD_BYTES_TOTAL)
+}
+
+/// Longest device name shown (review SY-7).
+const DEVICE_NAME_MAX: usize = 64;
+
+/// A device's name as any member wrote it, made safe to show: one line,
+/// no control or direction-changing characters, at most 64 characters
+/// (review SY-7). `None` if it cannot be opened or is empty.
+fn label_text(chain: &KeyChain, space: SpaceId, dev: DeviceId, label: &[u8]) -> Option<String> {
+    let raw = open_label(chain, space, dev, label).ok()?;
+    let clean = housewright_core::landlord::clean_text(&raw, DEVICE_NAME_MAX, false);
+    (!clean.trim().is_empty()).then(|| clean.trim().to_string())
+}
+
 fn device_name(st: &State, dev: DeviceId) -> String {
     let latest = st.latest();
     let e = latest
         .find(dev)
         .cloned()
         .or_else(|| latest.find_removed(dev).map(|r| r.entry.clone()));
-    e.and_then(|e| open_label(&st.chain, latest.space, dev, &e.label).ok())
+    e.and_then(|e| label_text(&st.chain, latest.space, dev, &e.label))
         .unwrap_or_else(|| "a device".into())
 }
 
@@ -2092,8 +2566,8 @@ fn describe_change(
     signed: &SignedRoster,
 ) -> Vec<String> {
     let name = |e: &RosterEntry| {
-        open_label(&st.chain, next.space, e.device.id, &e.label)
-            .unwrap_or_else(|_| "a device".into())
+        label_text(&st.chain, next.space, e.device.id, &e.label)
+            .unwrap_or_else(|| "a device".into())
     };
     let by = prev
         .find(signed.signer)
