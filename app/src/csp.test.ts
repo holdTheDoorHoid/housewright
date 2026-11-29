@@ -24,4 +24,14 @@ describe('content security policy', () => {
     expect(cfg).toContain(`"style-src 'self'"`);
     expect(cfg).not.toContain('unsafe-inline');
   });
+  it('every connect-src source is one a browser accepts', () => {
+    const cfg = readFileSync(join(import.meta.dirname, '../vite.config.ts'), 'utf8');
+    const line = /"connect-src ([^"]*)"/.exec(cfg)?.[1];
+    expect(line).toBeTruthy();
+    // CSP host sources have no IPv6 literals: `http://[::1]:*` is ignored
+    // with a console error (found in the WE-6 browser check).
+    for (const src of line!.split(/\s+/)) {
+      expect(src).toMatch(/^('self'|https:|http:\/\/(localhost|127\.0\.0\.1):\*)$/);
+    }
+  });
 });

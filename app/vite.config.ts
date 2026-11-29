@@ -45,7 +45,10 @@ const WEB_CSP = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "worker-src 'self'",
   "frame-src 'none'",
-  "connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",
+  // No IPv6 loopback (`[::1]`): a policy's host source cannot be an IPv6
+  // literal, so browsers drop it as invalid. `localhost` covers this
+  // computer over IPv6 too.
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
   "img-src 'self' data: blob:",
   "style-src 'self'",
   "font-src 'self' data:",

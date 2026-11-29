@@ -63,5 +63,11 @@ test('WE-6: the first screens raise no Content Security Policy violation', async
   await page.getByLabel('Your name').fill('Alex');
   await page.getByRole('button', { name: 'Next: the home questions', exact: true }).click();
   await expect(page.getByText('Question 1 of 10')).toBeVisible(); // the progress bar sets a style
+  // Without 'unsafe-inline' for styles the bar must still be drawn: 1 of 10
+  // is a tenth of its track.
+  const ratio = await page
+    .locator('.bar > span')
+    .evaluate((el) => el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width);
+  expect(ratio).toBeCloseTo(0.1, 2);
   expect(violations).toEqual([]);
 });
