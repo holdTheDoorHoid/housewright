@@ -201,6 +201,28 @@ fn a_background_step_ends_within_its_allowance() {
 }
 
 #[test]
+fn a_very_slow_server_cannot_stretch_a_background_step() {
+    let (lab, mut a, mut b, photo) = household("bg-slower");
+    let h = record(&lab, &mut b);
+    // Every answer takes 1.7 seconds: the third request of a step would
+    // end past the allowance, so it is given only what is left.
+    h.cost_ms.store(1_700, Ordering::SeqCst);
+    for _ in 0..3 {
+        let before = b.clock.now_ms();
+        match bg_step(&mut b) {
+            Err(e) => assert_eq!(e.code(), "offline", "{e}"),
+            Ok(r) => assert!(r.unfinished, "{r:?}"),
+        }
+        let took = b.clock.now_ms() - before;
+        assert!(took <= ALLOWANCE, "a step took {took} ms");
+    }
+    // The open app, later, with a healthy server: nothing was left broken.
+    h.cost_ms.store(0, Ordering::SeqCst);
+    b.sync();
+    converged(&mut a, &mut b, &photo);
+}
+
+#[test]
 fn a_background_step_makes_few_requests_even_on_a_fast_server() {
     let (lab, mut a, mut b, photo) = household("bg-count");
     let h = record(&lab, &mut b);
