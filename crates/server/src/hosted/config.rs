@@ -158,6 +158,14 @@ pub struct LimitsConfig {
     /// A download whose reader takes nothing for this long is ended, and
     /// its thread and slot are freed (review HO-2).
     pub archive_stall_seconds: u64,
+    /// New free trials the whole service starts in a UTC day (review
+    /// HO-5); past it, "try tomorrow" and an ALERT.
+    pub daily_new_trials: u32,
+    /// Below this much free disk, trial households can no longer add data
+    /// (review HO-5; an ALERT is logged).
+    pub trial_min_free_gb: u64,
+    /// Below this much, nobody can (paid households included).
+    pub min_free_gb: u64,
 }
 
 impl Default for LimitsConfig {
@@ -179,6 +187,9 @@ impl Default for LimitsConfig {
             daily_push: 100_000,
             archive_streams: 4,
             archive_stall_seconds: 60,
+            daily_new_trials: 300,
+            trial_min_free_gb: 10,
+            min_free_gb: 2,
         }
     }
 }

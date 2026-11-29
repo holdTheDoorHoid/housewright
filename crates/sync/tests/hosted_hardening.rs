@@ -689,3 +689,100 @@ fn ho6_tags_and_dots_share_one_mailboxs_limits() {
         400
     );
 }
+
+// -- HO-5 ----------------------------------------------------------------------
+
+fn session_for(lab: &Lab, email: &str) -> (Device, String) {
+    let mut d = lab.device(email);
+    d.init("Someone");
+    let s = sign_in(lab, &mut d, email);
+    (d, s)
+}
+
+/// One trial per mailbox, remembered after the account is deleted; a
+/// daily ceiling on new trials.
+#[test]
+fn ho5_one_trial_per_mailbox_and_a_daily_ceiling() {
+    let lab = Lab::hosted("ho5-trials", |c| c.limits.daily_new_trials = 3);
+    let (mut d, s) = session_for(&lab, "amy@example.org");
+    d.client.household_claim(URL, &s).unwrap();
+    d.client.delete_account(URL, &s, "amy@example.org").unwrap();
+    // The same mailbox again, by a tag: no second trial, but it can pay.
+    let (mut d, s) = session_for(&lab, "amy+again@example.org");
+    let e = d.client.household_claim(URL, &s).unwrap_err();
+    assert_eq!(e.code(), "plan_needed");
+    let txn = checkout_ref(&lab, &mut d, &s, "month");
+    let ev = sub_event(
+        "evt_ho5",
+        "subscription.created",
+        sub_data(
+            "sub_amy",
+            Some(&txn),
+            "ctm_x",
+            "active",
+            "2027-01-15T10:00:00Z",
+        ),
+        "2027-01-15T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &ev).status, 200);
+    assert!(
+        d.client.household_claim(URL, &s).is_ok(),
+        "paid: it can start"
+    );
+    // Two more new trials today, then the ceiling.
+    for e in ["bo@example.org", "cy@example.org"] {
+        let (mut d, s) = session_for(&lab, e);
+        d.client.household_claim(URL, &s).unwrap();
+    }
+    let (mut d, s) = session_for(&lab, "dee@example.org");
+    assert_eq!(
+        d.client.household_claim(URL, &s).unwrap_err().code(),
+        "trials_paused"
+    );
+    lab.clock.advance(DAY);
+    assert!(d.client.household_claim(URL, &s).is_ok());
+}
+
+/// Below the free-disk marks: trial households cannot add data first,
+/// then nobody can.
+#[test]
+fn ho5_a_nearly_full_disk_refuses_trials_first() {
+    let free = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let lab = Lab::hosted("ho5-disk", |_| {});
+    {
+        let f = free.clone();
+        let mut g = lab.hosted.lock().unwrap();
+        g.as_mut().unwrap().free_space = Arc::new(move |_| Some(f.load(Ordering::SeqCst)));
+    }
+    lab.restart();
+    let gb = 1024 * 1024 * 1024u64;
+    let (mut t, _) = hosted_household(&lab, "Tia", "tia@example.org");
+    let (mut p, ps) = hosted_household(&lab, "Pam", "pam@example.org");
+    let txn = checkout_ref(&lab, &mut p, &ps, "month");
+    let ev = sub_event(
+        "evt_ho5_disk",
+        "subscription.created",
+        sub_data(
+            "sub_pam",
+            Some(&txn),
+            "ctm_x",
+            "active",
+            "2027-01-15T10:00:00Z",
+        ),
+        "2027-01-15T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &ev).status, 200);
+    free.store(5 * gb, Ordering::SeqCst);
+    t.room(1, "Kitchen");
+    let e = t.try_sync().unwrap_err();
+    assert_eq!(e.code(), "server_full", "{e:?}");
+    p.room(1, "Kitchen");
+    p.try_sync().expect("paid households still sync");
+    free.store(gb, Ordering::SeqCst);
+    p.room(2, "Hall");
+    assert_eq!(p.try_sync().unwrap_err().code(), "server_full");
+    free.store(50 * gb, Ordering::SeqCst);
+    t.try_sync()
+        .expect("space again: the trial's change goes up");
+    assert_eq!(t.room_name(1).as_deref(), Some("Kitchen"));
+}

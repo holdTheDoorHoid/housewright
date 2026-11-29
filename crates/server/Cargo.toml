@@ -39,5 +39,10 @@ toml.workspace = true
 base64 = "0.22"
 url = "2"
 
+# Free disk space for the hosted service's watermark (review HO-5):
+# `statvfs`. Already in the dependency tree (tokio); MIT or Apache-2.0.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

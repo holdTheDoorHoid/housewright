@@ -621,6 +621,47 @@ pub async fn household_claim(
         let conn = h.db();
         match plans::by_account(&conn, &a.id)? {
             None => {
+                // One free trial per mailbox, even after the account was
+                // deleted (review HO-5; D-209 said per account). The
+                // household is made without a trial: it can still pay.
+                let mailbox = h.keyed(&mailbox_key(&a.email));
+                let used: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trials WHERE mailbox = ?1)",
+                    [&mailbox],
+                    |r| r.get(0),
+                )?;
+                if used {
+                    conn.execute(
+                        "INSERT INTO households (ref, account, state, created_ms) VALUES (?1, ?2, 'deleted', ?3)",
+                        params![random_hex::<16>(), a.id, now as i64],
+                    )?;
+                    return Err(ApiErr::new(
+                        StatusCode::PAYMENT_REQUIRED,
+                        "plan_needed",
+                        "This e-mail address has already had a free trial. Choose a plan to start.",
+                    ));
+                }
+                if !plans::bump_if_under(&conn, "svc:new_trials", now, h.cfg.limits.daily_new_trials)? {
+                    super::alert_daily(
+                        &conn,
+                        "new_trials",
+                        now,
+                        1,
+                        &format!(
+                            "the daily limit on new free trials ({}) is reached; new trials wait until midnight UTC",
+                            h.cfg.limits.daily_new_trials
+                        ),
+                    );
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "trials_paused",
+                        "New free trials are paused for today. Please try again tomorrow.",
+                    ));
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO trials (mailbox, at_ms) VALUES (?1, ?2)",
+                    params![mailbox, now as i64],
+                )?;
                 let trial_ends = now + h.cfg.plan.trial_days as u64 * 86_400_000;
                 conn.execute(
                     "INSERT INTO households (ref, account, claim_hash, state, trial_ends_ms, created_ms)

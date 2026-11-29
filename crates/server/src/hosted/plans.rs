@@ -136,12 +136,48 @@ impl AppState {
         let Some(h) = self.hosted() else {
             return Ok(());
         };
-        match by_space(&h.db(), space)? {
-            Some(p) if writable(&p) => Ok(()),
-            Some(_) => Err(read_only_err()),
-            None => Err(ApiErr::not_found()),
-        }
+        let p = match by_space(&h.db(), space)? {
+            Some(p) if writable(&p) => p,
+            Some(_) => return Err(read_only_err()),
+            None => return Err(ApiErr::not_found()),
+        };
+        disk_check(h, &p, self.now())
     }
+}
+
+/// The free-disk watermark (review HO-5): below `trial_min_free_gb` trial
+/// households can no longer add data, below `min_free_gb` nobody can. Each
+/// first refusal of a day logs an ALERT. Free space that cannot be read
+/// refuses nothing.
+fn disk_check(h: &Hosted, p: &Plan, now: u64) -> Result<(), ApiErr> {
+    let Some(free) = h.free_bytes() else {
+        return Ok(());
+    };
+    let paid = matches!(p.state.as_str(), "active" | "past_due");
+    let lim = &h.cfg.limits;
+    let (mark, who) = if paid {
+        (HostedConfig::gb(lim.min_free_gb), "every household")
+    } else {
+        (HostedConfig::gb(lim.trial_min_free_gb), "trial households")
+    };
+    if free >= mark {
+        return Ok(());
+    }
+    super::alert_daily(
+        &h.db(),
+        if paid { "disk_all" } else { "disk_trial" },
+        now,
+        1,
+        &format!(
+            "the disk is nearly full ({} MB free): {who} can no longer add data; add storage",
+            free / (1024 * 1024)
+        ),
+    );
+    Err(ApiErr::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "server_full",
+        "Housewright hosting is short of space just now, so this change was not stored on the server. Your device keeps it and will send it later; nothing is lost.",
+    ))
 }
 
 /// Whether `claim` can still create a household: a cheap lookup made

@@ -41,12 +41,40 @@ pub use providers::Providers;
 
 use crate::AppState;
 
+/// Free bytes on the disk that holds a folder (review HO-5). Injected so
+/// tests can pretend the disk is full.
+pub type FreeSpace = Arc<dyn Fn(&std::path::Path) -> Option<u64> + Send + Sync>;
+
+/// The real free space: what an unprivileged process may still write.
+pub fn disk_free_space() -> FreeSpace {
+    Arc::new(|p: &std::path::Path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+            // SAFETY: `statvfs` writes only into `st`, which is a plain
+            // C struct of integers, valid when zeroed; `c` is a
+            // NUL-terminated path that outlives the call.
+            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+            let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+            (r == 0).then(|| (st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = p;
+            None
+        }
+    })
+}
+
 /// What `AppState::open` needs to run hosted.
 #[derive(Clone)]
 pub struct HostedSetup {
     pub cfg: HostedConfig,
     pub providers: Providers,
     pub vapid: Option<Arc<webpush::Vapid>>,
+    /// Where free disk space is read (review HO-5).
+    pub free_space: FreeSpace,
 }
 
 impl HostedSetup {
@@ -63,6 +91,7 @@ impl HostedSetup {
             cfg,
             providers,
             vapid,
+            free_space: disk_free_space(),
         })
     }
 }
@@ -82,6 +111,8 @@ pub(crate) struct Hosted {
     /// The key for [`Hosted::keyed`] (review HO-12): a file beside the
     /// databases, never in them and never in a backup snapshot.
     hash_key: [u8; 32],
+    free_space: FreeSpace,
+    data_dir: std::path::PathBuf,
 }
 
 impl Hosted {
@@ -106,8 +137,10 @@ impl Hosted {
             None => PageRelease::unsigned(PageManifest::current()),
         };
         let hash_key = load_hash_key(data_dir)?;
-        Ok(Hosted {
+        let h = Hosted {
             hash_key,
+            free_space: setup.free_space.clone(),
+            data_dir: data_dir.to_path_buf(),
             archive_slots: Arc::new(tokio::sync::Semaphore::new(
                 (setup.cfg.limits.archive_streams as usize).max(1),
             )),
@@ -118,7 +151,36 @@ impl Hosted {
             db: Mutex::new(conn),
             tickets: Mutex::new(HashMap::new()),
             page_release,
-        })
+        };
+        h.remember_old_trials()
+            .map_err(|e| format!("accounts database: {e}"))?;
+        Ok(h)
+    }
+
+    /// Free bytes on the data folder's disk, if known.
+    pub(crate) fn free_bytes(&self) -> Option<u64> {
+        (self.free_space)(&self.data_dir)
+    }
+
+    /// The first start with the `trials` table: every account that has a
+    /// household has had its trial (review HO-5).
+    fn remember_old_trials(&self) -> rusqlite::Result<()> {
+        let conn = self.db();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM trials", [], |r| r.get(0))?;
+        if n > 0 {
+            return Ok(());
+        }
+        let emails: Vec<(String, i64)> = conn
+            .prepare("SELECT a.email, h.created_ms FROM accounts a JOIN households h ON h.account = a.id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (e, at) in emails {
+            conn.execute(
+                "INSERT OR IGNORE INTO trials (mailbox, at_ms) VALUES (?1, ?2)",
+                rusqlite::params![self.keyed(&accounts::mailbox_key(&e)), at],
+            )?;
+        }
+        Ok(())
     }
 
     /// A keyed hash (HMAC-SHA-256, hex) of an address, network, mailbox
@@ -236,7 +298,10 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         "CREATE INDEX IF NOT EXISTS households_claim ON households(claim_hash);
          CREATE INDEX IF NOT EXISTS households_subscription ON households(subscription);
          CREATE INDEX IF NOT EXISTS households_customer ON households(customer);
-         CREATE INDEX IF NOT EXISTS checkouts_household ON checkouts(household, created_ms);",
+         CREATE INDEX IF NOT EXISTS checkouts_household ON checkouts(household, created_ms);
+         -- One free trial per mailbox, remembered after the account is
+         -- deleted (review HO-5): only a keyed hash of the mailbox.
+         CREATE TABLE IF NOT EXISTS trials (mailbox TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);",
     )
 }
 
