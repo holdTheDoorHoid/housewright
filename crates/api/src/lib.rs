@@ -82,6 +82,8 @@ pub const COMMANDS: &[&str] = &[
     "set_reminder_prefs",
     "reminder_plan",
     "test_reminder",
+    "lock_screen_hidden",
+    "set_lock_screen_hidden",
     "export",
     "import",
     "climate_lookup",
@@ -449,11 +451,19 @@ impl Api {
             }
             "reminder_plan" => {
                 let a: PlanArgs = args(a)?;
-                ok(self.reminder_plan(a.horizon_days)?)
+                ok(self.scheduled_reminders(a.horizon_days)?)
             }
             "test_reminder" => {
                 let a: TestReminderArgs = args(a)?;
-                ok(self.test_reminder(a)?)
+                let r = self.test_reminder(a)?;
+                ok(self.for_this_device(r)?)
+            }
+            "lock_screen_hidden" => ok(self.lock_screen_hidden()?),
+            "set_lock_screen_hidden" => {
+                let a: HiddenArgs = args(a)?;
+                self.store
+                    .set_meta(LOCK_SCREEN_HIDDEN, if a.hidden { "1" } else { "0" })?;
+                ok(self.lock_screen_hidden()?)
             }
             "export" => {
                 let e = export::export(&self.store)?;
@@ -1537,6 +1547,31 @@ impl Api {
         Ok(out)
     }
 
+    /// [`Api::reminder_plan`] as the phone schedules it: with what each
+    /// reminder may show on the lock screen on this device.
+    pub fn scheduled_reminders(
+        &self,
+        horizon_days: Option<i64>,
+    ) -> Result<Vec<ScheduledReminderOut>, ApiError> {
+        let hidden = self.lock_screen_hidden()?;
+        Ok(self
+            .reminder_plan(horizon_days)?
+            .into_iter()
+            .map(|r| lock_screen(r, hidden))
+            .collect())
+    }
+
+    fn for_this_device(&self, r: ReminderOut) -> Result<ScheduledReminderOut, ApiError> {
+        Ok(lock_screen(r, self.lock_screen_hidden()?))
+    }
+
+    /// "Hide reminder details on the lock screen": kept on this device
+    /// only (never synced or exported), off unless switched on (the
+    /// owner's decision of 2026-11-29).
+    pub fn lock_screen_hidden(&self) -> Result<bool, ApiError> {
+        Ok(self.store.meta(LOCK_SCREEN_HIDDEN)?.as_deref() == Some("1"))
+    }
+
     /// A reminder for a real task a few seconds from now, so people (and the
     /// Phase 2 proof) can check that notifications and their buttons work.
     fn test_reminder(&self, a: TestReminderArgs) -> Result<ReminderOut, ApiError> {
@@ -1577,6 +1612,29 @@ impl Api {
             body,
             open: None,
         })
+    }
+}
+
+/// Device-only setting (in `meta`, which is neither synced nor exported).
+const LOCK_SCREEN_HIDDEN: &str = "reminders_lock_screen_hidden";
+
+/// The words a hidden reminder shows where anyone can see the phone: no
+/// task, thing or place.
+pub const LOCK_SCREEN_TITLE: &str = "Housewright";
+pub const LOCK_SCREEN_BODY: &str = "A reminder is due. Open Housewright to see it.";
+
+#[derive(Deserialize)]
+struct HiddenArgs {
+    hidden: bool,
+}
+
+fn lock_screen(reminder: ReminderOut, hidden: bool) -> ScheduledReminderOut {
+    ScheduledReminderOut {
+        reminder,
+        public: hidden.then(|| LockScreenText {
+            title: LOCK_SCREEN_TITLE.into(),
+            body: LOCK_SCREEN_BODY.into(),
+        }),
     }
 }
 

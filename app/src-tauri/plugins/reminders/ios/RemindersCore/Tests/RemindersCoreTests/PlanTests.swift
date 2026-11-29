@@ -32,6 +32,30 @@ final class PlanTests: XCTestCase {
         XCTAssertEqual(Plan.category(for: plan[1]), Plan.noticeCategory)
     }
 
+    /// "Hide reminder details on the lock screen": the core sends the plain
+    /// line; iOS shows only that, everywhere. Without it nothing changes.
+    func testHiddenDetailsShowOnlyThePlainLine() throws {
+        let json = """
+            [{"task_id":"t1","kind":"due","at_ms":1800000060000,"title":"Clean the dryer vent","body":"Laundry room.",
+              "public":{"title":"Housewright","body":"A reminder is due. Open Housewright to see it."}},
+             {"task_id":"t2","kind":"due","at_ms":1800000060000,"title":"Clean the dryer vent","body":"Laundry room."}]
+            """
+        let array = try JSONSerialization.jsonObject(with: Data(json.utf8)) as! [Any]
+        let plan = Plan.parse(array)
+        XCTAssertTrue(plan[0].hidesDetails)
+        XCTAssertEqual(plan[0].displayTitle, "Housewright")
+        XCTAssertEqual(plan[0].displayBody, "A reminder is due. Open Housewright to see it.")
+        // The buttons still know the task.
+        XCTAssertEqual(plan[0].userInfo["taskId"] as? String, "t1")
+        XCTAssertEqual(Plan.category(for: plan[0]), Plan.taskCategory)
+        XCTAssertFalse(plan[1].hidesDetails)
+        XCTAssertEqual(plan[1].displayTitle, "Clean the dryer vent")
+        XCTAssertEqual(plan[1].displayBody, "Laundry room.")
+        var t = plan[0]
+        t.test = true
+        XCTAssertEqual(t.displayTitle, "Test: Housewright")
+    }
+
     func testANoticeWithoutALinkIsATask() {
         XCTAssertFalse(r("w", 5, kind: "notice", open: nil).isNotice)
         XCTAssertFalse(r("w", 5, kind: "notice", open: "").isNotice)

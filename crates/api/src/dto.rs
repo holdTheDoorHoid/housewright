@@ -498,6 +498,28 @@ pub struct ReminderOut {
     pub open: Option<String>,
 }
 
+/// What a reminder may show where anyone holding the phone can see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LockScreenText {
+    pub title: String,
+    pub body: String,
+}
+
+/// A reminder as the phone schedules it (`reminder_plan`, `test_reminder`).
+#[derive(Clone, Debug, Serialize)]
+pub struct ScheduledReminderOut {
+    #[serde(flatten)]
+    pub reminder: ReminderOut,
+    /// Set when this device hides reminder details on the lock screen (the
+    /// owner's decision of 2026-11-29; off by default): the only text that
+    /// may be shown there. Android hides the reminder from the secure lock
+    /// screen; iOS, which cannot do that per app, shows this text instead
+    /// of the details everywhere. Absent: the reminder shows in full, as
+    /// before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public: Option<LockScreenText>,
+}
+
 impl From<PlannedReminder> for ReminderOut {
     fn from(r: PlannedReminder) -> Self {
         Self {

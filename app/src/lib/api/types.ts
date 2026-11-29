@@ -749,6 +749,8 @@ export interface Reminder {
   body: string;
   /** A notice opens this (`item/<id>`, `contractor/<id>`). */
   open?: string;
+  /** Set when this device hides reminder details on the lock screen: the only text shown there. */
+  public?: { title: string; body: string };
 }
 
 /** Answers to the home questions (core `Profile` without its id). Absent = not sure. */
@@ -971,6 +973,9 @@ export interface Commands {
   set_reminder_prefs: [{ member_id?: string; prefs: ReminderPrefs }, Member];
   reminder_plan: [{ horizon_days?: number }, Reminder[]];
   test_reminder: [{ task_id?: string; in_seconds?: number }, Reminder];
+  /** "Hide reminder details on the lock screen" (this device only; off by default). */
+  lock_screen_hidden: [None, boolean];
+  set_lock_screen_hidden: [{ hidden: boolean }, boolean];
   export: [None, { filename: string; json: string }];
   import: [{ json: string }, Status];
   climate_lookup: [{ zip: string }, ClimateInfo | null];
@@ -1879,6 +1884,8 @@ export const COMMANDS: Command[] = [
   'set_reminder_prefs',
   'reminder_plan',
   'test_reminder',
+  'lock_screen_hidden',
+  'set_lock_screen_hidden',
   'export',
   'import',
   'climate_lookup',

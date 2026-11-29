@@ -104,6 +104,26 @@
     }
   }
 
+  // Hide reminder details on the lock screen: this device only, off by
+  // default (owner decision 2026-11-29). Offered only on phones.
+  const lockHelp = reminders().lockScreenHelp();
+  let lockHidden = $state(false);
+  if (lockHelp)
+    call('lock_screen_hidden')
+      .then((h) => (lockHidden = h))
+      .catch(() => {});
+  async function setLockHidden(e: Event) {
+    const want = (e.currentTarget as HTMLInputElement).checked;
+    try {
+      lockHidden = await call('set_lock_screen_hidden', { hidden: want });
+      // Reminders already planned pick it up now.
+      resync();
+    } catch (err) {
+      lockHidden = !want;
+      toast({ text: errorText(err) });
+    }
+  }
+
   async function allow() {
     permission = await reminders().request();
     if (permission === 'granted') planned = await reminders().sync();
@@ -168,6 +188,14 @@
   {/if}
   {#if permission !== 'unsupported'}
     <p><button onclick={tryOne}>Try a reminder now</button></p>
+  {/if}
+  {#if lockHelp}
+    <div class="card">
+      <label class="check"
+        ><input type="checkbox" checked={lockHidden} onchange={setLockHidden} /> Hide reminder details on the lock screen</label
+      >
+      <p class="muted small">{lockHelp}</p>
+    </div>
   {/if}
 
   <form onsubmit={savePrefs} class="card">
