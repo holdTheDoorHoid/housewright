@@ -2224,7 +2224,7 @@ dependencies = [
 name = "housewright-api"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "housewright-binder",
  "housewright-core",
@@ -2242,7 +2242,7 @@ name = "housewright-app"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "base64 0.22.1",
+ "base64 0.23.1",
  "housewright-api",
  "housewright-core",
  "housewright-media",
@@ -2278,7 +2278,7 @@ dependencies = [
 name = "housewright-core"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "housewright-plan",
  "housewright-recalls",

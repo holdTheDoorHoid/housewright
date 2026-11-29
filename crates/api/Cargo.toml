@@ -17,7 +17,7 @@ housewright-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 
 [build-dependencies]
 # Packs the vendored appliance library (library/) into one compressed
