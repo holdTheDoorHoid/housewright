@@ -141,6 +141,10 @@ pub struct LimitsConfig {
     /// Sign-in e-mails by the whole service in a UTC day; reaching it
     /// logs an alert. High enough that a few networks cannot use it up.
     pub daily_signin_mail: u32,
+    /// Sign-in e-mails one network (IPv6 /48, IPv4 /24) may cause in a UTC
+    /// day, to all mailboxes together (review HO-7): one network cannot
+    /// use up the service's day.
+    pub signin_mail_per_network_day: u32,
     /// Reminders sent to one destination in a UTC day; past it the rest of
     /// that day's are dropped (review HO-3). A home's own schedule never
     /// comes near it.
@@ -181,6 +185,7 @@ impl Default for LimitsConfig {
             signin_mail_per_mailbox_hour: 10,
             signin_mail_per_mailbox_day: 30,
             daily_signin_mail: 50_000,
+            signin_mail_per_network_day: 200,
             reminders_per_destination_day: 50,
             reminders_per_household_day: 200,
             daily_reminder_mail: 20_000,

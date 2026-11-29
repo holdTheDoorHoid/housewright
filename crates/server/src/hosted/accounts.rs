@@ -54,6 +54,27 @@ fn hosted(s: &AppState) -> R<&Hosted> {
     s.hosted().ok_or_else(ApiErr::not_found)
 }
 
+/// Sign-in requests must say they are JSON (review HO-7). A web page can
+/// send a "simple" cross-origin request (a form's content types) without
+/// asking the browser first; one that says `application/json` needs a
+/// preflight, which CORS answers only for the app's own origins.
+fn require_json(headers: &HeaderMap) -> R<()> {
+    let ok = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiErr::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "json_only",
+            "send this request as application/json",
+        ))
+    }
+}
+
 fn json<T: DeserializeOwned>(body: &[u8]) -> R<T> {
     serde_json::from_slice(body).map_err(|e| ApiErr::bad(format!("bad request body: {e}")))
 }
@@ -140,8 +161,10 @@ fn same(a: &str, b: &str) -> bool {
 pub async fn signin_start(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninStarted>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         let req: SigninStart = json(&body)?;
@@ -191,6 +214,8 @@ pub async fn signin_start(
                 (format!("mail:{mailbox}:{net}:{hour}"), MAILS_PER_SOURCE_HOUR),
                 (format!("mailh:{mailbox}:{hour}"), lim.signin_mail_per_mailbox_hour),
                 (format!("maild:{mailbox}"), lim.signin_mail_per_mailbox_day),
+                // One network's share of the day (review HO-7).
+                (format!("netd:{net}"), lim.signin_mail_per_network_day),
                 ("svc:signin_mail".to_string(), lim.daily_signin_mail),
             ];
             let mut taken: Vec<&str> = Vec::new();
@@ -319,8 +344,10 @@ fn pending_by_token(h: &Hosted, token: &str, now: u64) -> R<(String, String, i64
 pub async fn signin_look(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninLook>> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninToken = json(&body)?;
@@ -330,7 +357,13 @@ pub async fn signin_look(
 
 /// `POST /v1/account/signin/confirm`: the person typed the number their
 /// device shows (D-225). Three wrong numbers end the sign-in.
-pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+pub async fn signin_confirm(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninConfirm = json(&body)?;
@@ -372,7 +405,13 @@ pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes
 
 /// `POST /v1/account/signin/cancel`: "This was not me". The link and the
 /// code stop working at once (review M4).
-pub async fn signin_cancel(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+pub async fn signin_cancel(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninToken = json(&body)?;
@@ -448,8 +487,10 @@ fn check_poll(h: &Hosted, req: &SigninPoll, now: u64) -> R<(String, i64, String)
 pub async fn signin_poll(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninState>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         s.limit("signin-poll", &ip.0)?;
@@ -478,8 +519,10 @@ pub async fn signin_poll(
 pub async fn signin_code(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninState>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         s.limit("signin-poll", &ip.0)?;

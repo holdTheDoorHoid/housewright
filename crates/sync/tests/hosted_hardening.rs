@@ -786,3 +786,103 @@ fn ho5_a_nearly_full_disk_refuses_trials_first() {
         .expect("space again: the trial's change goes up");
     assert_eq!(t.room_name(1).as_deref(), Some("Kitchen"));
 }
+
+// -- HO-7 ----------------------------------------------------------------------
+
+/// One /48 cannot use up the service's daily sign-in mail.
+#[test]
+fn ho7_one_network_cannot_use_up_the_days_sign_in_mail() {
+    // Scaled down (each start is a few database writes): a day of 100
+    // e-mails, of which one network may cause 20.
+    let lab = Lab::hosted("ho7-net", |c| {
+        c.limits.daily_signin_mail = 100;
+        c.limits.signin_mail_per_network_day = 20;
+    });
+    behind_proxy(&lab);
+    for n in 0..20u32 {
+        for k in 0..5 {
+            let ip = format!("2001:db8:7:{n:x}::1");
+            let r = post_from(
+                &lab,
+                &ip,
+                "/v1/account/signin",
+                json!({ "email": format!("x{n}-{k}@example.org") }),
+            );
+            assert_eq!(r.status, 200);
+        }
+    }
+    let sent = lab
+        .outbox()
+        .items()
+        .iter()
+        .filter(|i| i.kind == "email")
+        .count();
+    assert_eq!(sent, 20, "the network's share of the day");
+    let r = post_from(
+        &lab,
+        "198.51.100.9",
+        "/v1/account/signin",
+        json!({"email": "real@example.org"}),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(emails_to(&lab, "real@example.org").len(), 1);
+}
+
+/// Sign-in starts must be JSON (a web page cannot send one without the
+/// browser asking first), and the browser asks only for the app's own
+/// origins.
+#[test]
+fn ho7_web_pages_cannot_start_sign_ins() {
+    let lab = Lab::hosted("ho7-cors", |_| {});
+    let body = br#"{"email":"pat@example.org"}"#;
+    for ct in [
+        None,
+        Some("text/plain"),
+        Some("application/x-www-form-urlencoded"),
+    ] {
+        let h: Vec<(&str, &str)> = ct.map(|c| ("content-type", c)).into_iter().collect();
+        let r = bare(&lab, "POST", "/v1/account/signin", &h, body);
+        assert_eq!(r.status, 415, "{ct:?}");
+        assert_eq!(code(&r), "json_only");
+    }
+    assert!(emails_to(&lab, "pat@example.org").is_empty());
+    let preflight = |origin: &str| {
+        bare(
+            &lab,
+            "OPTIONS",
+            "/v1/account/signin",
+            &[
+                ("origin", origin),
+                ("access-control-request-method", "POST"),
+                ("access-control-request-headers", "content-type"),
+            ],
+            b"",
+        )
+    };
+    let allowed = |r: &HttpResponse| {
+        r.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("access-control-allow-origin"))
+    };
+    assert!(!allowed(&preflight("https://evil.example")));
+    for ok in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://127.0.0.1:1",
+    ] {
+        assert!(allowed(&preflight(ok)), "{ok}");
+    }
+    // Other routes are unchanged.
+    let r = bare(
+        &lab,
+        "OPTIONS",
+        "/v1/account/signin/poll",
+        &[
+            ("origin", "https://evil.example"),
+            ("access-control-request-method", "POST"),
+        ],
+        b"",
+    );
+    assert!(allowed(&r));
+}

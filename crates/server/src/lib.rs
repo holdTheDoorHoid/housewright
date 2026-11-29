@@ -764,6 +764,31 @@ async fn server_time(
 /// page a person on the home network opens could fill the server. There
 /// only the origins in `--app-origin` may.
 fn cors_allows(cfg: &Config, origin: &HeaderValue, path: &str) -> bool {
+    // Hosted (review HO-7): starting a sign-in sends an e-mail to any
+    // address, so only the app's own origins may start one from a
+    // browser: the Tauri app's, the web app's (`--app-origin`) and the
+    // hosting page's own. Native requests carry no Origin and are not
+    // affected; every other route stays open as above.
+    if let Some(h) = &cfg.hosted
+        && path.trim_end_matches('/').ends_with("/v1/account/signin")
+    {
+        let o = origin.to_str().unwrap_or("");
+        let own = url::Url::parse(&h.cfg.public_url)
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default();
+        return [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(o))
+            || own.eq_ignore_ascii_case(o)
+            || cfg
+                .app_origins
+                .iter()
+                .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case(o));
+    }
     let open_registration = cfg.registration_token.is_none() && cfg.hosted.is_none();
     if !open_registration || !path.trim_end_matches('/').ends_with("/v1/spaces") {
         return true;
