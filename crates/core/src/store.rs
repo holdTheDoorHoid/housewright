@@ -442,26 +442,32 @@ impl Store {
     }
 
     /// Run `f` as one database transaction: every change it makes is written
-    /// together, or none is if it fails. Much faster than one transaction per
+    /// together, or none is if it fails (this device's clock and member go
+    /// back to what they were too). Much faster than one transaction per
     /// change where storage is slow (the browser's OPFS). Not nestable.
     pub fn batch<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         if self.in_batch {
             return f(self);
         }
+        let (hlc, author) = (self.hlc, self.author);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.in_batch = true;
         let out = f(self);
         self.in_batch = false;
-        match out {
-            Ok(v) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(v)
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
+        let out = match out {
+            Ok(v) => self
+                .conn
+                .execute_batch("COMMIT")
+                .map(|_| v)
+                .map_err(Error::from),
+            Err(e) => Err(e),
+        };
+        if out.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            self.hlc = hlc;
+            self.author = author;
         }
+        out
     }
 
     /// Create or update an ordinary (last-writer-wins) entity. Emits one op per
@@ -569,7 +575,7 @@ impl Store {
     pub fn apply_remote_ops(&mut self, ops: &[Op]) -> Result<ApplyReport> {
         let mut report = ApplyReport::default();
         let now = self.clock.now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Self::open_tx(&self.conn, self.in_batch)?;
         for op in ops {
             if op_problem(op).is_some() {
                 report.rejected += 1;
@@ -592,6 +598,16 @@ impl Store {
         Ok(report)
     }
 
+    /// A transaction for a merge, or the open [`Store::batch`] when inside
+    /// one (whose commit or rollback then decides).
+    fn open_tx(conn: &Connection, in_batch: bool) -> Result<Tx<'_>> {
+        Ok(if in_batch {
+            Tx::Batch(conn)
+        } else {
+            Tx::Own(conn.unchecked_transaction()?)
+        })
+    }
+
     /// Merge operations that came through sync. Like
     /// [`Store::apply_remote_ops`], plus:
     ///
@@ -606,7 +622,7 @@ impl Store {
         let mut report = ApplyReport::default();
         let now = self.clock.now_ms();
         let limit = reference_ms.saturating_add(MAX_CLOCK_AHEAD_MS);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Self::open_tx(&self.conn, self.in_batch)?;
         for op in ops {
             if op.hlc.wall_ms > limit {
                 report.too_far_ahead += 1;
@@ -1088,6 +1104,31 @@ fn store_data(conn: &Connection, table: &str, id: &str, data: &Map<String, Value
         params![id, serde_json::to_string(data)?],
     )?;
     Ok(())
+}
+
+/// Where a merge writes: its own transaction, or an open batch.
+enum Tx<'a> {
+    Own(rusqlite::Transaction<'a>),
+    Batch(&'a Connection),
+}
+
+impl std::ops::Deref for Tx<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Tx::Own(t) => t,
+            Tx::Batch(c) => c,
+        }
+    }
+}
+
+impl Tx<'_> {
+    fn commit(self) -> Result<()> {
+        if let Tx::Own(t) = self {
+            t.commit()?;
+        }
+        Ok(())
+    }
 }
 
 /// What applying one op did.

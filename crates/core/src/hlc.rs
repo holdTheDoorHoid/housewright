@@ -62,10 +62,16 @@ impl Hlc {
                 wall_ms: self.wall_ms,
                 counter: c,
             },
-            // Counter exhausted: borrow a millisecond.
-            None => Hlc {
-                wall_ms: self.wall_ms + 1,
-                counter: 0,
+            // Counter exhausted: borrow a millisecond. At the very end of
+            // time (only a forged clock gets there) the clock stays put
+            // rather than wrapping round to 1970 or panicking (review
+            // finding CO-6).
+            None => match self.wall_ms.checked_add(1) {
+                Some(wall_ms) => Hlc {
+                    wall_ms,
+                    counter: 0,
+                },
+                None => self,
             },
         }
     }
@@ -201,6 +207,22 @@ mod tests {
                 counter: 0
             }
         );
+    }
+
+    #[test]
+    fn the_end_of_time_does_not_wrap_or_panic() {
+        let max = Hlc {
+            wall_ms: u64::MAX,
+            counter: u32::MAX,
+        };
+        assert_eq!(max.tick(0), max);
+        assert_eq!(max.tick(u64::MAX), max);
+        assert_eq!(Hlc::ZERO.observe(max, 5), max);
+        let near = Hlc {
+            wall_ms: u64::MAX,
+            counter: 3,
+        };
+        assert!(near.tick(1) > near);
     }
 
     proptest! {

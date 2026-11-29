@@ -258,7 +258,9 @@ fn we1_html_attachment_in_an_imported_file_never_lands() {
         vec![serde_json::from_value(json!({"id": id, "data": v})).unwrap()],
     );
     let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
-    let _ = export::import(&mut fresh, &e, None);
+    // The rest of the file imports; the record is left out (CO-6).
+    let r = export::import(&mut fresh, &e, None).unwrap();
+    assert_eq!(r.refused, 1);
     assert!(fresh.list::<Attachment>().unwrap().is_empty());
     assert!(fresh.raw(EntityKind::Attachment, &id).unwrap().is_none());
 
@@ -383,4 +385,98 @@ fn co5_zip_bombs_are_refused() {
     let err = backup::restore(&mut fresh, &mut MemoryBlobs::default(), &z).unwrap_err();
     assert!(err.to_string().contains("far larger"), "{err}");
     assert!(fresh.meta("household_id").unwrap().is_none());
+}
+
+/// CO-6: an import that fails part way leaves the database empty, so the
+/// person can try another file; nothing of the failed one remains.
+#[test]
+fn co6_failed_import_is_rolled_back() {
+    let (mut s, _) = household_store();
+    s.put(&Room {
+        id: housewright_core::ids::RoomId::new(),
+        property: housewright_core::ids::PropertyId::new(),
+        floor: None,
+        name: "Kitchen".into(),
+        outline: None,
+    })
+    .unwrap();
+    let good = export::export(&s).unwrap();
+    // Hand-edited so that the history no longer matches the state.
+    let mut bad = good.clone();
+    let rooms = bad.entities.get_mut(&EntityKind::Room).unwrap();
+    rooms[0].data.insert("name".into(), json!("Edited by hand"));
+
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = export::import(&mut fresh, &bad, None).unwrap_err();
+    assert!(err.to_string().contains("does not reproduce"), "{err}");
+    assert!(fresh.meta("household_id").unwrap().is_none());
+    assert!(fresh.ops().unwrap().is_empty());
+    assert!(fresh.author().is_err());
+    assert_eq!(fresh.hlc(), Hlc::ZERO);
+
+    // Without history, a failure part way (a value nested too deeply in
+    // the last room) leaves nothing either.
+    let mut flat = good.clone();
+    flat.operations.clear();
+    let mut deep = flat.entities[&EntityKind::Room][0].clone();
+    deep.id = uuid::Uuid::now_v7().to_string();
+    deep.data.insert("junk".into(), nested(MAX_VALUE_DEPTH + 1));
+    flat.entities.get_mut(&EntityKind::Room).unwrap().push(deep);
+    assert!(export::import(&mut fresh, &flat, None).is_err());
+    assert!(fresh.meta("household_id").unwrap().is_none());
+    assert!(fresh.ops().unwrap().is_empty());
+
+    // And the right file still imports into the same database.
+    let r = export::import(&mut fresh, &good, None).unwrap();
+    assert_eq!(r.refused, 0);
+    assert_eq!(
+        fresh.snapshot().unwrap().entities,
+        s.snapshot().unwrap().entities
+    );
+}
+
+/// CO-6: a change in a file dated at the end of time is left out, so this
+/// device's clock is not dragged there (the next edit used to wrap or
+/// panic), and a file that says it was written in the future is refused.
+#[test]
+fn co6_imported_clocks_are_checked_against_the_file() {
+    let (s, h) = household_store();
+    let mut e = export::export(&s).unwrap();
+    let mut forged = remote(
+        EntityKind::Household,
+        &h.id.to_string(),
+        "name",
+        json!("Forged"),
+    );
+    forged.hlc = "ffffffffffffffff.ffffffff".parse().unwrap();
+    e.operations.push(forged);
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let r = export::import(&mut fresh, &e, None).unwrap();
+    assert_eq!(r.refused, 1);
+    assert_eq!(fresh.household().unwrap().name, "Home");
+    assert!(fresh.hlc().wall_ms <= NOW_MS + housewright_core::store::MAX_CLOCK_AHEAD_MS);
+    let mut hh = fresh.household().unwrap();
+    hh.name = "Renamed".into();
+    fresh.put(&hh).unwrap();
+
+    // A whole file dated in 2100.
+    let mut e = export::export(&s).unwrap();
+    e.exported_at = "2100-01-01T00:00:00Z".parse().unwrap();
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let err = export::import(&mut fresh, &e, None).unwrap_err();
+    assert!(err.to_string().contains("in the future"), "{err}");
+    assert!(fresh.meta("household_id").unwrap().is_none());
+}
+
+/// CO-6: a device whose clock was set back after changes were made still
+/// writes a file its own import accepts.
+#[test]
+fn co6_export_after_the_clock_went_back_imports() {
+    let clock = ManualClock::new(NOW_MS + 3_600_000);
+    let mut s = Store::open_in_memory(Box::new(clock.clone())).unwrap();
+    s.init_household("Home", "Alex", "UTC").unwrap();
+    clock.set(NOW_MS);
+    let e = export::export(&s).unwrap();
+    let mut fresh = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    assert_eq!(export::import(&mut fresh, &e, None).unwrap().refused, 0);
 }
