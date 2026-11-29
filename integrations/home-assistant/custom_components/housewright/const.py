@@ -6,6 +6,10 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "housewright"
+# Home Assistant events for automations (D-317): a task became due, a task
+# was marked done (here, in the app, or on any other device).
+EVENT_TASK_DUE: Final = "housewright_task_due"
+EVENT_TASK_DONE: Final = "housewright_task_done"
 
 CONF_TOKEN: Final = "token"
 CONF_SCAN_INTERVAL: Final = "scan_interval"

@@ -72,7 +72,7 @@
 </script>
 
 <section aria-labelledby="props-h">
-  <p><a href="#/home">← Home</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="props-h">Properties and units</h1>
   {#if error}
     <p role="alert">{error}</p>

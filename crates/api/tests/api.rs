@@ -413,6 +413,37 @@ fn a_bad_time_zone_does_not_stop_the_calendar_file() {
 }
 
 #[test]
+fn when_home_assistant_reminds_the_app_plans_no_task_reminders() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let tasks = |p: &Value| {
+        p.as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] != "notice")
+            .count()
+    };
+    let before = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert!(tasks(&before) > 0);
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"via_home_assistant": true}}),
+    );
+    let after = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert_eq!(tasks(&after), 0, "{after:#}");
+    assert!(
+        !after.to_string().contains("digest:"),
+        "no weekly list either"
+    );
+}
+
+#[test]
 fn a_helper_hears_about_other_peoples_waiting_tasks() {
     // D-314: family who help from afar.
     use housewright_core::ids::MemberId;

@@ -69,3 +69,12 @@ export function monthYear(d: DateStr | null | undefined): string {
   if (!d || d.length < 7) return '';
   return `${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
 }
+
+/** "9 years old", "1 year old", "under a year old": whole years from a
+ * date to today, as the handover binder prints it (D-319). */
+export function ageText(from: DateStr, today: DateStr = todayStr()): string {
+  let y = +today.slice(0, 4) - +from.slice(0, 4);
+  if (today.slice(5) < from.slice(5)) y -= 1;
+  if (y <= 0) return 'under a year old';
+  return y === 1 ? '1 year old' : `${y} years old`;
+}

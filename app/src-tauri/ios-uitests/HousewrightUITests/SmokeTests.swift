@@ -107,11 +107,15 @@ final class SmokeTests: XCTestCase {
         shot("03-starting-plan")
 
         app.links["Go to Today"].firstMatch.tap()
-        let settings = app.links["Settings"].firstMatch
-        waitFor(settings, "the tab bar")
+        // Four areas (D-313): settings are under More.
+        let more = app.links["More"].firstMatch
+        waitFor(more, "the tab bar")
         shot("04-today")
 
         // Permission is asked here, when reminders are set up, not at launch.
+        more.tap()
+        let settings = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "Reminders, calendar and settings")).firstMatch
+        waitFor(settings, "the settings link under More")
         settings.tap()
         let allow = app.buttons["Allow reminders"].firstMatch
         waitFor(allow, "Allow reminders")
@@ -189,10 +193,12 @@ final class SmokeTests: XCTestCase {
     /// The binder PDF opens in Quick Look (view_file, D-240).
     func test03BinderOpensInQuickLook() throws {
         app.activate()
-        let home = app.links["Home"].firstMatch
-        waitFor(home, "the tab bar")
-        home.tap()
-        let binderLink = app.links["House binder"].firstMatch
+        // Four areas (D-313): the binder is under More.
+        let more = app.links["More"].firstMatch
+        waitFor(more, "the tab bar")
+        more.tap()
+        // The row also shows a hint ("Print"), so its label starts with the name.
+        let binderLink = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "House binder")).firstMatch
         waitFor(binderLink, "the House binder link")
         binderLink.tap()
         let print = app.buttons["Print the whole binder"].firstMatch

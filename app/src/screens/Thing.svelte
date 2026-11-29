@@ -4,7 +4,7 @@
   import { app, go, refresh, toast } from '../lib/state.svelte';
   import { errorText, markDone } from '../lib/actions';
   import { resync } from '../lib/reminders';
-  import { dueText, when, shortDate } from '../lib/format';
+  import { dueText, when, shortDate, ageText } from '../lib/format';
   import { openExternal } from '../lib/links';
   import { holdSecureScreen } from '../lib/secure-screen';
   import { money } from '../lib/money';
@@ -157,7 +157,7 @@
         {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{:else if d.serial_sensitive}
           <dt>Serial</dt><dd>{#if revealed.serial}{revealed.serial}{:else}<button class="quiet reveal" onclick={() => reveal('serial')}>Hidden · Reveal</button>{/if}</dd>
         {/if}
-        {#if d.installed}<dt>Installed</dt><dd>{d.installed}</dd>{/if}
+        {#if d.installed}<dt>Installed</dt><dd>{shortDate(d.installed)} · {ageText(d.installed)}</dd>{/if}
         {#if d.purchased}<dt>Bought</dt><dd>{d.purchased}</dd>{/if}
         {#if d.price}<dt>Price paid</dt><dd>{money(d.price.minor, d.price.currency)}</dd>{/if}
         {#if d.value}<dt>Worth now</dt><dd>{money(d.value.minor, d.value.currency)} <span class="small muted">(your estimate)</span></dd>{/if}
