@@ -1,0 +1,4 @@
+# Code owners. Takes effect only when a branch ruleset on main turns on
+# "Require review from Code Owners" (owner setting; see
+# docs/security-reviews/2026-11-29-fixes/ci-supply.md).
+* @holdTheDoorHoid
