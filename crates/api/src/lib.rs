@@ -783,9 +783,8 @@ impl Api {
         let me = self.store.author()?;
         let now = self.store.now();
         let scope = self.scope()?;
-        let ranked: Vec<(Task, TaskStatus)> = self
-            .store
-            .ranked_tasks(me, now, true)?
+        let (ranked, skipped_tasks) = self.store.ranked_tasks_counted(me, now, true)?;
+        let ranked: Vec<(Task, TaskStatus)> = ranked
             .into_iter()
             .filter(|(t, _)| Self::in_scope(scope, t.property))
             .collect();
@@ -863,6 +862,7 @@ impl Api {
             welcome_back,
             active_count: active,
             suggested_count: suggested,
+            skipped_tasks,
         })
     }
 

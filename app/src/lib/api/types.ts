@@ -118,6 +118,8 @@ export interface Today {
   recall_matches: number;
   /** Things with no model recorded that share a brand and kind with a recall (quiet cards). */
   recall_quiet: number;
+  /** Tasks left off because their status could not be worked out. */
+  skipped_tasks: number;
 }
 
 export interface CompletionInfo {

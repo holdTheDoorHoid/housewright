@@ -267,6 +267,10 @@ pub struct TodayOut {
     /// Things with no model that share a brand and kind with a recall
     /// (one quiet card each, D-153).
     pub recall_quiet: usize,
+    /// Tasks left off because their status could not be worked out
+    /// (review finding CO-1; counted over every property, switched on or
+    /// not).
+    pub skipped_tasks: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]

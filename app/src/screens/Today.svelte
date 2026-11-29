@@ -143,6 +143,13 @@
         <a href="#/suggested">See everything we suggested</a>
       </p>
     {/if}
+    {#if today.skipped_tasks > 0}
+      <p class="muted small" data-testid="skipped-tasks">
+        {today.skipped_tasks === 1 ? '1 task' : `${today.skipped_tasks} tasks`} could not be shown because part of
+        {today.skipped_tasks === 1 ? 'its record' : 'their records'} could not be read. Everything else here is
+        up to date.
+      </p>
+    {/if}
   {/if}
 </section>
 
