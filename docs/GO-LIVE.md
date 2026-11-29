@@ -68,6 +68,17 @@ legal entity, so it comes before any of them.
   as `secrets/paddle-webhook-secret`.
 - [ ] Create an API key (sandbox) as `secrets/paddle-api-key`.
 - [ ] Turn on the customer portal (cancel, update card, invoices).
+- [ ] Do **not** configure Paddle trials on the plan prices: hosting's trial
+  needs no card, and the server never treats a Paddle `trialing`
+  subscription as paid (D-223).
+- [ ] The default payment link: if it is on the seller's own domain (not a
+  `paddle.com` / `paddle.io` host), build the apps with
+  `HW_OPEN_HOSTS=<that host>` so the app will open it (D-226; the app
+  opens only the hosting server and Paddle's own checkout and portal
+  hosts).
+- [ ] Client-side Paddle.js is not used: checkouts are created by the
+  server, which records each one's transaction id; subscription and top-up
+  events are honoured only for those ids (D-223).
 - [ ] After the full test on the sandbox (step 13): repeat in **live**
   and set `environment = "live"`.
 
@@ -79,6 +90,12 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   message stream `outbound`.
 - [ ] Verify the sending domain (DKIM, Return-Path DNS records).
 - [ ] Server API token as `secrets/postmark-token`.
+- [ ] Set the message stream's **content retention to the shortest
+  Postmark allows**, and say in the privacy policy how long Postmark keeps
+  message bodies (titles) and recipients (review L6).
+- [ ] Postmark's sending limits and bounce alerts: the server caps
+  confirmation e-mails service-wide (`[limits] daily_code_mail`) and per
+  recipient (D-224).
 
 ## 7. Twilio (texts, D-210)
 
@@ -86,12 +103,32 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   ("account notifications"), then a Messaging Service with a US number.
   Fills `{{TWILIO_ACCOUNT_SID}}`, `{{TWILIO_MESSAGING_SERVICE_SID}}`.
 - [ ] Auth token as `secrets/twilio-auth-token`.
-- [ ] Set a monthly spending limit in Twilio as a second guard (the
-  server already caps texts per household, D-208).
+- [ ] **Messaging geo-permissions: United States only** (Console,
+  Messaging, Settings, Geo permissions; untick everything else, including
+  Canada and the Caribbean). The server already accepts only area codes of
+  the 50 states and DC (D-222); this is the second lock.
+- [ ] **SMS pumping protection** on (Twilio's fraud guard for artificial
+  traffic) and a **monthly spending limit with an alert** at about what
+  `[limits] daily_texts` allows (default 2,000 a day). The server never
+  sends past its own ceilings (D-222); the provider's limit is the brake
+  if anything goes wrong.
 
 ## 8. Anthropic (AI label reading, D-211)
 
-- [ ] An Anthropic API account for the business, with a spending limit.
+- [ ] An Anthropic API account for the business, with a **monthly spend
+  limit and an alert** (Console, Limits). The server's own ceiling is
+  `[limits] daily_labels` (default 1,000 a day, D-222); set the provider
+  limit at or below what that would cost.
+- [ ] **Choose the model (Q-44).** It is a setting, `[claude] model` in
+  `hosted.toml`; the build uses `claude-opus-5-5`. Cost per label photo
+  (about 1,500 input and 300 output tokens):
+
+  | Model | Input / output per million tokens | Per photo | 30 photos (a household's month) | 1,000 (the daily ceiling) |
+  |---|---|---|---|---|
+  | `claude-opus-5-5` | $4 / $20 | about $0.012 | about $0.36 | about $12 |
+  | `claude-haiku-5-5` | $0.10 / $0.50 | about $0.0003 | about $0.01 | about $0.30 |
+
+  Prices from Anthropic's published list as of 2026-11; check them again.
 - [ ] Decide Q-50 (zero data retention) and ask for it if wanted.
 - [ ] An API key used only by this server, as `secrets/anthropic-api-key`.
   Fills `{{ANTHROPIC_RETENTION_TERMS}}` in the privacy policy.
@@ -99,8 +136,14 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
 ## 9. Hetzner and Backblaze (D-202, D-219)
 
 - [ ] Backblaze B2: a private bucket `{{B2_BUCKET}}` in a US region
-  (`{{B2_REGION}}`), and an application key limited to that bucket
-  (`{{B2_KEY_ID}}`, `{{B2_APPLICATION_KEY}}`) in `/etc/housewright/backup.env`.
+  (`{{B2_REGION}}`), with **Object Lock** (or at least a lifecycle rule
+  "keep prior versions for 30 days").
+- [ ] **Two keys** (review L5, D-227):
+  - for the server, in `/etc/housewright/backup.env` (`{{B2_KEY_ID}}`,
+    `{{B2_APPLICATION_KEY}}`): limited to the bucket, with `listBuckets`,
+    `listFiles`, `readFiles`, `writeFiles` and **no `deleteFiles`**. It
+    can add backups and hide restic's lock files, never destroy a version;
+  - for pruning, kept **only on the owner's machine**: with `deleteFiles`.
 - [ ] A restic repository password (long, random) as
   `secrets/restic-password`, **and a copy kept offline**: without it the
   backups cannot be read.
@@ -116,13 +159,33 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   `/etc/housewright/hosted.toml`, the secrets into
   `/etc/housewright/secrets/` (root, 0600).
 
+### Pruning backups (from the owner's machine, monthly)
+
+The server only ever adds backups. Old snapshots are removed from the
+owner's own machine, with the pruning key and the restic password (both
+offline secrets):
+
+```sh
+export RESTIC_REPOSITORY=s3:https://s3.{{B2_REGION}}.backblazeb2.com/{{B2_BUCKET}}
+export AWS_ACCESS_KEY_ID=<pruning key id> AWS_SECRET_ACCESS_KEY=<pruning key>
+restic forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
+```
+
+With that schedule the oldest copy is up to about 4 months old, so a
+deleted household's ciphertext is gone from backups within about 120 days
+(Q-48; the privacy policy says so).
+
 ## 10. The tenant page release key (D-216, Q-51)
 
 - [ ] On an offline machine: `housewright-server release-key --out page-release.key`.
   It prints the public key. Keep the key file offline (and a backup).
 - [ ] Put the public key in `TRUSTED_RELEASE_KEYS`
   (`crates/crypto/src/page.rs`) and release the apps.
-- [ ] For each server release: `housewright-server page-release --sign-key page-release.key > page-release.json`,
+- [ ] Every change to `crates/server/page/` raises `PAGE_RELEASE` (and
+  `PAGE_RELEASE_DIGEST`) in `crates/crypto/src/page.rs`; a test fails until
+  it does. Release numbers only go up: apps refuse a signed release older
+  than their own or than the newest they have accepted (D-216, review N5).
+- [ ] For each server release: `housewright-server page-release --sign-key page-release.key --release <N> > page-release.json`,
   publish `page-release.json` beside the release (and in the repository
   under `docs/page-releases/`), copy it to `/etc/housewright/page-release.json`
   and set `page_release_file` in `hosted.toml`. The server refuses to
@@ -197,7 +260,8 @@ snapshot: a new one would stop every browser's push reminders.
 | Twilio auth token | `/etc/housewright/secrets/twilio-auth-token` | 7 |
 | Anthropic API key | `/etc/housewright/secrets/anthropic-api-key` | 8 |
 | B2 application key | `/etc/housewright/backup.env` | 9 |
-| restic repository password | `/etc/housewright/secrets/restic-password`, and offline | 9 |
+| restic repository password | `/etc/housewright/secrets/restic-password`, **and offline** (needed to restore and to prune) | 9 |
+| B2 pruning key (with `deleteFiles`) | the owner's machine only, never the server | 9 |
 | Tenant page release key | offline only | 10 |
 | VAPID key | made by the server in `/var/lib/housewright/vapid-key`; in backups | 11 |
 | SSH key | the owner's machine | 9 |

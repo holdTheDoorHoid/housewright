@@ -767,6 +767,15 @@ owner must create and decide, in order, in [GO-LIVE.md](GO-LIVE.md)):
   `{{SELLER_NAME}}` placeholders, served by the hosted server at
   `/legal/privacy` and `/legal/terms`.
 
+Independent security review (2026-11-28,
+[security-reviews/2026-11-28-phase11-review.md](security-reviews/2026-11-28-phase11-review.md)):
+"ship after fixes"; every finding (H1, H2, M1 to M5, L1 to L6, N1 to N9)
+fixed or documented with regression tests (D-221 to D-228; the review's
+"Fixes" section). Notably: texts and AI label reading are paid-plan only,
+US area codes only, service-wide daily ceilings, server-made checkouts,
+the sign-in number typed rather than e-mailed, a strict CSP on the web
+build, append-only backups.
+
 Verified (2026-11-28): `cargo fmt --all --check`; `cargo clippy --workspace
 --all-targets --locked -- -D warnings` and the WebAssembly clippy; `cargo
 test` for every workspace package (run package by package for disk space),

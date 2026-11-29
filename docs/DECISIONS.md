@@ -2192,6 +2192,93 @@ cloud-init file (docs/GO-LIVE.md).
 choices on the Sync screen (hosting, your own server, this device only);
 nothing in the app pushes people towards paying.
 
+## Phase 11 security review fixes (proposed 2026-11-28)
+
+From the independent review in
+[security-reviews/2026-11-28-phase11-review.md](security-reviews/2026-11-28-phase11-review.md)
+(its "Fixes" section maps every finding to its fix and test).
+
+**D-221 Texts and AI label reading come with a paid plan (Proposed;
+review H2).** Supersedes D-208's trial allowance (10 texts, 5 readings):
+the trial has e-mail and push reminders only. A trial costs nothing but an
+e-mail address, so anything in it that costs money per use could be
+farmed with throwaway addresses. Changes a Proposed decision; the Owner
+decisions D-200 and D-201 stand.
+
+**D-222 US numbers only, and service-wide daily ceilings (Proposed;
+review H2).** Refines D-210. Texts go only to area codes of the 50 states
+and DC (an allow-list in `crates/server/src/hosted/nanp.rs`, checked
+against the Canadian, Caribbean, territory and non-geographic codes);
+territories wait for Q-49. The whole service sends at most
+`[limits] daily_texts` texts and `daily_labels` AI readings a UTC day
+(2,000 and 1,000 by default); past a ceiling texts fall back to e-mail or
+push and label reading asks to type, as at a household's cap (D-200).
+Allowances and ceilings are reserved before the provider is called and
+given back if it fails, so concurrent requests cannot overspend.
+Provider-side spend limits and Twilio's US-only geo-permissions are go-live
+steps.
+
+**D-223 What a payment grants (Proposed; review M2, L3).** Checkouts are
+created by the server, which records each one's transaction id and what
+it is for. A subscription event is applied to the household that already
+has that subscription, else to the household whose checkout created it;
+the event's custom data never decides. It grants the plan only if its
+items hold exactly one of the plan prices (month or year); storage blocks
+only from the block price of the same period; top-ups only for a top-up
+checkout the server made. A Paddle `trialing` subscription is not paid. A
+second subscription for an already-paid household, or one for a deleted
+account, is cancelled at once; anything else unexpected is ignored and
+written to `billing_flags` for the operator. Cancelling and deleting ask
+Paddle when its answer disagrees with the server's record, so a stale
+record never blocks either.
+
+**D-224 Codes cannot be used to message strangers (Proposed; review M3).**
+A confirmation code goes to one address or number at most 3 times a UTC
+day, a household may add at most 10 reminder addresses a day (removed ones
+count), and the service sends at most `daily_code_mail` code e-mails a
+day. The counters live in `accounts.db` (keyed by a hash of the address),
+so removing and re-adding does not reset them.
+
+**D-225 Signing in: the number is typed, never printed (Proposed; review
+M4, M5).** Refines D-212. The app shows four digits; the e-mailed page
+asks for them, and the e-mail never contains them, so only the person
+holding the device that asked can finish a link sign-in. Three wrong
+numbers, or "This was not me", end the sign-in at once. A mailbox may have
+at most three unused, unexpired links waiting (counted in `accounts.db`,
+so it cannot be evicted; a used or expired link stops counting). Sign-in
+has no service-wide ceiling (a few addresses must not lock everyone out);
+per address (IPv6 per /64) and per mailbox limits remain. Creating a
+hosted household spends a rate-limit budget only for a wrong claim.
+
+**D-226 What the app will open, and the web app's CSP (Proposed; review
+H1).** The app opens only `https:`, `mailto:` and `tel:` links (and plain
+`http:` to this computer, for test servers); a server-supplied address
+must also be the hosting server's own origin or a Paddle checkout or
+portal host (plus `HW_OPEN_HOSTS`, set at build time for the seller's
+payment-link domain). The web build carries a strict Content Security
+Policy (own scripts only, WebAssembly allowed, no inline script, no
+plugins); the Tauri policy gains `script-src 'self'`, `object-src
+'none'`, `base-uri 'none'` and `form-action 'none'`. Plain-http links from
+data (a manufacturer page without https) are no longer opened.
+
+**D-227 Backups are append-only from the server (Proposed; review L5,
+N7).** Refines D-219. The server's B2 key cannot delete; the backup unit
+never prunes; old snapshots are removed monthly from the owner's machine
+with a separate key. The restic password is an offline secret too. The
+snapshot is written with `UMask=0077`.
+
+**D-228 Tenant page releases are numbered, and unchecked means no link
+(Proposed; review L1, N5).** Refines D-216. Each release has a number,
+signed with its digest; an app never accepts a signed release older than
+the page it was built with or than the newest it has accepted. A server is
+treated as hosted once it has ever said so, or when it is the app's own
+hosting address; the page is checked before every link on every server,
+and on a hosted server (or one that cannot be asked) a page that differs
+or cannot be fetched means no link. Push endpoints are parsed with a real
+URL parser and checked again at send time (review M1); reminders are taken
+only 61 days ahead (review N2); usage counts and sent reminders are pruned
+on schedule (review L2).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -2365,14 +2452,14 @@ nothing in the app pushes people towards paying.
   about twenty times cheaper and probably good enough for most labels.
   Choose, or ask for a small comparison on real label photos first.
 - **Q-45** Storage blocks (D-207): 50 GB for $2 a month or $20 a year?
-- **Q-46** Allowances and top-ups (D-208): 50 texts and 30 label
-  readings a month, 10 and 5 in the trial; top-ups of 100 texts for $3
+- **Q-46** Allowances and top-ups (D-208; none in the trial since D-221):
+  50 texts and 30 label readings a month; top-ups of 100 texts for $3
   and 50 readings for $2. Confirm, or set other numbers.
 - **Q-47** Refunds: Paddle, as merchant of record, has its own refund
   rules. Offer refunds for the unused part of a yearly plan? The terms
   draft leaves `{{REFUND_POLICY}}` for this and the lawyer.
 - **Q-48** Backups keep a deleted household's ciphertext until the copy
-  that holds it expires (about 90 days with D-219's retention). Shorter
+  that holds it expires (about 120 days with D-219's retention; D-227). Shorter
   (30 days, less history to restore from) or as proposed? The privacy
   draft says `{{BACKUP_RETENTION_DAYS}}`.
 - **Q-49** Texts outside the US (D-210 accepts only +1 numbers): Canada

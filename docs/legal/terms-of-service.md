@@ -29,7 +29,10 @@ the recovery key the app gives you.
 - The free trial lasts 30 days, needs no card, and includes 2 GB. When it
   ends without a plan, nothing is charged; hosting simply pauses (section 5).
 - Included each month on a paid plan: 50 text-message reminders and 30 AI
-  label readings. Top-ups can be bought. When an allowance is used up,
+  label readings. Text reminders and AI label reading are not part of the
+  free trial, which includes e-mail and push reminders. The service also
+  has overall daily limits; when they are reached, texts go by e-mail or
+  push and label reading asks you to type, until the next day. Top-ups can be bought. When an allowance is used up,
   texts go by e-mail or push instead (if you set one up) and label
   reading asks you to type; **you are never charged for going over.**
 - Our merchant of record, {{PAYMENT_PROVIDER}}, sells the plan and

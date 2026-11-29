@@ -13,9 +13,14 @@ Contact: {{SUPPORT_EMAIL}}.
 
 - Your home's records (tasks, things, photos, documents, notes, costs,
   contractors, floor plans) are **end-to-end encrypted** on your devices
-  before they reach our server. We store them but **cannot read them**.
-  Neither can anyone who breaks into our server, and we could not hand
-  them to anyone in readable form, because we do not have the keys.
+  before they reach our server. We store them but **cannot read them**,
+  and we could not hand them to anyone in readable form, because we do not
+  have the keys. Someone who broke into our server would find only
+  encrypted records too; while in control of it they could tamper with
+  what it sends (for example the page tenants use to report problems),
+  which is why the app checks that page before making links. The details,
+  including what this protects against and what it does not, are in our
+  published security document.
 - We know **who pays**: the e-mail address you sign in with, and the
   billing records our payment provider sends us.
 - If you switch on an **extra** (e-mail, push or text reminders, or AI
@@ -42,7 +47,7 @@ addresses, codes and anything you type.
 | Billing references from our payment provider (a customer and subscription number), never your card | To match payments to your household | Until you delete your account; the payment provider keeps its own records (below) |
 | How much encrypted data your household stores, how many devices it has, and when they connect | To enforce storage limits and run the service | While the household is hosted |
 | The internet address a request comes from | To limit abuse (rate limits) | Not stored; held in memory for minutes |
-| Counts of texts sent and labels read this month | To count your included allowance | About 13 months |
+| Counts of texts sent and labels read each month | To count your included allowance | 13 months |
 
 We cannot see which device belongs to whom, what changed, or when you
 completed which task: we see only that an encrypted change arrived.
@@ -53,8 +58,17 @@ completed which task: we see only that an encrypted change arrived.
 |---|---|---|
 | E-mail reminders | The address to send to; each reminder's due time; the task's title only if you choose to include it | Until it is sent (then a week), or until you switch the extra off |
 | Push reminders (web browser) | Your browser's push address; each reminder's due time; the title only if you choose it ("contentless" mode sends only "You have something due") | The same |
-| Text reminders | Your phone number; each reminder's due time; the title only if you choose it | The same |
-| AI label reading | The one photo you choose, only when you tap "Read with AI", after the app shows it to you | Not stored by us. Sent to Anthropic (below) to read and then discarded by us. |
+| Text reminders (paid plans) | Your phone number; each reminder's due time; the title only if you choose it | The same |
+| AI label reading (paid plans) | The one photo you choose, only when you tap "Read with AI", after the app shows it to you | Not stored by us. Sent to Anthropic (below) to read and then discarded by us. |
+
+Switching an extra off deletes what **we** hold for it at once. The
+services that deliver messages for us keep their own records of messages
+they sent (the recipient and the text, which includes a task title if you
+chose titles) for their own periods: Postmark about
+{{POSTMARK_RETENTION_DAYS}} days (we set the shortest it offers), Twilio
+about {{TWILIO_RETENTION_DAYS}} days. We also keep, for a day or two,
+counts of codes sent to each address or number (as a one-way hash, not
+the address) to stop the service being used to message strangers.
 
 ## Who else processes data for us
 
@@ -79,8 +93,10 @@ completed which task: we see only that an encrypted change arrived.
 
 The server is backed up every day to Backblaze B2. Backups are encrypted
 again by us, on top of the end-to-end encryption of your household's
-data. A deleted household disappears from backups when they expire, at
-most {{BACKUP_RETENTION_DAYS}} days later.
+data. Backups include our account records (e-mail addresses and plan
+details). The server can add backups but not delete them; old ones are
+removed separately. A deleted household and account disappear from
+backups when they expire, at most about 120 days later.
 
 ## When you stop paying
 
