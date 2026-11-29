@@ -33,6 +33,7 @@ pub mod records;
 pub mod reminders;
 pub mod repo;
 pub mod schedule;
+pub mod search;
 pub mod store;
 pub mod suggest;
 pub mod supplies;

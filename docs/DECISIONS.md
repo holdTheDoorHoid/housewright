@@ -3286,6 +3286,17 @@ nothing was done. Things marked private are left out. A thing's page shows
 its install date with its age ("May 12, 2017 · 9 years old"). Expected
 lifetimes are not shown: they need sourced figures (P9), left for later.
 
+## Search (2026-11-29)
+
+**D-320 Search across everything (Proposed).** From the feature review's
+DIY veteran. One box (House › Search) finds things (name, make, model,
+serial, where it is), tasks, jobs done (their notes: part numbers, where
+bought), contractors (name, company, trade, phone, e-mail), home facts and
+notes. Every word typed must appear, in any order and case; at most 60
+results, grouped by kind, each opening its page. Values marked private
+(D-41) are never searched and never shown in a result. A limited member
+(D-98) finds only their own tasks and the things those are about.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

@@ -33,7 +33,10 @@
        2026-11-29). The floor plan is another view of the same rooms. -->
   <div class="row head">
     <h1 id="things-h">House</h1>
-    <a class="button primary" href="#/add">Add a thing</a>
+    <span class="row">
+      <a class="button" href="#/search" data-testid="search-link">Search</a>
+      <a class="button primary" href="#/add">Add a thing</a>
+    </span>
   </div>
   <div class="row" role="group" aria-label="View">
     <a class="button primary" aria-current="page" href="#/things">List</a>

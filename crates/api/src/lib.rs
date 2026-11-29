@@ -98,6 +98,7 @@ pub const COMMANDS: &[&str] = &[
     "answer_suggestion",
     "history_import_preview",
     "history_import",
+    "search",
     "attachments",
     "delete_attachment",
     "update_item",
@@ -497,6 +498,18 @@ impl Api {
                 ok(self.answer_suggestion(a)?)
             }
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
+            "search" => {
+                // D-320: every word must appear; private values never.
+                let q = a.get("q").and_then(Value::as_str).unwrap_or("").to_string();
+                let me = self.store.author()?;
+                let scope = self.scope()?;
+                ok(housewright_core::search::search(
+                    &self.store,
+                    me,
+                    scope,
+                    &q,
+                )?)
+            }
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,
                 None => match self.binder_call(other, a.clone()) {

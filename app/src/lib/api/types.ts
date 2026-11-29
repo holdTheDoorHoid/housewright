@@ -931,6 +931,7 @@ type None = Record<string, never> | undefined;
 export interface Commands {
   history_import_preview: [{ csv: string }, HistoryPreview];
   history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
+  search: [{ q: string }, SearchHit[]];
   status: [None, Status];
   init: [
     { household_name?: string; property_name: string; your_name: string; time_zone: string },
@@ -1836,7 +1837,6 @@ export interface UploadCommands {
   attach_manual: [{ item_id: string; url: string }, AttachmentInfo];
 }
 
-/** Commands that return bytes: their arguments. */
 // -- bringing old records in (D-318) -------------------------------------------
 
 export type HistoryOutcome =
@@ -1866,6 +1866,18 @@ export interface HistoryPreview {
   extra_columns: string[];
 }
 
+// -- search (D-320) -------------------------------------------------------------
+
+export interface SearchHit {
+  kind: 'thing' | 'task' | 'job' | 'contractor' | 'fact' | 'note';
+  id: string;
+  title: string;
+  detail: string;
+  /** Route without "#/": thing/<id>, task/<id>, contractor/<id>, home. */
+  open: string;
+}
+
+/** Commands that return bytes: their arguments. */
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
   full_backup: None;
@@ -1951,6 +1963,7 @@ export const COMMANDS: Command[] = [
   'answer_suggestion',
   'history_import_preview',
   'history_import',
+  'search',
   'attachments',
   'delete_attachment',
   'update_item',

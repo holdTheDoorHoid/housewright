@@ -18,6 +18,7 @@
   import PlanTab from './screens/PlanTab.svelte';
   import More from './screens/More.svelte';
   import ImportHistory from './screens/ImportHistory.svelte';
+  import Search from './screens/Search.svelte';
   import Thing from './screens/Thing.svelte';
   import AddThing from './screens/AddThing.svelte';
   import History from './screens/History.svelte';
@@ -134,7 +135,7 @@
   };
   const choose = $derived(app.status?.all_properties ? (oneProperty[app.route.name] ?? null) : null);
 
-  const house = ['things', 'thing', 'add', 'scan', 'labels', 'home', 'plans', 'warranties', 'recalls', 'inventory'];
+  const house = ['things', 'thing', 'add', 'scan', 'search', 'labels', 'home', 'plans', 'warranties', 'recalls', 'inventory'];
   const plan = ['tasks', 'plan', 'suggested'];
   const current = $derived(
     app.route.name === 'today' || app.route.name === 'task'
@@ -175,6 +176,7 @@
     {:else if app.route.name === 'things'}<Things />
     {:else if app.route.name === 'tasks'}<PlanTab />
     {:else if app.route.name === 'more'}<More />
+    {:else if app.route.name === 'search'}<Search />
     {:else if app.route.name === 'thing'}{#key `${app.route.id}/${app.route.edit ?? ''}`}<Thing id={app.route.id} edit={app.route.edit ?? null} />{/key}
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />
