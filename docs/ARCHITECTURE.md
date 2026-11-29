@@ -39,7 +39,7 @@ lets the server stay unable to read anything (D-14).
 | `crates/server` | The sync relay: stores and relays ciphertext only (Phase 6); also downloads the public US recall list on a schedule and serves it as a feed by cursor (D-154, D-158, D-159); report and job links (Phase 12); with `--hosted`, Housewright hosting: accounts, plans, Paddle, extras, the encrypted download (Phase 11, `src/hosted/`). |
 | `crates/recalls` | The public recall list shared by devices and the server: the compact `Recall`, CPSC parsing and date windows, the feed's page format and checks, and when a device checks and from where (D-158, D-160). Pure; nothing about any household. |
 | `crates/cli` | A command-line front end over the core, for testing and for power users. |
-| `app/` | Svelte interface and Tauri 2 shell (Android, iOS, desktop); `app/src-tauri/plugins/reminders` holds Android reminders (D-62). |
+| `app/` | Svelte interface and Tauri 2 shell (Android, iOS, desktop); `app/src-tauri/plugins/reminders` holds the reminders for Android (Kotlin, D-62) and iOS (Swift, D-233, D-234). |
 | `web/` | The API compiled to WebAssembly (SQLite on OPFS in a worker, D-61); the interface's web mode loads it. |
 | `web-binder/` | The binder's typesetter (Typst) as a second WebAssembly module, fetched only on the first print; it turns a bundle made by `web/` into a PDF (D-80). |
 | `crates/bridge` | `housewright-bridge`: the Home Assistant bridge, a headless member device with a token-protected local JSON API (D-117, D-122, D-124). |
@@ -151,18 +151,19 @@ label photo ─► media::ocr (ocrs + rten, bundled models) ─► lines
             ─► the person checks and saves (never automatic)
 sticker: housewright://item/<id> + HW-XXXXX code ◄─ core::labels
          QR drawn by media::qr, sheet by media::sheet (PDF);
-         scanned by media::qr (rqrr) or the phone's camera (Android link)
+         scanned by media::qr (rqrr) or the phone's camera (Android and iOS link)
 ```
 
-- `BlobStore` implementations: `DirBlobs` (a folder; Android, desktop),
+- `BlobStore` implementations: `DirBlobs` (a folder; Android, iOS, desktop),
   `SqliteBlobs` (a second SQLite file; the web on OPFS), `MemoryBlobs`
   (tests, the web's in-memory fallback). Phase 6 wraps the trait with
   encryption.
 - Sensitive values (facts, fields, serials) are not sent to the interface
   until it asks `reveal_*`, which only the owner may do. They never appear
   in History or reminders.
-- On Android, files the WebView cannot handle (PDFs, backups) are written to
-  the app cache and opened or shared through the plugin (D-79).
+- On Android and iOS, files the WebView cannot handle (PDFs, backups) are
+  written to the app cache and opened or shared through the plugin (D-79;
+  Quick Look and the share sheet on iOS, D-240).
 
 ## The house binder (Phase 5)
 
@@ -514,7 +515,10 @@ Reschedule (P1, P6, P7).
 
 - **Background reminders in Tauri on mobile** are the least mature part of the
   stack. Phase 2 must prove scheduled local notifications with action buttons on
-  Android before building on them.
+  Android before building on them. On iOS (Phase 10) the plugin's Swift half
+  talks to the core over a C bridge (`app/src-tauri/src/ios.rs`) and keeps
+  only the nearest 62 reminders with iOS, refilling whenever the app runs
+  (D-234); Done with the app closed still needs a real-device check.
 - **SQLite in the browser** needs OPFS and a single-tab lock; the web build must
   handle a second tab gracefully.
 - **Typst in WebAssembly** is large (see D-80 for the measured cost); it is
