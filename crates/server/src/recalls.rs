@@ -196,6 +196,12 @@ fn store_recalls(conn: &mut Connection, list: &[Recall]) -> rusqlite::Result<(us
             refused += 1;
             continue;
         };
+        // No recall bigger than half a feed page is kept (SV-8): real ones
+        // are a few kilobytes.
+        if data.len() > PAGE_BYTES / 2 {
+            refused += 1;
+            continue;
+        }
         let h = sha(&data);
         let old: Option<String> = tx
             .query_row(
@@ -356,7 +362,14 @@ pub async fn recall_feed(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<FeedPage>, ApiErr> {
-    let Some((_, Some(_device))) = authenticate(&s, &method, &uri, &headers, &body, None)? else {
+    // Off the async workers: the check takes the database lock (SV-1).
+    let st = s.clone();
+    let signed = tokio::task::spawn_blocking(move || {
+        authenticate(&st, &method, &uri, &headers, &body, None).map(|a| (a, uri, body))
+    })
+    .await
+    .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))??;
+    let (Some((_, Some(_device))), uri, body) = signed else {
         return Err(ApiErr::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -405,7 +418,17 @@ pub fn page(s: &AppState, since: u64) -> Result<FeedPage, ApiErr> {
     let mut more = false;
     for row in rows {
         let (seq, data) = row?;
-        if recalls.len() >= MAX_PAGE_RECALLS || bytes + data.len() > PAGE_BYTES {
+        // One stored before the size check below existed: passed over,
+        // so it cannot stall every device's feed (SV-8).
+        if data.len() > PAGE_BYTES / 2 {
+            cursor = seq as u64;
+            continue;
+        }
+        // A page always carries at least one recall (review SV-8): one
+        // larger than a page on its own must not stop the feed forever.
+        if recalls.len() >= MAX_PAGE_RECALLS
+            || (!recalls.is_empty() && bytes + data.len() > PAGE_BYTES)
+        {
             more = true;
             break;
         }
