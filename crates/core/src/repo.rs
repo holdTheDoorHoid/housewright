@@ -58,22 +58,53 @@ impl Store {
     /// On a device that joined through sync: take the household that
     /// arrived from the other devices as this database's own, acting as
     /// `member`. Needs an empty database apart from synced operations.
+    ///
+    /// There should be one household record, but any device can write a
+    /// second (review finding CO-1), so this never insists on exactly one:
+    /// it takes `prefer` when given (the household the invitation named)
+    /// and present, otherwise the household whose record was written
+    /// first (in merge order), then the lowest id. The same operations give
+    /// the same choice on every device.
     pub fn adopt_household(&mut self, member: MemberId) -> Result<Household> {
+        self.adopt_household_preferring(member, None)
+    }
+
+    /// [`Store::adopt_household`], preferring the household with id
+    /// `prefer` when it has arrived.
+    pub fn adopt_household_preferring(
+        &mut self,
+        member: MemberId,
+        prefer: Option<HouseholdId>,
+    ) -> Result<Household> {
         if self.meta("household_id")?.is_some() {
             return Err(Error::Invalid(
                 "this database already has a household".into(),
             ));
         }
-        let mut all = self.list::<Household>()?;
-        if all.len() != 1 {
-            return Err(Error::NotFound(
-                "the household's data has not arrived yet".into(),
-            ));
-        }
-        let h = all.remove(0);
-        self.set_meta("household_id", &h.id.to_string())?;
+        let all = self.list::<Household>()?;
+        let chosen = match prefer.and_then(|p| all.iter().find(|h| h.id == p)) {
+            Some(h) => h.clone(),
+            None => {
+                let mut best: Option<(String, Household)> = None;
+                for h in all {
+                    let first = self
+                        .first_op_key(EntityKind::Household, &h.id.to_string())?
+                        .unwrap_or_default();
+                    if best
+                        .as_ref()
+                        .is_none_or(|(k, b)| (&first, h.id) < (k, b.id))
+                    {
+                        best = Some((first, h));
+                    }
+                }
+                best.map(|(_, h)| h).ok_or_else(|| {
+                    Error::NotFound("the household's data has not arrived yet".into())
+                })?
+            }
+        };
+        self.set_meta("household_id", &chosen.id.to_string())?;
         self.set_author(member)?;
-        Ok(h)
+        Ok(chosen)
     }
 
     pub fn household(&self) -> Result<Household> {
@@ -128,9 +159,18 @@ impl Store {
     }
 
     /// Run the schedule engine for one task.
+    ///
+    /// A task whose property is missing (pointed elsewhere by another
+    /// device) uses the household's time zone and an unknown climate; a
+    /// time zone that is not a real one counts as UTC (review finding
+    /// CO-1), so one bad record never stops the Today list.
     pub fn task_status(&self, task: &Task, now: Timestamp) -> Result<TaskStatus> {
-        let property: Property = self.fetch(&task.property.to_string())?;
-        let tz = TimeZone::get(&property.time_zone)?;
+        let property: Option<Property> = self.get(&task.property.to_string())?;
+        let tz = match &property {
+            Some(p) => zone_or_utc(&p.time_zone),
+            None => zone_or_utc(&self.household().map(|h| h.time_zone).unwrap_or_default()),
+        };
+        let climate = property.map(|p| p.climate).unwrap_or_default();
         let completions: Vec<Timestamp> = self
             .effective_completions(task.id)?
             .iter()
@@ -162,7 +202,7 @@ impl Store {
             completions: &completions,
             snoozes: &snoozes,
             readings: &readings,
-            climate: &property.climate,
+            climate: &climate,
             paused: task.paused,
             not_applicable: task.not_applicable,
         };
@@ -182,12 +222,27 @@ impl Store {
         now: Timestamp,
         include_inactive: bool,
     ) -> Result<Vec<(Task, TaskStatus)>> {
+        Ok(self.ranked_tasks_counted(viewer, now, include_inactive)?.0)
+    }
+
+    /// [`Store::ranked_tasks`], plus how many tasks were left out because
+    /// their status could not be worked out. One broken task never hides
+    /// the rest (review finding CO-1).
+    pub fn ranked_tasks_counted(
+        &self,
+        viewer: MemberId,
+        now: Timestamp,
+        include_inactive: bool,
+    ) -> Result<(Vec<(Task, TaskStatus)>, usize)> {
         let tasks = self.visible_tasks(viewer)?;
         let mut out = Vec::new();
+        let mut skipped = 0;
         for t in tasks {
             if t.active || include_inactive {
-                let s = self.task_status(&t, now)?;
-                out.push((t, s));
+                match self.task_status(&t, now) {
+                    Ok(s) => out.push((t, s)),
+                    Err(_) => skipped += 1,
+                }
             }
         }
         let mut statuses: Vec<TaskStatus> = out.iter().map(|(_, s)| s.clone()).collect();
@@ -198,7 +253,7 @@ impl Store {
                 ranked.push(out.swap_remove(pos));
             }
         }
-        Ok(ranked)
+        Ok((ranked, skipped))
     }
 
     /// Tasks a member may see (D-23): owners and members see everything;
@@ -363,6 +418,13 @@ impl Store {
         }
         Ok(picked)
     }
+}
+
+/// The named IANA time zone, or UTC when the name is not one this device
+/// knows (a faulty or hostile device can write any text there; review
+/// finding CO-1).
+pub fn zone_or_utc(name: &str) -> TimeZone {
+    TimeZone::get(name).unwrap_or(TimeZone::UTC)
 }
 
 /// The engine's view of a task's snoozes. A "store trip done" record

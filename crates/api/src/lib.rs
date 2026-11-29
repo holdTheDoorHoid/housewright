@@ -39,7 +39,6 @@ use housewright_core::schedule::{Climate, Interval, Schedule, TaskState};
 use housewright_core::store::Store;
 use housewright_core::template::Library;
 use jiff::civil::{Date, Weekday};
-use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -537,7 +536,7 @@ impl Api {
     }
 
     fn today_in(&self, tz: &str) -> Result<Date, ApiError> {
-        let tz = TimeZone::get(tz)?;
+        let tz = housewright_core::repo::zone_or_utc(tz);
         Ok(housewright_core::schedule::civil_date(
             self.store.now(),
             &tz,
@@ -1449,7 +1448,7 @@ impl Api {
 
     fn history(&self) -> Result<Vec<HistoryEntry>, ApiError> {
         let h = self.household()?;
-        let tz = TimeZone::get(&h.time_zone)?;
+        let tz = housewright_core::repo::zone_or_utc(&h.time_zone);
         let names = self.names()?;
         let mut out: Vec<HistoryEntry> = audit_log(&self.store, &tz)?
             .into_iter()
@@ -1511,7 +1510,7 @@ impl Api {
         let prefs = me.reminders.clone().unwrap_or_default();
         let mut all = Vec::new();
         for (tz, tasks) in by_tz {
-            let tz = TimeZone::get(&tz)?;
+            let tz = housewright_core::repo::zone_or_utc(&tz);
             let statuses: Vec<TaskStatus> = tasks.iter().map(|(_, s)| s.clone()).collect();
             let texts: Vec<ReminderText> = tasks
                 .iter()
