@@ -30,8 +30,14 @@ default = ["typeset"]
 # Typeset the binder in this process (Android, desktop, tests). The web
 # build leaves it out and typesets in `web-binder/` (D-80).
 typeset = ["housewright-binder/typeset"]
+# FOR TESTS ONLY (TL-1): trust the library test key instead of the owner's
+# keys, for an end-to-end test build of the web app. Refuses to compile
+# without debug assertions (see crates/crypto/src/library.rs).
+library-test-key = ["housewright-crypto/library-test-key"]
 
 [dev-dependencies]
+# The tests sign library releases with the test key (TL-1).
+housewright-crypto = { workspace = true, features = ["library-test-key"] }
 toml.workspace = true
 image.workspace = true
 rusqlite.workspace = true

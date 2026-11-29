@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-secure-screen"
+description = "Enables the secure_screen command without any pre-configured scope."
+commands.allow = ["secure_screen"]
+
+[[permission]]
+identifier = "deny-secure-screen"
+description = "Denies the secure_screen command without any pre-configured scope."
+commands.deny = ["secure_screen"]

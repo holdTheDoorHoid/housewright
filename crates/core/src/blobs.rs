@@ -241,11 +241,15 @@ impl BlobStore for SqliteBlobs {
 /// Every hash a live (not deleted) attachment refers to, thumbnails included.
 pub fn referenced(store: &Store) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
+    // Only real hashes: a record stored before attachment records were
+    // checked could name anything, and one bad name must not stop file
+    // sync or a backup (review finding SY-3).
     for a in store.list::<Attachment>()? {
-        out.insert(a.sha256);
-        if let Some(t) = a.thumb_sha256 {
-            out.insert(t);
-        }
+        out.extend(
+            std::iter::once(a.sha256)
+                .chain(a.thumb_sha256)
+                .filter(|h| is_hash(h)),
+        );
     }
     Ok(out)
 }

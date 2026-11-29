@@ -41,6 +41,9 @@ type R<T> = Result<T, ApiErr>;
 const SIGNIN_MS: u64 = 15 * 60 * 1000;
 const SESSION_MS: u64 = 90 * 86_400_000;
 const CODE_TRIES: i64 = 5;
+/// Wrong sign-in codes one mailbox may see in a UTC day (review HO-11).
+/// A person mistyping needs a handful; 50 is ten whole sign-ins' worth.
+const WRONG_CODES_PER_MAILBOX_DAY: u32 = 50;
 /// Wrong numbers typed on the sign-in page before the link dies.
 const PAGE_TRIES: i64 = 3;
 /// Sign-in links that may wait, unused, for one mailbox from one source;
@@ -54,6 +57,27 @@ fn hosted(s: &AppState) -> R<&Hosted> {
     s.hosted().ok_or_else(ApiErr::not_found)
 }
 
+/// Sign-in requests must say they are JSON (review HO-7). A web page can
+/// send a "simple" cross-origin request (a form's content types) without
+/// asking the browser first; one that says `application/json` needs a
+/// preflight, which CORS answers only for the app's own origins.
+fn require_json(headers: &HeaderMap) -> R<()> {
+    let ok = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiErr::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "json_only",
+            "send this request as application/json",
+        ))
+    }
+}
+
 fn json<T: DeserializeOwned>(body: &[u8]) -> R<T> {
     serde_json::from_slice(body).map_err(|e| ApiErr::bad(format!("bad request body: {e}")))
 }
@@ -64,24 +88,72 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
         .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))?
 }
 
-/// A plain check: one `@`, a dot in the domain, no spaces or controls,
-/// at most 254 characters. Returned lower-cased.
+/// An e-mail address in a strict, plain form (review HO-6), or `None`:
+/// a local part of ASCII letters, digits and `!#$%&'*+/=?^_`{|}~-` with
+/// single dots between (no quoting, no comments, no spaces), and a domain
+/// of at least two labels; an international domain is turned into its
+/// ASCII (`xn--`) form. Returned lower-cased, at most 254 characters. This
+/// is the address that is mailed.
 pub(crate) fn normal_email(s: &str) -> Option<String> {
-    let e = s.trim().to_lowercase();
-    if e.len() > 254 || e.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let e = s.trim();
+    if e.len() > 254 * 4 {
         return None;
     }
     let (local, domain) = e.split_once('@')?;
+    let atext = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c);
     if local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.chars().all(|c| atext(c) || c == '.')
         || domain.contains('@')
-        || !domain.contains('.')
-        || domain.starts_with('.')
         || domain.ends_with('.')
-        || e.contains(['<', '>', '"', ',', ';'])
     {
         return None;
     }
-    Some(e)
+    let domain = match url::Host::parse(domain) {
+        Ok(url::Host::Domain(d)) => d,
+        _ => return None,
+    };
+    let labels: Vec<&str> = domain.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if labels.len() < 2
+        || !labels.iter().all(label_ok)
+        || labels
+            .last()
+            .is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let out = format!("{}@{domain}", local.to_ascii_lowercase());
+    (out.len() <= 254).then_some(out)
+}
+
+/// The mailbox an address delivers to, for counting and for the one
+/// trial per mailbox (review HO-5, HO-6): the `+tag` dropped, and for
+/// Gmail the dots too and `googlemail.com` as `gmail.com`. Takes the
+/// output of [`normal_email`]. Never used as an address to mail.
+pub(crate) fn mailbox_key(email: &str) -> String {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return email.to_string();
+    };
+    let base = match local.split_once('+') {
+        Some((b, _)) if !b.is_empty() => b,
+        _ => local,
+    };
+    if matches!(domain, "gmail.com" | "googlemail.com") {
+        let undotted: String = base.chars().filter(|c| *c != '.').collect();
+        return format!("{undotted}@gmail.com");
+    }
+    format!("{base}@{domain}")
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -92,8 +164,10 @@ fn same(a: &str, b: &str) -> bool {
 pub async fn signin_start(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninStarted>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         let req: SigninStart = json(&body)?;
@@ -109,8 +183,8 @@ pub async fn signin_start(
         // per source and hour; past it the sign-in is made without a
         // mail (the answer is the same). A real person's own source is
         // untouched by anyone else's traffic, so they always get a link.
-        let source = hash(&crate::limit::client_key(&ip.0));
-        let mailbox = hash(&email);
+        let source = h.keyed(&crate::limit::client_key(&ip.0));
+        let mailbox = h.keyed(&mailbox_key(&email));
         {
             let conn = h.db();
             let ids: Vec<String> = conn
@@ -137,12 +211,14 @@ pub async fn signin_start(
         let may_mail = {
             let conn = h.db();
             let hour = now / 3_600_000;
-            let net = hash(&crate::limit::network_key(&ip.0));
+            let net = h.keyed(&crate::limit::network_key(&ip.0));
             let lim = &h.cfg.limits;
             let checks = [
                 (format!("mail:{mailbox}:{net}:{hour}"), MAILS_PER_SOURCE_HOUR),
                 (format!("mailh:{mailbox}:{hour}"), lim.signin_mail_per_mailbox_hour),
                 (format!("maild:{mailbox}"), lim.signin_mail_per_mailbox_day),
+                // One network's share of the day (review HO-7).
+                (format!("netd:{net}"), lim.signin_mail_per_network_day),
                 ("svc:signin_mail".to_string(), lim.daily_signin_mail),
             ];
             let mut taken: Vec<&str> = Vec::new();
@@ -271,8 +347,10 @@ fn pending_by_token(h: &Hosted, token: &str, now: u64) -> R<(String, String, i64
 pub async fn signin_look(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninLook>> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninToken = json(&body)?;
@@ -282,23 +360,38 @@ pub async fn signin_look(
 
 /// `POST /v1/account/signin/confirm`: the person typed the number their
 /// device shows (D-225). Three wrong numbers end the sign-in.
-pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+pub async fn signin_confirm(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninConfirm = json(&body)?;
-    let (id, want, tries) = pending_by_token(h, &req.token, s.now())?;
+    let (id, want, _) = pending_by_token(h, &req.token, s.now())?;
     let typed: String = req
         .match_number
         .chars()
         .filter(|c| c.is_ascii_digit())
         .collect();
-    if tries >= PAGE_TRIES || !same(&typed, &want) {
+    // The try is taken before comparing, in one statement (review HO-11).
+    let reserved = h.db().execute(
+        "UPDATE signins SET page_attempts = page_attempts + 1 WHERE id = ?1 AND state = 'pending' AND page_attempts < ?2",
+        params![id, PAGE_TRIES],
+    )?;
+    if reserved == 0 {
+        return Err(no_link());
+    }
+    let tries: i64 = h.db().query_row(
+        "SELECT page_attempts FROM signins WHERE id = ?1",
+        [&id],
+        |r| r.get(0),
+    )?;
+    if !same(&typed, &want) {
         let conn = h.db();
-        conn.execute(
-            "UPDATE signins SET page_attempts = page_attempts + 1 WHERE id = ?1",
-            [&id],
-        )?;
-        if tries + 1 >= PAGE_TRIES {
+        if tries >= PAGE_TRIES {
             conn.execute(
                 "UPDATE signins SET state = 'cancelled', token_hash = NULL WHERE id = ?1",
                 [&id],
@@ -324,7 +417,13 @@ pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes
 
 /// `POST /v1/account/signin/cancel`: "This was not me". The link and the
 /// code stop working at once (review M4).
-pub async fn signin_cancel(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+pub async fn signin_cancel(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    require_json(&headers)?;
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninToken = json(&body)?;
@@ -400,8 +499,10 @@ fn check_poll(h: &Hosted, req: &SigninPoll, now: u64) -> R<(String, i64, String)
 pub async fn signin_poll(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninState>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         s.limit("signin-poll", &ip.0)?;
@@ -430,19 +531,56 @@ pub async fn signin_poll(
 pub async fn signin_code(
     State(s): State<AppState>,
     ip: ClientIp,
+    headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<SigninState>> {
+    require_json(&headers)?;
     blocking(move || {
         let h = hosted(&s)?;
         s.limit("signin-poll", &ip.0)?;
         let req: SigninPoll = json(&body)?;
         let now = s.now();
         let (state, attempts, code_hash) = check_poll(h, &req, now)?;
-        if !matches!(state.as_str(), "pending" | "approved") || attempts >= CODE_TRIES {
-            return Ok(Json(SigninState {
+        let expired = || {
+            Ok(Json(SigninState {
                 state: "expired".into(),
                 session: None,
-            }));
+            }))
+        };
+        if !matches!(state.as_str(), "pending" | "approved") || attempts >= CODE_TRIES {
+            return expired();
+        }
+        // Wrong codes per mailbox and day (review HO-11): each sign-in
+        // allows five, and sign-ins can be started without limit, so the
+        // mailbox has its own ceiling. Past it codes are refused for the
+        // day; the e-mailed link still works.
+        let email: String = h.db().query_row(
+            "SELECT email FROM signins WHERE id = ?1",
+            [&req.signin],
+            |r| r.get(0),
+        )?;
+        let fails = format!("codefail:{}", h.keyed(&mailbox_key(&email)));
+        let failed_today: i64 = h
+            .db()
+            .query_row(
+                "SELECT count FROM counters WHERE key = ?1 AND day = ?2",
+                params![fails, plans::day_of(now)],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if failed_today >= WRONG_CODES_PER_MAILBOX_DAY as i64 {
+            return expired();
+        }
+        // The try is taken before the code is compared, in one statement
+        // (review HO-11): concurrent guesses cannot all pass a check made
+        // before any of them is counted.
+        let reserved = h.db().execute(
+            "UPDATE signins SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2",
+            params![req.signin, CODE_TRIES],
+        )?;
+        if reserved == 0 {
+            return expired();
         }
         let typed = hash(&format!(
             "{}:{}",
@@ -450,10 +588,7 @@ pub async fn signin_code(
             code_key(req.code.as_deref().unwrap_or(""))
         ));
         if !same(&typed, &code_hash) {
-            h.db().execute(
-                "UPDATE signins SET attempts = attempts + 1 WHERE id = ?1",
-                [&req.signin],
-            )?;
+            plans::bump_if_under(&h.db(), &fails, now, u32::MAX)?;
             return Err(ApiErr::new(
                 StatusCode::UNAUTHORIZED,
                 "wrong_code",
@@ -573,6 +708,47 @@ pub async fn household_claim(
         let conn = h.db();
         match plans::by_account(&conn, &a.id)? {
             None => {
+                // One free trial per mailbox, even after the account was
+                // deleted (review HO-5; D-209 said per account). The
+                // household is made without a trial: it can still pay.
+                let mailbox = h.keyed(&mailbox_key(&a.email));
+                let used: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trials WHERE mailbox = ?1)",
+                    [&mailbox],
+                    |r| r.get(0),
+                )?;
+                if used {
+                    conn.execute(
+                        "INSERT INTO households (ref, account, state, created_ms) VALUES (?1, ?2, 'deleted', ?3)",
+                        params![random_hex::<16>(), a.id, now as i64],
+                    )?;
+                    return Err(ApiErr::new(
+                        StatusCode::PAYMENT_REQUIRED,
+                        "plan_needed",
+                        "This e-mail address has already had a free trial. Choose a plan to start.",
+                    ));
+                }
+                if !plans::bump_if_under(&conn, "svc:new_trials", now, h.cfg.limits.daily_new_trials)? {
+                    super::alert_daily(
+                        &conn,
+                        "new_trials",
+                        now,
+                        1,
+                        &format!(
+                            "the daily limit on new free trials ({}) is reached; new trials wait until midnight UTC",
+                            h.cfg.limits.daily_new_trials
+                        ),
+                    );
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "trials_paused",
+                        "New free trials are paused for today. Please try again tomorrow.",
+                    ));
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO trials (mailbox, at_ms) VALUES (?1, ?2)",
+                    params![mailbox, now as i64],
+                )?;
                 let trial_ends = now + h.cfg.plan.trial_days as u64 * 86_400_000;
                 conn.execute(
                     "INSERT INTO households (ref, account, claim_hash, state, trial_ends_ms, created_ms)
@@ -626,6 +802,30 @@ fn provider_err(e: String) -> ApiErr {
     )
 }
 
+/// Requests that call the payment service, per account (review HO-10).
+const CHECKOUTS_PER_DAY: u32 = 10;
+const PORTALS_PER_HOUR: u32 = 30;
+const BILLING_CHANGES_PER_DAY: u32 = 20;
+
+/// Spend one of the account's own allowance for `what` (a day's, or this
+/// hour's), or refuse: nobody else's requests count against it.
+fn account_cap(h: &Hosted, a: &Account, what: &str, limit: u32, now: u64, hourly: bool) -> R<()> {
+    let key = if hourly {
+        format!("acct:{what}:{}:{}", a.id, now / 3_600_000)
+    } else {
+        format!("acct:{what}:{}", a.id)
+    };
+    if plans::bump_if_under(&h.db(), &key, now, limit)? {
+        Ok(())
+    } else {
+        Err(ApiErr::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "That has been asked for many times already. Please try again later.",
+        ))
+    }
+}
+
 /// `POST /v1/account/checkout`: `month`, `year`, or a top-up (`texts`,
 /// `labels`).
 pub async fn checkout(
@@ -655,21 +855,62 @@ pub async fn checkout(
             "texts" | "labels" => {}
             _ => return Err(ApiErr::bad("unknown plan")),
         }
+        // A plan checkout opened in the last hour is offered again rather
+        // than a new one made (review HO-10): pressing the button twice
+        // makes one transaction at the payment service.
+        if matches!(req.plan.as_str(), "month" | "year") {
+            let open: Option<String> = h
+                .db()
+                .query_row(
+                    "SELECT url FROM checkouts WHERE household = ?1 AND what = ?2 AND created_ms > ?3 AND url IS NOT NULL
+                     ORDER BY created_ms DESC LIMIT 1",
+                    params![p.r#ref, req.plan, s.now().saturating_sub(3_600_000) as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(url) = open {
+                return Ok(Json(OpenUrl { url }));
+            }
+        }
+        account_cap(h, &a, "checkout", CHECKOUTS_PER_DAY, s.now(), false)?;
+        // The household's customer at the payment service is made by the
+        // server, from the account's verified address, and named on every
+        // checkout (review HO-4): the payer never types an address there
+        // that could be matched to someone else's customer.
+        let customer = match &p.customer {
+            Some(c) => c.clone(),
+            None => {
+                let c = h.providers.billing.customer(&a.email).map_err(provider_err)?;
+                let conn = h.db();
+                conn.execute(
+                    "UPDATE households SET customer = ?2 WHERE ref = ?1 AND customer IS NULL",
+                    params![p.r#ref, c],
+                )?;
+                // Whatever is stored now (a concurrent checkout may have
+                // stored it first).
+                conn.query_row(
+                    "SELECT customer FROM households WHERE ref = ?1",
+                    [&p.r#ref],
+                    |r| r.get::<_, Option<String>>(0),
+                )?
+                .unwrap_or(c)
+            }
+        };
         let c = h
             .providers
             .billing
             .checkout(&CheckoutParams {
                 household: &p.r#ref,
                 what: &req.plan,
-                customer: p.customer.as_deref(),
+                customer: Some(&customer),
                 email: &a.email,
             })
             .map_err(provider_err)?;
         // The server's own record of what this checkout is for; events
         // are matched against it, not against their custom data (M2).
         h.db().execute(
-            "INSERT OR REPLACE INTO checkouts (id, household, what, created_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![c.reference, p.r#ref, req.plan, s.now() as i64],
+            "INSERT OR REPLACE INTO checkouts (id, household, what, created_ms, url) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![c.reference, p.r#ref, req.plan, s.now() as i64, c.url],
         )?;
         Ok(Json(OpenUrl { url: c.url }))
     })
@@ -698,6 +939,7 @@ pub async fn blocks(State(s): State<AppState>, headers: HeaderMap, body: Bytes) 
         ) else {
             return Err(ApiErr::conflict("Extra storage needs a paid plan."));
         };
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         h.providers
             .billing
             .set_blocks(sub, p.period.as_deref().unwrap_or("month"), n)
@@ -715,13 +957,16 @@ pub async fn portal(State(s): State<AppState>, headers: HeaderMap) -> R<Json<Ope
         let h = hosted(&s)?;
         let a = account_of(&s, &headers)?;
         let p = need_plan(h, &a)?;
-        let customer = p.customer.ok_or_else(|| {
-            ApiErr::conflict("There is nothing to manage yet: no payment has been made.")
-        })?;
+        account_cap(h, &a, "portal", PORTALS_PER_HOUR, s.now(), true)?;
+        let (Some(customer), Some(sub)) = (p.customer, p.subscription) else {
+            return Err(ApiErr::conflict(
+                "There is nothing to manage yet: no plan has been paid for.",
+            ));
+        };
         let url = h
             .providers
             .billing
-            .portal(&customer, p.subscription.as_deref())
+            .portal(&customer, &sub)
             .map_err(provider_err)?;
         Ok(Json(OpenUrl { url }))
     })
@@ -740,6 +985,7 @@ pub async fn cancel(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCo
                 "There is no paid plan to cancel. The free trial simply ends; nothing is charged.",
             )
         })?;
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         if let Err(e) = h.providers.billing.cancel(&sub, false) {
             // Stale here? Ask the payment service (review L3).
             if ended_at_provider(h, &sub) {
@@ -765,6 +1011,7 @@ pub async fn resume(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCo
         let sub = p
             .subscription
             .ok_or_else(|| ApiErr::conflict("There is no plan to resume."))?;
+        account_cap(h, &a, "billing", BILLING_CHANGES_PER_DAY, s.now(), false)?;
         h.providers.billing.resume(&sub).map_err(provider_err)?;
         Ok(StatusCode::ACCEPTED)
     })
@@ -817,6 +1064,13 @@ pub async fn delete_account(
 /// Checked in this order: signature and its age (forgery, replay), then
 /// the event id (idempotency: a resent event changes nothing), then the
 /// event's time against the newest already applied (order).
+///
+/// The signature is checked before anything else (review HO-1): a signed
+/// delivery is never rate-limited, so junk from any number of addresses
+/// cannot make the payment service's deliveries fail. Only requests that
+/// fail the check spend a budget (`webhook-bad`, per address, with no
+/// server-wide ceiling to use up), and each refusal logs an ALERT (at most
+/// 50 a day).
 pub async fn webhook(
     State(s): State<AppState>,
     ip: ClientIp,
@@ -825,188 +1079,538 @@ pub async fn webhook(
 ) -> R<StatusCode> {
     blocking(move || {
         let h = hosted(&s)?;
-        s.limit("webhook", &ip.0)?;
         let now = s.now();
         let sig = headers.get("paddle-signature").and_then(|v| v.to_str().ok());
-        let ev = h.providers.billing.webhook(sig, &body, now).map_err(|e| match e {
-            WebhookError::Signature => ApiErr::new(StatusCode::UNAUTHORIZED, "bad_signature", "signature did not verify"),
-            WebhookError::Stale => ApiErr::new(StatusCode::UNAUTHORIZED, "stale", "signed too long ago"),
-            WebhookError::Malformed(m) => ApiErr::bad(m),
-        })?;
-        let mut mail = None;
-        let mut to_cancel: Option<String> = None;
-        {
-            let mut conn = h.db();
-            let tx = conn.transaction()?;
-            let fresh = tx.execute(
-                "INSERT OR IGNORE INTO webhook_events (id, received_ms) VALUES (?1, ?2)",
-                params![ev.id, now as i64],
-            )?;
-            if fresh == 0 {
-                return Ok(StatusCode::OK);
+        let ev = match h.providers.billing.webhook(sig, &body, now) {
+            Ok(ev) => ev,
+            Err(WebhookError::Malformed(m)) => {
+                // Signed by the payment service, but not understood.
+                super::alert(&format!("a signed billing webhook could not be read ({m}); nothing was applied"));
+                return Err(ApiErr::bad(m));
             }
-            match &ev.kind {
-                BillingKind::Subscription {
-                    household: hint,
-                    subscription,
-                    transaction,
-                    customer,
-                    status,
-                    period,
-                    blocks,
-                    ends_ms,
-                } => {
-                    // Which household: the one that already has this
-                    // subscription, else the one the server's own checkout
-                    // record names. The event's custom data is only a hint
-                    // and never decides (review M2).
-                    let known = tx
-                        .query_row(
-                            "SELECT ref FROM households WHERE subscription = ?1",
-                            [subscription],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    let from_checkout = match transaction {
-                        Some(t) => tx
-                            .query_row(
-                                "SELECT household FROM checkouts WHERE id = ?1 AND what IN ('month', 'year')",
-                                [t],
-                                |r| r.get::<_, String>(0),
-                            )
-                            .optional()?,
-                        None => None,
-                    };
-                    let target = known.clone().or(from_checkout.clone());
-                    if let (Some(t), Some(hint)) = (&target, hint)
-                        && t != hint
-                    {
-                        flag(&tx, now, Some(subscription), "custom data names another household; the server's record was used")?;
-                    }
-                    match (target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten()), period) {
-                        (None, _) if from_checkout.is_some() && status != "ended" => {
-                            // Our checkout, but the account was deleted
-                            // meanwhile: never keep billing it (review L3).
-                            flag(&tx, now, Some(subscription), "subscription for a deleted account; cancelled")?;
-                            to_cancel = Some(subscription.clone());
-                        }
-                        (None, _) => {
-                            flag(&tx, now, Some(subscription), "subscription for no checkout this server made; ignored")?;
-                        }
-                        (Some(_), None) => {
-                            flag(&tx, now, Some(subscription), "subscription without exactly one plan price; ignored")?;
-                        }
-                        (Some(_), Some(_)) if status == "trialing" => {
-                            flag(&tx, now, Some(subscription), "Paddle trial; not treated as paid")?;
-                        }
-                        (Some(p), Some(_))
-                            if known.is_none()
-                                && status != "ended"
-                                && p.subscription.is_some()
-                                && matches!(p.state.as_str(), "active" | "past_due") =>
-                        {
-                            // A second payment for a household that is
-                            // already paid: cancel it at once (review L3).
-                            // A household whose server copy was deleted is
-                            // not this case: paying again restores it as a
-                            // fresh, empty space (review pass 2, P1; D-209).
-                            flag(&tx, now, Some(subscription), "duplicate subscription; cancelled")?;
-                            to_cancel = Some(subscription.clone());
-                        }
-                        (Some(p), Some(period)) => {
-                            if ev.occurred_ms >= p.last_event_ms {
-                                let household = &p.r#ref;
-                                tx.execute(
-                                    "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
-                                         period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
-                                     WHERE ref = ?1",
-                                    params![
-                                        household,
-                                        subscription,
-                                        customer,
-                                        period,
-                                        *blocks as i64,
-                                        ends_ms.map(|v| v as i64),
-                                        ev.occurred_ms as i64
-                                    ],
-                                )?;
-                                match status.as_str() {
-                                    "active" | "past_due" => {
-                                        // Paid (again): out of trial or read-only.
-                                        tx.execute(
-                                            "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
-                                                 read_only_since_ms = NULL, delete_at_ms = NULL,
-                                                 warned1_ms = NULL, warned2_ms = NULL
-                                             WHERE ref = ?1",
-                                            params![household, status],
-                                        )?;
-                                    }
-                                    _ => {
-                                        mail = plans::lapse(&tx, &h.cfg, household, now)?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                BillingKind::Purchase {
-                    transaction,
-                    what,
-                    quantity,
-                } => {
-                    // Top-ups only for a checkout this server made, for the
-                    // same thing (review M2).
-                    let rec = tx
-                        .query_row(
-                            "SELECT household FROM checkouts WHERE id = ?1 AND what = ?2",
-                            params![transaction, what],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    match rec {
-                        Some(household) => {
-                            let each = if what == "texts" {
-                                h.cfg.caps.texts_topup
-                            } else {
-                                h.cfg.caps.labels_topup
-                            };
-                            tx.execute(
-                                "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
-                                 ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
-                                params![household, what, (each as i64) * (*quantity as i64)],
-                            )?;
-                        }
-                        None => flag(&tx, now, None, "top-up for no checkout this server made; ignored")?,
-                    }
-                }
-                BillingKind::Ignored => {}
+            Err(e) => {
+                s.limit("webhook-bad", &ip.0)?;
+                super::alert_daily(
+                    &h.db(),
+                    "webhook_refused",
+                    now,
+                    50,
+                    "a billing webhook was refused (signature missing, wrong or too old); if Paddle's own deliveries fail, check the webhook secret",
+                );
+                return Err(match e {
+                    WebhookError::Stale => ApiErr::new(StatusCode::UNAUTHORIZED, "stale", "signed too long ago"),
+                    _ => ApiErr::new(StatusCode::UNAUTHORIZED, "bad_signature", "signature did not verify"),
+                });
             }
-            tx.commit()?;
-        }
-        if let Some(sub) = to_cancel
-            && let Err(e) = h.providers.billing.cancel(&sub, true)
-        {
-            eprintln!("housewright-server: cancelling an orphaned subscription failed: {e}");
-        }
-        if let Some(m) = mail
-            && let Err(e) = h.providers.mailer.send(&m)
-        {
-            eprintln!("housewright-server: warning e-mail failed: {e}");
-        }
+        };
+        let more = transactions_to_try(h, &ev);
+        apply_event(h, &ev, now, &more)?;
         Ok(StatusCode::OK)
     })
     .await
 }
 
+/// For a subscription the server has no record of, and whose event names
+/// no checkout of ours (Paddle names the transaction only on
+/// `subscription.created`, so if that delivery was lost every later event
+/// is a stranger): ask the payment service which transactions were billed
+/// on it, so one of them can match a checkout (review HO-1). Asked before
+/// the database is locked; a failure is logged and the event is then
+/// handled as before (flagged).
+fn transactions_to_try(h: &Hosted, ev: &super::providers::BillingEvent) -> Vec<String> {
+    let BillingKind::Subscription {
+        subscription,
+        transaction,
+        ..
+    } = &ev.kind
+    else {
+        return vec![];
+    };
+    let known = {
+        let conn = h.db();
+        let has_sub: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE subscription = ?1)",
+                [subscription],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        let has_checkout: bool = match transaction {
+            Some(t) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM checkouts WHERE id = ?1)",
+                    [t],
+                    |r| r.get(0),
+                )
+                .unwrap_or(true),
+            None => false,
+        };
+        has_sub || has_checkout
+    };
+    if known {
+        return vec![];
+    }
+    match h.providers.billing.lookup_subscription(subscription) {
+        Ok(Some((_, txns))) => txns,
+        Ok(None) => vec![],
+        Err(e) => {
+            eprintln!(
+                "housewright-server: looking up a subscription at the payment service failed: {e}"
+            );
+            vec![]
+        }
+    }
+}
+
+/// Apply one verified billing event (a webhook, or the payment service's
+/// own record found by [`reconcile`]). `more_transactions` are other
+/// transactions of the event's subscription to match against the
+/// server's checkouts.
+pub(crate) fn apply_event(
+    h: &Hosted,
+    ev: &super::providers::BillingEvent,
+    now: u64,
+    more_transactions: &[String],
+) -> R<()> {
+    let mut mail = None;
+    let mut to_cancel: Option<String> = None;
+    {
+        let mut conn = h.db();
+        let tx = conn.transaction()?;
+        let fresh = tx.execute(
+            "INSERT OR IGNORE INTO webhook_events (id, received_ms) VALUES (?1, ?2)",
+            params![ev.id, now as i64],
+        )?;
+        if fresh == 0 {
+            return Ok(());
+        }
+        match &ev.kind {
+            BillingKind::Subscription {
+                household: hint,
+                subscription,
+                transaction,
+                customer,
+                status,
+                period,
+                blocks,
+                ends_ms,
+            } => {
+                // Which household: the one that already has this
+                // subscription, else the one the server's own checkout
+                // record names. The event's custom data is only a hint
+                // and never decides (review M2).
+                let known = tx
+                    .query_row(
+                        "SELECT ref FROM households WHERE subscription = ?1",
+                        [subscription],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                let mut from_checkout = None;
+                for t in transaction.iter().chain(more_transactions) {
+                    from_checkout = tx
+                        .query_row(
+                            "SELECT household FROM checkouts WHERE id = ?1 AND what IN ('month', 'year')",
+                            [t],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    if from_checkout.is_some() {
+                        break;
+                    }
+                }
+                let target = known.clone().or(from_checkout.clone());
+                if let (Some(t), Some(hint)) = (&target, hint)
+                    && t != hint
+                {
+                    flag(
+                        &tx,
+                        now,
+                        Some(subscription),
+                        "custom data names another household; the server's record was used",
+                    )?;
+                }
+                let plan = target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten());
+                if plan.as_ref().is_some_and(|p| p.state == "deleting") {
+                    // Being deleted right now (review HO-9): nothing is
+                    // recorded, and the payment service retries later,
+                    // when paying restores it as a fresh household.
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "busy",
+                        "this household is being deleted; try again in a minute",
+                    ));
+                }
+                match (plan, period) {
+                    (None, _) if from_checkout.is_some() && status != "ended" => {
+                        // Our checkout, but the account was deleted
+                        // meanwhile: never keep billing it (review L3).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription for a deleted account; cancelled",
+                        )?;
+                        to_cancel = Some(subscription.clone());
+                    }
+                    (None, _) => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription for no checkout this server made; ignored",
+                        )?;
+                    }
+                    (Some(p), None) if known.is_some() && status != "trialing" => {
+                        // A subscription we already apply whose items
+                        // changed into something that is not one plan
+                        // price: its status still counts (a cancellation
+                        // must never be lost); its period and blocks do
+                        // not (review HO-14).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription items are not exactly one plan price; its status was applied, its period and blocks were not",
+                        )?;
+                        if ev.occurred_ms >= p.last_event_ms {
+                            tx.execute(
+                                "UPDATE households SET ends_ms = ?2, last_event_ms = ?3 WHERE ref = ?1",
+                                params![p.r#ref, ends_ms.map(|v| v as i64), ev.occurred_ms as i64],
+                            )?;
+                            match status.as_str() {
+                                "active" | "past_due" => {
+                                    tx.execute(
+                                        "UPDATE households SET state = ?2 WHERE ref = ?1 AND state IN ('active', 'past_due')",
+                                        params![p.r#ref, status],
+                                    )?;
+                                }
+                                _ => mail = plans::lapse(&tx, &h.cfg, &p.r#ref, now)?,
+                            }
+                        }
+                    }
+                    (Some(_), None) => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "subscription without exactly one plan price; ignored",
+                        )?;
+                    }
+                    (Some(_), Some(_)) if status == "trialing" => {
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "Paddle trial; not treated as paid",
+                        )?;
+                    }
+                    (Some(p), Some(_))
+                        if known.is_none()
+                            && status != "ended"
+                            && p.subscription.is_some()
+                            && matches!(p.state.as_str(), "active" | "past_due") =>
+                    {
+                        // A second payment for a household that is
+                        // already paid: cancel it at once (review L3).
+                        // A household whose server copy was deleted is
+                        // not this case: paying again restores it as a
+                        // fresh, empty space (review pass 2, P1; D-209).
+                        flag(
+                            &tx,
+                            now,
+                            Some(subscription),
+                            "duplicate subscription; cancelled",
+                        )?;
+                        to_cancel = Some(subscription.clone());
+                    }
+                    (Some(p), Some(period)) => {
+                        if ev.occurred_ms >= p.last_event_ms {
+                            let household = &p.r#ref;
+                            let customer =
+                                customer_to_keep(&tx, now, &p, customer.as_deref(), subscription)?;
+                            tx.execute(
+                                "UPDATE households SET subscription = ?2, customer = COALESCE(customer, ?3),
+                                     period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
+                                 WHERE ref = ?1",
+                                params![
+                                    household,
+                                    subscription,
+                                    customer,
+                                    period,
+                                    *blocks as i64,
+                                    ends_ms.map(|v| v as i64),
+                                    ev.occurred_ms as i64
+                                ],
+                            )?;
+                            match status.as_str() {
+                                "active" | "past_due" => {
+                                    // Paid (again): out of trial or read-only.
+                                    tx.execute(
+                                        "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
+                                             read_only_since_ms = NULL, delete_at_ms = NULL,
+                                             warned1_ms = NULL, warned2_ms = NULL
+                                         WHERE ref = ?1",
+                                        params![household, status],
+                                    )?;
+                                }
+                                _ => {
+                                    mail = plans::lapse(&tx, &h.cfg, household, now)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            BillingKind::Purchase {
+                transaction,
+                what,
+                quantity,
+            } => {
+                // Top-ups only for a checkout this server made, for the
+                // same thing (review M2).
+                let rec = tx
+                    .query_row(
+                        "SELECT household FROM checkouts WHERE id = ?1 AND what = ?2",
+                        params![transaction, what],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                match rec {
+                    Some(household) => {
+                        let each = if what == "texts" {
+                            h.cfg.caps.texts_topup
+                        } else {
+                            h.cfg.caps.labels_topup
+                        };
+                        let amount = (each as i64) * (*quantity as i64);
+                        tx.execute(
+                            "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
+                            params![household, what, amount],
+                        )?;
+                        // Remembered, so a refund or chargeback can take it
+                        // back (review HO-13).
+                        tx.execute(
+                            "INSERT OR REPLACE INTO topup_credits (txn, household, kind, amount, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![transaction, household, what, amount, now as i64],
+                        )?;
+                    }
+                    None => flag(
+                        &tx,
+                        now,
+                        None,
+                        "top-up for no checkout this server made; ignored",
+                    )?,
+                }
+            }
+            BillingKind::Refused(note) => flag(&tx, now, None, note)?,
+            BillingKind::Adjustment {
+                transaction,
+                action,
+                status,
+            } => {
+                // Refunds and chargebacks (review HO-13). A top-up's units
+                // are taken back (what is left of them); anything else is
+                // for the operator to look at.
+                let money_back = matches!(action.as_str(), "refund" | "chargeback");
+                let done = if action == "refund" {
+                    "refunded"
+                } else {
+                    "charged back"
+                };
+                let credit: Option<(String, String, i64)> = tx
+                    .query_row(
+                        "SELECT household, kind, amount FROM topup_credits WHERE txn = ?1",
+                        [transaction],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                match (money_back && status == "approved", credit) {
+                    (true, Some((household, kind, amount))) => {
+                        tx.execute(
+                            "UPDATE topups SET remaining = MAX(0, remaining - ?3) WHERE household = ?1 AND kind = ?2",
+                            params![household, kind, amount],
+                        )?;
+                        tx.execute("DELETE FROM topup_credits WHERE txn = ?1", [transaction])?;
+                        flag(
+                            &tx,
+                            now,
+                            None,
+                            &format!("a {kind} top-up was {done}; its units were taken back"),
+                        )?;
+                    }
+                    (true, None) => flag(
+                        &tx,
+                        now,
+                        None,
+                        &format!(
+                            "a payment ({transaction}) was {done}; check the subscription at the payment service"
+                        ),
+                    )?,
+                    (false, _) if action.starts_with("chargeback") => flag(
+                        &tx,
+                        now,
+                        None,
+                        &format!("a chargeback event ({action}, {status}) for {transaction}"),
+                    )?,
+                    (false, _) => {}
+                }
+            }
+            BillingKind::Ignored => {}
+        }
+        tx.commit()?;
+    }
+    if let Some(sub) = to_cancel
+        && let Err(e) = h.providers.billing.cancel(&sub, true)
+    {
+        super::alert(&format!("cancelling an orphaned subscription failed: {e}"));
+    }
+    if let Some(m) = mail
+        && let Err(e) = h.providers.mailer.send(&m)
+    {
+        eprintln!("housewright-server: warning e-mail failed: {e}");
+    }
+    Ok(())
+}
+
+/// The customer an event may record for a household (review HO-4): a
+/// household keeps the customer the server made for it; an event naming
+/// another is flagged and never replaces it, and a customer another
+/// household already has is never given to this one.
+fn customer_to_keep(
+    tx: &rusqlite::Connection,
+    now: u64,
+    p: &Plan,
+    named: Option<&str>,
+    subscription: &String,
+) -> rusqlite::Result<Option<String>> {
+    let Some(named) = named else {
+        return Ok(None);
+    };
+    match &p.customer {
+        Some(c) if c == named => Ok(None),
+        Some(_) => {
+            flag(
+                tx,
+                now,
+                Some(subscription),
+                "the payment service names another customer for this household's subscription; the household's own customer was kept (someone may have typed another person's address at the checkout)",
+            )?;
+            Ok(None)
+        }
+        None => {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE customer = ?1 AND ref != ?2)",
+                params![named, p.r#ref],
+                |r| r.get(0),
+            )?;
+            if taken {
+                flag(
+                    tx,
+                    now,
+                    Some(subscription),
+                    "the payment service names another household's customer; not recorded",
+                )?;
+                Ok(None)
+            } else {
+                Ok(Some(named.to_string()))
+            }
+        }
+    }
+}
+
+/// Checkouts for a plan that are this young are checked once a day (review
+/// HO-1): a payment whose webhook never arrived still becomes the plan.
+const RECONCILE_MS: u64 = 7 * 86_400_000;
+/// At most so many checkouts are asked about in one day's check.
+const RECONCILE_MAX: i64 = 200;
+
+/// Once a UTC day (from the minute tick): for each plan checkout of the
+/// last seven days whose household still has no subscription, ask the
+/// payment service whether it became one, and if so apply the payment
+/// service's own record of it exactly as a webhook would be applied. A
+/// payment found this way logs an ALERT: a webhook was lost.
+pub(crate) fn reconcile(s: &AppState) {
+    let Some(h) = s.hosted() else { return };
+    let now = s.now();
+    let checkouts: Vec<String> = {
+        let conn = h.db();
+        if !plans::bump_if_under(&conn, "job:reconcile", now, 1).unwrap_or(false) {
+            return;
+        }
+        conn.prepare(
+            "SELECT c.id FROM checkouts c JOIN households hh ON hh.ref = c.household
+             WHERE c.what IN ('month', 'year') AND c.created_ms > ?1
+               AND hh.subscription IS NULL AND hh.state != 'deleting'
+             ORDER BY c.created_ms DESC LIMIT ?2",
+        )
+        .and_then(|mut st| {
+            st.query_map(
+                params![now.saturating_sub(RECONCILE_MS) as i64, RECONCILE_MAX],
+                |r| r.get(0),
+            )?
+            .collect()
+        })
+        .unwrap_or_default()
+    };
+    for txn in checkouts {
+        let found = h
+            .providers
+            .billing
+            .subscription_of(&txn)
+            .and_then(|sub| match sub {
+                Some(sub) => h.providers.billing.lookup_subscription(&sub),
+                None => Ok(None),
+            });
+        let (mut ev, mut txns) = match found {
+            Ok(Some(x)) => x,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!(
+                    "housewright-server: the daily payment check could not ask the payment service: {e}"
+                );
+                continue;
+            }
+        };
+        let BillingKind::Subscription { subscription, .. } = &ev.kind else {
+            continue;
+        };
+        let sub = subscription.clone();
+        // One application per subscription and day; a real webhook later
+        // is still applied (its own id), in order of time.
+        ev.id = format!("reconcile:{sub}:{}", plans::day_of(now));
+        txns.push(txn);
+        if let Err(e) = apply_event(h, &ev, now, &txns) {
+            eprintln!("housewright-server: the daily payment check failed: {e:?}");
+            continue;
+        }
+        let now_known: bool = h
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE subscription = ?1)",
+                [&sub],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if now_known {
+            super::alert(&format!(
+                "a payment had not reached the server (subscription {sub}); it was applied from the payment service's own record. Check the webhook deliveries in Paddle."
+            ));
+        }
+    }
+}
+
 /// Something about billing the operator should look at (review L3). The
-/// server logs one line too; `billing_flags` keeps the detail.
+/// server logs an ALERT line too (review HO-1); `billing_flags` keeps the
+/// detail.
 fn flag(
     conn: &rusqlite::Connection,
     now: u64,
     subscription: Option<&String>,
     note: &str,
 ) -> rusqlite::Result<()> {
-    eprintln!("housewright-server: billing needs a look: {note}");
+    super::alert(&format!("billing needs a look: {note}"));
     conn.execute(
         "INSERT INTO billing_flags (at_ms, subscription, note) VALUES (?1, ?2, ?3)",
         params![now as i64, subscription, note],
@@ -1096,8 +1700,37 @@ mod tests {
             "a@b@x.org",
             "a@x.org,b@y.org",
             "a@.org",
+            // Review HO-6: no comments, quoting, non-ASCII local parts,
+            // address literals or doubled dots.
+            "pat(comment)@x.org",
+            "\"pat\"@x.org",
+            "pät@x.org",
+            "pat@[1.2.3.4]",
+            "pat@1.2.3.4",
+            "pa..t@x.org",
+            ".pat@x.org",
+            "pat@x..org",
+            "pat@-x.org",
+            "pat@x.123",
         ] {
             assert!(normal_email(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            normal_email("Pat@Bücher.example").as_deref(),
+            Some("pat@xn--bcher-kva.example")
+        );
+        assert_eq!(
+            normal_email("o'brien+x@x.org").as_deref(),
+            Some("o'brien+x@x.org")
+        );
+        for (a, k) in [
+            ("v.i.c+1@googlemail.com", "vic@gmail.com"),
+            ("vic@gmail.com", "vic@gmail.com"),
+            ("pat+news@x.org", "pat@x.org"),
+            ("p.at@x.org", "p.at@x.org"),
+            ("+x@x.org", "+x@x.org"),
+        ] {
+            assert_eq!(mailbox_key(a), k, "{a}");
         }
     }
 }

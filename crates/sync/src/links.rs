@@ -35,6 +35,7 @@ impl SyncClient {
     }
 
     pub fn link_create(&mut self, store: &Store, req: &CreateLink) -> Result<()> {
+        check_id(&req.id)?;
         self.link_call(store, "POST", "/v1/s/{space}/links".into(), body(req))?;
         Ok(())
     }
@@ -98,8 +99,10 @@ impl SyncClient {
     }
 }
 
+/// A link id is 32 lowercase hex characters, the one spelling the server
+/// and the household use (uppercase is refused, as everywhere else).
 fn check_id(id: &str) -> Result<()> {
-    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
     } else {
         Err(SyncError::Invalid("bad link id".into()))

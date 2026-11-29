@@ -16,6 +16,9 @@ CONF_SHOPPING_ENTITY: Final = "shopping_entity"
 DEFAULT_SHOPPING_ENTITY: Final = "todo.shopping_list"
 
 DEFAULT_URL: Final = "http://127.0.0.1:8788"
+# Where the add-on leaves the bridge's token, inside Home Assistant's
+# config folder (it never prints it to the log).
+ADDON_TOKEN_FILE: Final = ("housewright", "bridge-token")
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 15
 REQUEST_TIMEOUT: Final = 20

@@ -23,7 +23,18 @@ export interface ReminderService {
   test(inSeconds: number): Promise<Reminder>;
   /** A notification button that needs the app (Reschedule), if one was tapped. */
   takePendingAction(): Promise<{ action: string; taskId: string } | null>;
+  /** What "Hide reminder details on the lock screen" does here, or null
+   * where reminders never reach a lock screen (the setting is not offered). */
+  lockScreenHelp(): string | null;
 }
+
+/** The help under "Hide reminder details on the lock screen", per phone. */
+export const LOCK_SCREEN_HELP = {
+  android:
+    'Your phone still sounds or vibrates for a reminder, but shows it only after you unlock. Done and Reschedule work as before.',
+  ios:
+    'An iPhone app cannot hide text on the lock screen only, so reminders then say only “A reminder is due” everywhere; open Housewright to see which. Done and Reschedule work as before. To hide details on the lock screen only and keep them after unlocking, leave this off and use your iPhone’s Settings > Notifications > Housewright > Show Previews > When Unlocked.',
+} as const;
 
 class NoReminders implements ReminderService {
   describe() {
@@ -42,6 +53,9 @@ class NoReminders implements ReminderService {
     throw new Error('Reminders are not available here.');
   }
   async takePendingAction() {
+    return null;
+  }
+  lockScreenHelp() {
     return null;
   }
 }
@@ -91,12 +105,18 @@ class WebReminders implements ReminderService {
   async takePendingAction() {
     return null;
   }
+  lockScreenHelp() {
+    return null;
+  }
 }
 
 class NativeReminders implements ReminderService {
   constructor(private platform: 'android' | 'ios') {}
   private async core() {
     return import('@tauri-apps/api/core');
+  }
+  lockScreenHelp() {
+    return LOCK_SCREEN_HELP[this.platform];
   }
   describe() {
     return this.platform === 'ios'

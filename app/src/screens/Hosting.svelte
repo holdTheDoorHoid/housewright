@@ -5,6 +5,7 @@
   // confirmation, the same effort as signing up (D-218). No countdowns,
   // no nagging: the plan is shown here, and a banner appears only when
   // something needs doing (D-199).
+  import { ownSiteProblem } from '../lib/origin';
   import { onDestroy } from 'svelte';
   import { call, type HostingInfo, type HostingStatus, type RecoveryKeyOut } from '../lib/api';
   import { errorText } from '../lib/actions';
@@ -65,7 +66,11 @@
   async function start(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       const r = await call('hosting_signin_start', { server, email });
       matchNumber = r.match_number;

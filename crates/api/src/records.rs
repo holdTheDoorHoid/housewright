@@ -44,11 +44,59 @@ pub const DOWNLOAD_COMMANDS: &[&str] = &[
     "calendar_ics",
 ];
 
+/// Reported for a file whose stored type is not one Housewright makes.
+const UNKNOWN_TYPE: &str = "application/octet-stream";
+
+/// The media type reported for an attachment (WE-1): the stored type only
+/// when it is one Housewright itself makes (a JPEG photo or a PDF);
+/// anything else, such as `text/html` on a record stored before records
+/// were checked, is reported as `application/octet-stream`, which the
+/// interface only ever downloads. [`checked_file`] makes sure the bytes
+/// handed out really are of the reported type.
+pub(crate) fn reported_type(a: &Attachment) -> &'static str {
+    housewright_core::model::ATTACHMENT_MEDIA_TYPES
+        .into_iter()
+        .find(|t| *t == a.media_type)
+        .unwrap_or(UNKNOWN_TYPE)
+}
+
+/// What the bytes are, by their first bytes: the only two kinds of file
+/// Housewright stores.
+fn sniffed_type(bytes: &[u8]) -> Option<&'static str> {
+    if photo::sniff_image(bytes) == Some("image/jpeg") {
+        Some("image/jpeg")
+    } else if photo::is_pdf(bytes) {
+        Some("application/pdf")
+    } else {
+        None
+    }
+}
+
+/// Hand out a file's bytes only when they are what was reported for it
+/// (WE-1): a thumbnail must be a JPEG, a file reported as a photo or PDF
+/// must be one. A record from another device can name any stored bytes,
+/// so the record's word is not taken for it. A file reported as
+/// `application/octet-stream` claims nothing and is handed out as it is.
+fn checked_file(a: &Attachment, thumb: bool, bytes: Vec<u8>) -> Result<Vec<u8>, ApiError> {
+    let want = if thumb {
+        "image/jpeg"
+    } else {
+        reported_type(a)
+    };
+    if want == UNKNOWN_TYPE || sniffed_type(&bytes) == Some(want) {
+        Ok(bytes)
+    } else {
+        Err(ApiError::invalid(
+            "this file is not the photo or PDF its record says it is, so Housewright will not open it",
+        ))
+    }
+}
+
 pub(crate) fn attachment_out(a: &Attachment) -> AttachmentOut {
     AttachmentOut {
         id: a.id.to_string(),
         name: a.name.clone(),
-        media_type: a.media_type.clone(),
+        media_type: reported_type(a).to_string(),
         size: a.size,
         kind: a.kind,
         has_thumb: a.thumb_sha256.is_some(),
@@ -249,18 +297,19 @@ impl Api {
                 let a: FileArgs = args(a)?;
                 let id: AttachmentId = parse_id(&a.id, "attachment")?;
                 let att: Attachment = self.store.fetch(&id.to_string())?;
-                let hash = match (&att.thumb_sha256, a.thumb) {
-                    (Some(t), true) => t.clone(),
-                    _ => att.sha256.clone(),
+                let (hash, thumb) = match (&att.thumb_sha256, a.thumb) {
+                    (Some(t), true) => (t.clone(), true),
+                    _ => (att.sha256.clone(), false),
                 };
-                match self.blobs.get(&hash)? {
-                    Some(b) => Ok(b),
+                let bytes = match self.blobs.get(&hash)? {
+                    Some(b) => b,
                     // Not here yet: fetch it from the sync server (D-97).
                     None => self.fetch_missing_file(&hash).ok_or_else(|| ApiError {
                         code: "not_found".into(),
                         message: "this file's contents are not on this device yet".into(),
-                    }),
-                }
+                    })?,
+                };
+                checked_file(&att, thumb, bytes)
             }
             "full_backup" => Ok(backup::write(&self.store, self.blobs.as_ref())?),
             "label_sheet_pdf" => {

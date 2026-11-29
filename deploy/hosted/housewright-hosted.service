@@ -2,6 +2,11 @@
 # Caddy. Secrets are systemd credentials: files in /etc/housewright/secrets
 # (root, 0600), handed to the service at start in
 # /run/credentials/housewright-hosted.service/, never in the environment.
+# The data folder also holds hash-key (made at first start, 0600): the key
+# for the keyed hashes in accounts.db. It is not in the backups (review
+# HO-12); keep an offline copy with the restic password (docs/GO-LIVE.md).
+#
+# Not validated here: run `systemd-analyze verify` on the server.
 [Unit]
 Description=Housewright hosting (sync server, hosted mode)
 After=network-online.target
@@ -10,6 +15,10 @@ Wants=network-online.target
 [Service]
 User=housewright
 Group=housewright
+# A web app served from another origin that should start sign-ins from a
+# browser needs its origin here (review HO-7), e.g.
+#   --app-origin https://app.{{HOSTING_DOMAIN}}
+# The Tauri apps and the hosting page's own origin need nothing.
 ExecStart=/usr/local/bin/housewright-server --listen 127.0.0.1:8787 --data-dir /var/lib/housewright --behind-proxy --hosted /etc/housewright/hosted.toml
 LoadCredential=paddle-api-key:/etc/housewright/secrets/paddle-api-key
 LoadCredential=paddle-webhook-secret:/etc/housewright/secrets/paddle-webhook-secret
@@ -35,6 +44,23 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=
+# Review HO-16. The service needs ordinary system calls only, no clock,
+# host name, kernel log, set-uid files, real-time scheduling, other
+# processes' details or shared IPC.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+# One file handle per connection, download and database file (the server
+# review's SV-3 hand-off): the default 1,024 is reached long before
+# memory or the body limits are.
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target

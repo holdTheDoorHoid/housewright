@@ -218,7 +218,9 @@ pub async fn create_link(
             |r| r.get(0),
         )?;
         if running >= limits::LINKS_PER_SPACE {
-            return Err(ApiErr::conflict(
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                "too_many_links",
                 "this household already has the most links a server allows; stop some first",
             ));
         }

@@ -22,8 +22,9 @@ serde_json.workspace = true
 rusqlite.workspace = true
 clap.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
-tower-http = { version = "0.6", features = ["cors", "limit"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "sync"] }
+# `timeout`: per-frame request-body and whole-request timeouts (review SV-3).
+tower-http = { version = "0.6", features = ["cors", "limit", "timeout"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
@@ -37,6 +38,11 @@ hmac = "0.13"
 toml.workspace = true
 base64 = "0.22"
 url = "2"
+
+# Free disk space for the hosted service's watermark (review HO-5):
+# `statvfs`. Already in the dependency tree (tokio); MIT or Apache-2.0.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

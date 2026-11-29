@@ -19,7 +19,21 @@
 //! content_key  = k("housewright/v1/link/content")        the manifest (what the page shows)
 //! auth_key     = k("housewright/v1/link/auth")           proves a submission came from the link
 //!
-//! manifest  = "HWM1" ‖ n(12) ‖ AES-256-GCM(content_key, n, json, T("housewright/v1/link/manifest", link_id))
+//! (sk, vk)     = a P-256 ECDSA key pair per link, made on the household device
+//! fp           = SHA-256(T("housewright/v1/link/manifest-key", vk))[..16]
+//! fragment     = base64url(S ‖ fp)          the link is https://server/l/#<fragment>
+//!
+//! sig      = ECDSA-P256-SHA256(sk, T("housewright/v1/link/manifest-sig", link_id, u64be(version), json)),
+//!            raw r ‖ s (64 bytes), s in the lower half of the group order
+//! inner    = vk(65) ‖ u64be(version) ‖ sig(64) ‖ json
+//! manifest = "HWM2" ‖ n(12) ‖ AES-256-GCM(content_key, n, inner, T("housewright/v2/link/manifest", link_id))
+//!
+//! Every holder of the link knows `content_key`, so the encryption only
+//! keeps the manifest from the server. What makes it the household's is
+//! the signature: a link holder (or the server) can encrypt anything, but
+//! cannot sign for a key whose fingerprint is in the fragment, which the
+//! server never sees (review CR-2). The version stops the server serving
+//! an older genuine manifest to a browser that has seen a newer one (CR-3).
 //!
 //! submission (to the household's link key pk, P-256, whose private half
 //! only household devices hold):
@@ -44,9 +58,11 @@
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use p256::ecdsa::signature::{Signer as _, Verifier as _};
+use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use p256::{PublicKey, SecretKey};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::encoding::{b64, hex, unb64, unb64_array, unhex_array};
 use crate::primitives::{
@@ -54,11 +70,14 @@ use crate::primitives::{
 };
 use crate::{CryptoError, Result};
 
-pub const MANIFEST_MAGIC: &[u8; 4] = b"HWM1";
+pub const MANIFEST_MAGIC: &[u8; 4] = b"HWM2";
 pub const SUBMISSION_MAGIC: &[u8; 4] = b"HWS1";
 pub const REPLY_MAGIC: &[u8; 4] = b"HWR1";
 const GCM_NONCE: usize = 12;
 const PK_LEN: usize = 65;
+const SIG_LEN: usize = 64;
+/// The bytes of the signing key's fingerprint carried in the fragment.
+pub const FINGERPRINT_LEN: usize = 16;
 /// Submissions are padded to this before encryption.
 pub const SUBMISSION_BLOCK: usize = 4096;
 
@@ -83,12 +102,13 @@ impl LinkSecret {
         }
     }
 
-    /// From the URL fragment (base64url, no padding).
+    /// From the stored secret alone (base64url, no padding; see [`LinkSecret::token`]).
     pub fn from_token(token: &str) -> Result<Self> {
         Ok(Self::from_bytes(unb64_array::<32>(token.trim())?))
     }
 
-    /// What goes after `#` in the link.
+    /// The secret alone, as the household stores it. The link handed out is
+    /// [`LinkSecret::fragment`], which adds the signing key's fingerprint.
     pub fn token(&self) -> String {
         b64(self.s.as_ref())
     }
@@ -112,17 +132,61 @@ impl LinkSecret {
         b64(&sha256(self.k("housewright/v1/link/server-token").as_ref()))
     }
 
-    pub fn seal_manifest(&self, json: &[u8]) -> Result<Vec<u8>> {
+    /// What goes after `#` in the link: the secret and the fingerprint of
+    /// the key that signs the link's manifest. The fragment never reaches
+    /// the server, so the server cannot swap the fingerprint.
+    pub fn fragment(&self, vk: &LinkVerifyingKey) -> String {
+        let mut b = Zeroizing::new(self.s.to_vec());
+        b.extend_from_slice(&vk.fingerprint());
+        b64(&b)
+    }
+
+    /// The secret and the signing key's fingerprint from a link's fragment.
+    pub fn from_fragment(fragment: &str) -> Result<(Self, [u8; FINGERPRINT_LEN])> {
+        let b = Zeroizing::new(unb64_array::<{ 32 + FINGERPRINT_LEN }>(fragment.trim())?);
+        let mut s = [0u8; 32];
+        s.copy_from_slice(&b[..32]);
+        let mut fp = [0u8; FINGERPRINT_LEN];
+        fp.copy_from_slice(&b[32..]);
+        let secret = Self::from_bytes(s);
+        s.zeroize();
+        Ok((secret, fp))
+    }
+
+    /// Sign and encrypt a manifest. `version` must grow with every update
+    /// of the link's manifest: the page refuses one lower than it has seen.
+    pub fn seal_manifest(&self, sk: &LinkSigningKey, version: u64, json: &[u8]) -> Result<Vec<u8>> {
+        let sig = sk.sign(&manifest_sig_message(&self.id, version, json));
+        let mut inner = sk.public().bytes();
+        inner.extend_from_slice(&version.to_be_bytes());
+        inner.extend_from_slice(&sig);
+        inner.extend_from_slice(json);
+        self.seal_manifest_layer(&inner)
+    }
+
+    /// Only the encryption under the link secret, around any inner bytes:
+    /// what anyone holding the link can do. It proves nothing; it exists
+    /// so tests can build the forged manifests a hostile link holder could.
+    #[doc(hidden)]
+    pub fn seal_manifest_layer(&self, inner: &[u8]) -> Result<Vec<u8>> {
         let key = self.k("housewright/v1/link/content");
-        let aad = transcript("housewright/v1/link/manifest", &[&self.id]);
+        let aad = transcript("housewright/v2/link/manifest", &[&self.id]);
         let nonce = random::<GCM_NONCE>()?;
         let mut out = MANIFEST_MAGIC.to_vec();
         out.extend_from_slice(&nonce);
-        out.extend(gcm_seal(&key, &nonce, json, &aad)?);
+        out.extend(gcm_seal(&key, &nonce, inner, &aad)?);
         Ok(out)
     }
 
-    pub fn open_manifest(&self, wire: &[u8]) -> Result<Vec<u8>> {
+    /// Open a manifest the way the page does: decrypt, then check that the
+    /// signing key is the one whose fingerprint is in the link and that
+    /// the signature verifies. Only then are the version and JSON returned.
+    /// (Whether the version is new enough is the caller's to check.)
+    pub fn open_manifest(
+        &self,
+        fingerprint: &[u8; FINGERPRINT_LEN],
+        wire: &[u8],
+    ) -> Result<(u64, Vec<u8>)> {
         let rest = wire
             .strip_prefix(MANIFEST_MAGIC.as_slice())
             .ok_or(CryptoError::Decrypt)?;
@@ -131,8 +195,24 @@ impl LinkSecret {
         }
         let (nonce, ct) = rest.split_at(GCM_NONCE);
         let key = self.k("housewright/v1/link/content");
-        let aad = transcript("housewright/v1/link/manifest", &[&self.id]);
-        gcm_open(&key, nonce, ct, &aad)
+        let aad = transcript("housewright/v2/link/manifest", &[&self.id]);
+        let inner = gcm_open(&key, nonce, ct, &aad)?;
+        if inner.len() < PK_LEN + 8 + SIG_LEN {
+            return Err(CryptoError::Malformed("manifest too short".into()));
+        }
+        let (vk, rest) = inner.split_at(PK_LEN);
+        let (version, rest) = rest.split_at(8);
+        let (sig, json) = rest.split_at(SIG_LEN);
+        let vk = LinkVerifyingKey::from_bytes(vk)?;
+        if !bool::from(subtle::ConstantTimeEq::ct_eq(
+            &vk.fingerprint()[..],
+            &fingerprint[..],
+        )) {
+            return Err(CryptoError::Signature);
+        }
+        let version = u64::from_be_bytes(version.try_into().expect("8 bytes"));
+        vk.verify(&manifest_sig_message(&self.id, version, json), sig)?;
+        Ok((version, json.to_vec()))
     }
 
     fn submission_tag(
@@ -309,6 +389,82 @@ impl LinkPublic {
     }
 }
 
+fn manifest_sig_message(link_id: &[u8; 16], version: u64, json: &[u8]) -> Vec<u8> {
+    transcript(
+        "housewright/v1/link/manifest-sig",
+        &[link_id, &version.to_be_bytes(), json],
+    )
+}
+
+/// The key that signs a link's manifest (ECDSA on P-256 with SHA-256, which
+/// every browser's Web Crypto verifies). Held only by household devices,
+/// beside the link's private key; its fingerprint is in the link itself.
+pub struct LinkSigningKey(SigningKey);
+
+impl LinkSigningKey {
+    pub fn generate() -> Result<Self> {
+        Ok(Self(SigningKey::from(random_scalar()?)))
+    }
+    pub fn from_b64(s: &str) -> Result<Self> {
+        let b = Zeroizing::new(unb64(s.trim())?);
+        SecretKey::from_slice(&b)
+            .map(|k| Self(SigningKey::from(k)))
+            .map_err(|_| CryptoError::Malformed("bad link signing key".into()))
+    }
+    pub fn to_b64(&self) -> String {
+        let b = Zeroizing::new(self.0.to_bytes().to_vec());
+        b64(&b)
+    }
+    pub fn public(&self) -> LinkVerifyingKey {
+        LinkVerifyingKey(*self.0.verifying_key())
+    }
+    /// A signature as Web Crypto writes and reads it: `r ‖ s`, 32 bytes
+    /// each (not DER), with `s` always in the lower half of the group order
+    /// (RFC 6979 nonces; the high-`s` twin is refused on both sides).
+    pub fn sign(&self, msg: &[u8]) -> [u8; SIG_LEN] {
+        let sig: Signature = self.0.sign(msg);
+        sig.normalize_s().to_bytes().into()
+    }
+}
+
+/// The public half of [`LinkSigningKey`] (inside each manifest).
+pub struct LinkVerifyingKey(VerifyingKey);
+
+impl LinkVerifyingKey {
+    /// The 65-byte uncompressed point, as Web Crypto's `raw` export.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.to_sec1_point(false).as_bytes().to_vec()
+    }
+    pub fn from_bytes(b: &[u8]) -> Result<Self> {
+        if b.len() != PK_LEN || b[0] != 4 {
+            return Err(CryptoError::Malformed("bad link signing key".into()));
+        }
+        VerifyingKey::from_sec1_bytes(b)
+            .map(Self)
+            .map_err(|_| CryptoError::Malformed("bad link signing key".into()))
+    }
+    /// What the link's fragment carries.
+    pub fn fingerprint(&self) -> [u8; FINGERPRINT_LEN] {
+        let d = sha256(&transcript(
+            "housewright/v1/link/manifest-key",
+            &[&self.bytes()],
+        ));
+        let mut fp = [0u8; FINGERPRINT_LEN];
+        fp.copy_from_slice(&d[..FINGERPRINT_LEN]);
+        fp
+    }
+    /// Check a raw `r ‖ s` signature. Refused: any length but 64, `r` or `s`
+    /// zero or not below the group order, and `s` in the upper half (the
+    /// page refuses the same).
+    pub fn verify(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
+        let sig = Signature::from_slice(sig).map_err(|_| CryptoError::Signature)?;
+        if sig.normalize_s() != sig {
+            return Err(CryptoError::Signature);
+        }
+        self.0.verify(msg, &sig).map_err(|_| CryptoError::Signature)
+    }
+}
+
 /// A report's reply secret, chosen by the sender's browser and sent inside
 /// the submission.
 pub struct ReplySecret {
@@ -412,20 +568,157 @@ pub fn token_matches(token: &str, stored_hash: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn inner(vk: &[u8], version: u64, sig: &[u8], json: &[u8]) -> Vec<u8> {
+        let mut v = vk.to_vec();
+        v.extend_from_slice(&version.to_be_bytes());
+        v.extend_from_slice(sig);
+        v.extend_from_slice(json);
+        v
+    }
+
     #[test]
     fn manifest_round_trip_and_tamper() {
         let s = LinkSecret::generate().unwrap();
-        let w = s.seal_manifest(b"{\"v\":1}").unwrap();
-        assert_eq!(s.open_manifest(&w).unwrap(), b"{\"v\":1}");
+        let sk = LinkSigningKey::generate().unwrap();
+        let fp = sk.public().fingerprint();
+        let w = s.seal_manifest(&sk, 7, b"{\"v\":1}").unwrap();
+        assert_eq!(
+            s.open_manifest(&fp, &w).unwrap(),
+            (7, b"{\"v\":1}".to_vec())
+        );
         let mut bad = w.clone();
         let n = bad.len() - 1;
         bad[n] ^= 1;
-        assert!(s.open_manifest(&bad).is_err());
+        assert!(s.open_manifest(&fp, &bad).is_err());
         let other = LinkSecret::generate().unwrap();
-        assert!(other.open_manifest(&w).is_err());
-        let again = LinkSecret::from_token(&s.token()).unwrap();
+        assert!(other.open_manifest(&fp, &w).is_err());
+        // The fragment carries the secret and the fingerprint.
+        let (again, fp2) = LinkSecret::from_fragment(&s.fragment(&sk.public())).unwrap();
         assert_eq!(again.id, s.id);
-        assert_eq!(again.open_manifest(&w).unwrap(), b"{\"v\":1}");
+        assert_eq!(fp2, fp);
+        assert_eq!(again.open_manifest(&fp2, &w).unwrap().0, 7);
+        assert!(LinkSecret::from_fragment(&s.token()).is_err());
+        // Keys survive storage.
+        let sk2 = LinkSigningKey::from_b64(&sk.to_b64()).unwrap();
+        assert_eq!(sk2.public().bytes(), sk.public().bytes());
+    }
+
+    /// Review CR-2: someone holding the link (so the content key) and the
+    /// server together cannot make the page accept their own manifest.
+    #[test]
+    fn a_link_holder_cannot_forge_a_manifest() {
+        let s = LinkSecret::generate().unwrap();
+        let sk = LinkSigningKey::generate().unwrap();
+        let fp = sk.public().fingerprint();
+        let json = br#"{"v":1,"pk":"household"}"#;
+        // Another signing key, properly signed: wrong fingerprint.
+        let mallory = LinkSigningKey::generate().unwrap();
+        let forged = s
+            .seal_manifest(&mallory, 9, br#"{"v":1,"pk":"mallory"}"#)
+            .unwrap();
+        assert_eq!(
+            s.open_manifest(&fp, &forged).unwrap_err(),
+            CryptoError::Signature
+        );
+        // The household's key and an old signature over other content.
+        let msg = manifest_sig_message(&s.id, 9, json);
+        let sig = sk.sign(&msg);
+        let altered = s
+            .seal_manifest_layer(&inner(
+                &sk.public().bytes(),
+                9,
+                &sig,
+                br#"{"v":1,"pk":"mallory"}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            s.open_manifest(&fp, &altered).unwrap_err(),
+            CryptoError::Signature
+        );
+        // The genuine one, with the version changed.
+        let bumped = s
+            .seal_manifest_layer(&inner(&sk.public().bytes(), 10, &sig, json))
+            .unwrap();
+        assert_eq!(
+            s.open_manifest(&fp, &bumped).unwrap_err(),
+            CryptoError::Signature
+        );
+        // A signature made for another link.
+        let other = LinkSecret::generate().unwrap();
+        let moved = other.seal_manifest(&sk, 9, json).unwrap();
+        let (_, json_b) = other.open_manifest(&fp, &moved).unwrap();
+        let sig_other = sk.sign(&manifest_sig_message(&other.id, 9, &json_b));
+        let moved = s
+            .seal_manifest_layer(&inner(&sk.public().bytes(), 9, &sig_other, json))
+            .unwrap();
+        assert_eq!(
+            s.open_manifest(&fp, &moved).unwrap_err(),
+            CryptoError::Signature
+        );
+        // The genuine one opens.
+        let good = s
+            .seal_manifest_layer(&inner(&sk.public().bytes(), 9, &sig, json))
+            .unwrap();
+        assert_eq!(s.open_manifest(&fp, &good).unwrap(), (9, json.to_vec()));
+    }
+
+    /// Signatures are raw `r ‖ s`, low `s` only, as the page checks them.
+    #[test]
+    fn signatures_are_raw_low_s_and_strict() {
+        let sk = LinkSigningKey::generate().unwrap();
+        let vk = sk.public();
+        for i in 0..32u8 {
+            let msg = [i; 5];
+            let sig = sk.sign(&msg);
+            assert_eq!(sig.len(), 64);
+            let parsed = Signature::from_slice(&sig).unwrap();
+            assert_eq!(parsed.normalize_s(), parsed, "low s");
+            vk.verify(&msg, &sig).unwrap();
+            // The high-s twin is a valid ECDSA signature, and refused.
+            let high = high_s(&sig);
+            assert!(
+                vk.0.verify(&msg, &Signature::from_slice(&high).unwrap())
+                    .is_ok()
+            );
+            assert_eq!(vk.verify(&msg, &high).unwrap_err(), CryptoError::Signature);
+        }
+        let msg = b"m";
+        let sig = sk.sign(msg);
+        // DER, short, long, zero, and r or s at the group order.
+        let der = Signature::from_slice(&sig).unwrap().to_der();
+        assert!(vk.verify(msg, der.as_bytes()).is_err());
+        assert!(vk.verify(msg, &sig[..63]).is_err());
+        assert!(vk.verify(msg, &[sig.as_slice(), &[0]].concat()).is_err());
+        assert!(vk.verify(msg, &[0u8; 64]).is_err());
+        let mut at_n = sig;
+        at_n[32..].copy_from_slice(&ORDER);
+        assert!(vk.verify(msg, &at_n).is_err());
+        let mut r_n = sig;
+        r_n[..32].copy_from_slice(&ORDER);
+        assert!(vk.verify(msg, &r_n).is_err());
+        // Keys: only the 65-byte uncompressed form.
+        let compressed = vk.0.to_sec1_point(true).as_bytes().to_vec();
+        assert!(LinkVerifyingKey::from_bytes(&compressed).is_err());
+        assert!(LinkVerifyingKey::from_bytes(&[4u8; 65]).is_err());
+    }
+
+    /// The P-256 group order, big-endian.
+    const ORDER: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
+        0x25, 0x51,
+    ];
+
+    /// `r ‖ (n - s)`.
+    fn high_s(sig: &[u8; 64]) -> [u8; 64] {
+        let mut out = *sig;
+        let mut borrow = 0i16;
+        for i in (0..32).rev() {
+            let d = i16::from(ORDER[i]) - i16::from(sig[32 + i]) - borrow;
+            out[32 + i] = d.rem_euclid(256) as u8;
+            borrow = i16::from(d < 0);
+        }
+        out
     }
 
     #[test]

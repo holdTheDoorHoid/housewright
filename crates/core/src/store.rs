@@ -24,7 +24,7 @@ use crate::error::{Error, Result};
 use crate::hlc::Hlc;
 use crate::ids::{MemberId, OpId};
 use crate::model::{Entity, EntityKind};
-use crate::oplog::{DELETED_FIELD, Op, OrderKey, RECORD_FIELD};
+use crate::oplog::{DELETED_FIELD, Op, OrderKey, RECORD_FIELD, op_problem};
 
 /// Source of physical time for the HLC and for "now". Injected so tests (and
 /// the property tests in particular) are deterministic.
@@ -77,6 +77,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (8, migration_8),
     (9, migration_9),
     (10, migration_10),
+    (11, migration_11),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -206,6 +207,29 @@ fn migration_10(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&sql)
 }
 
+/// Review finding CO-1: the household, members and properties can no
+/// longer be deleted ([`EntityKind::deletable`]); tombstones for them are
+/// logged and ignored. Bring a database that applied such a tombstone
+/// before the rule into the state the rule gives: the record is live again,
+/// and a row that only a tombstone ever touched (no field was ever written)
+/// is removed, as it would never have been created.
+fn migration_11(conn: &Connection) -> rusqlite::Result<()> {
+    for kind in [
+        EntityKind::Household,
+        EntityKind::Member,
+        EntityKind::Property,
+    ] {
+        let t = kind.as_str();
+        conn.execute_batch(&format!(
+            "DELETE FROM {t} WHERE deleted = 1 AND data = '{{}}' AND NOT EXISTS (
+                 SELECT 1 FROM field_clock f WHERE f.kind = '{t}' AND f.entity_id = {t}.id
+             );
+             UPDATE {t} SET deleted = 0 WHERE deleted = 1;"
+        ))?;
+    }
+    Ok(())
+}
+
 /// How far an operation's clock may be ahead of the reference time (the
 /// sync server's receive time) before it is refused (D-93). Five minutes
 /// absorbs ordinary clock error; anything more is a wrong clock, and
@@ -222,6 +246,10 @@ pub struct ApplyReport {
     /// An op id seen before with different content, or a second record
     /// for an id: ignored, and a sign of tampering.
     pub conflicts: usize,
+    /// Refused because of what the op itself holds
+    /// ([`crate::oplog::op_problem`]): not applied, not logged. Every
+    /// device refuses the same ops.
+    pub rejected: usize,
 }
 
 /// One row of an entity table.
@@ -241,6 +269,61 @@ pub struct Snapshot {
     pub clocks: Vec<(String, String, String, String)>,
 }
 
+/// The device-local key that seals this device's sync secrets in
+/// `sync_state` (review SH-1). It never leaves the device and is never in
+/// a backup: Android keeps it wrapped by a Keystore key in the no-backup
+/// folder, iOS in a this-device-only Keychain item, a desktop in a 0600
+/// file beside the database. The sealing itself is the sync crate's
+/// (`housewright_sync`); the store only carries the key.
+pub enum DeviceKey {
+    /// This build has no device-local key (the web build, the Home
+    /// Assistant bridge, the CLI): secrets are kept as they always were.
+    NotUsed,
+    /// The platform has a key but could not give it now (the phone has not
+    /// been unlocked since it started, the key store failed). Sealed
+    /// secrets are left exactly as they are; sync waits.
+    NotNow,
+    Key(DeviceKeyBytes),
+}
+
+impl DeviceKey {
+    pub fn key(&self) -> Option<&[u8; 32]> {
+        match self {
+            DeviceKey::Key(k) => Some(&k.0),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DeviceKey::NotUsed => "NotUsed",
+            DeviceKey::NotNow => "NotNow",
+            DeviceKey::Key(_) => "Key(..)",
+        })
+    }
+}
+
+/// 32 key bytes, overwritten with zeros when dropped.
+pub struct DeviceKeyBytes([u8; 32]);
+
+impl DeviceKeyBytes {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        DeviceKeyBytes(bytes)
+    }
+}
+
+impl Drop for DeviceKeyBytes {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: `b` is a valid, aligned, exclusive reference.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The local database for one household.
 pub struct Store {
     conn: Connection,
@@ -249,6 +332,8 @@ pub struct Store {
     author: Option<MemberId>,
     /// Inside [`Store::batch`]: changes join the open transaction.
     in_batch: bool,
+    /// Seals the sync secrets (SH-1). `NotUsed` unless the platform sets it.
+    device_key: DeviceKey,
 }
 
 impl Store {
@@ -277,6 +362,7 @@ impl Store {
             clock,
             author: None,
             in_batch: false,
+            device_key: DeviceKey::NotUsed,
         };
         store.migrate()?;
         if let Some(h) = store.meta("hlc")? {
@@ -377,8 +463,18 @@ impl Store {
         })
     }
 
-    /// Apply a batch of locally created ops in one transaction.
+    /// Apply a batch of locally created ops in one transaction. An op that
+    /// every other device would refuse is not made here either.
     fn commit_local(&mut self, ops: &[Op]) -> Result<()> {
+        for op in ops {
+            if let Some(p) = op_problem(op) {
+                return Err(Error::Invalid(format!(
+                    "{} {} cannot be saved: {p}",
+                    op.kind.as_str(),
+                    op.entity
+                )));
+            }
+        }
         if self.in_batch {
             for op in ops {
                 apply_op(&self.conn, op)?;
@@ -404,26 +500,32 @@ impl Store {
     }
 
     /// Run `f` as one database transaction: every change it makes is written
-    /// together, or none is if it fails. Much faster than one transaction per
+    /// together, or none is if it fails (this device's clock and member go
+    /// back to what they were too). Much faster than one transaction per
     /// change where storage is slow (the browser's OPFS). Not nestable.
     pub fn batch<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         if self.in_batch {
             return f(self);
         }
+        let (hlc, author) = (self.hlc, self.author);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.in_batch = true;
         let out = f(self);
         self.in_batch = false;
-        match out {
-            Ok(v) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(v)
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
+        let out = match out {
+            Ok(v) => self
+                .conn
+                .execute_batch("COMMIT")
+                .map(|_| v)
+                .map_err(Error::from),
+            Err(e) => Err(e),
+        };
+        if out.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            self.hlc = hlc;
+            self.author = author;
         }
+        out
     }
 
     /// Create or update an ordinary (last-writer-wins) entity. Emits one op per
@@ -485,10 +587,14 @@ impl Store {
     /// Delete (tombstone) an entity. Completions and snoozes cannot be deleted.
     pub fn delete(&mut self, kind: EntityKind, id: &str) -> Result<()> {
         if !kind.deletable() {
-            return Err(Error::Invalid(format!(
-                "{} records are never deleted; void them with a later record",
-                kind.as_str()
-            )));
+            return Err(Error::Invalid(if kind.append_only() {
+                format!(
+                    "{} records are never deleted; void them with a later record",
+                    kind.as_str()
+                )
+            } else {
+                format!("the {} cannot be deleted", kind.as_str())
+            }));
         }
         if self.raw(kind, id)?.is_none() {
             return Err(Error::NotFound(format!("{} {id}", kind.as_str())));
@@ -527,13 +633,18 @@ impl Store {
     pub fn apply_remote_ops(&mut self, ops: &[Op]) -> Result<ApplyReport> {
         let mut report = ApplyReport::default();
         let now = self.clock.now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Self::open_tx(&self.conn, self.in_batch)?;
         for op in ops {
+            if op_problem(op).is_some() {
+                report.rejected += 1;
+                continue;
+            }
             self.hlc = self.hlc.observe(op.hlc, now);
             match apply_op(&tx, op)? {
                 Applied::New => report.applied += 1,
                 Applied::Duplicate => report.duplicates += 1,
                 Applied::Conflict => report.conflicts += 1,
+                Applied::Rejected => report.rejected += 1,
             }
         }
         tx.execute(
@@ -543,6 +654,16 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(report)
+    }
+
+    /// A transaction for a merge, or the open [`Store::batch`] when inside
+    /// one (whose commit or rollback then decides).
+    fn open_tx(conn: &Connection, in_batch: bool) -> Result<Tx<'_>> {
+        Ok(if in_batch {
+            Tx::Batch(conn)
+        } else {
+            Tx::Own(conn.unchecked_transaction()?)
+        })
     }
 
     /// Merge operations that came through sync. Like
@@ -559,10 +680,14 @@ impl Store {
         let mut report = ApplyReport::default();
         let now = self.clock.now_ms();
         let limit = reference_ms.saturating_add(MAX_CLOCK_AHEAD_MS);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Self::open_tx(&self.conn, self.in_batch)?;
         for op in ops {
             if op.hlc.wall_ms > limit {
                 report.too_far_ahead += 1;
+                continue;
+            }
+            if op_problem(op).is_some() {
+                report.rejected += 1;
                 continue;
             }
             self.hlc = self.hlc.observe(op.hlc, now);
@@ -576,6 +701,7 @@ impl Store {
                 }
                 Applied::Duplicate => report.duplicates += 1,
                 Applied::Conflict => report.conflicts += 1,
+                Applied::Rejected => report.rejected += 1,
             }
         }
         tx.execute(
@@ -668,6 +794,25 @@ impl Store {
         Ok(out?)
     }
 
+    /// The device-local key for sync secrets (SH-1).
+    pub fn device_key(&self) -> &DeviceKey {
+        &self.device_key
+    }
+
+    /// Set by the platform when it opens the store; see [`DeviceKey`].
+    pub fn set_device_key(&mut self, key: DeviceKey) {
+        self.device_key = key;
+    }
+
+    /// Push the write-ahead log into the database file and empty it, so a
+    /// sync-state value that was just overwritten or deleted (with
+    /// `secure_delete` on) leaves no copy in the log either.
+    pub fn sync_scrub(&self) {
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+
     pub fn sync_set(&self, key: &str, value: &str) -> Result<()> {
         self.secure(|c| {
             c.execute(
@@ -689,9 +834,7 @@ impl Store {
     pub fn sync_forget(&self) -> Result<()> {
         self.secure(|c| c.execute_batch("DELETE FROM sync_state;"))?;
         // Push the zeroed pages out of the write-ahead log too.
-        let _ = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        self.sync_scrub();
         Ok(())
     }
 
@@ -799,10 +942,12 @@ impl Store {
     }
 
     /// A live (not deleted) entity. Rows that are still incomplete (some of
-    /// their field ops have not arrived yet) read as absent.
+    /// their field ops have not arrived yet) read as absent, except the
+    /// household, members and properties, which read leniently (see
+    /// [`decode`]).
     pub fn get<E: Entity>(&self, id: &str) -> Result<Option<E>> {
         match self.raw(E::KIND, id)? {
-            Some(r) if !r.deleted => Ok(serde_json::from_value(Value::Object(r.data)).ok()),
+            Some(r) if !r.deleted => Ok(decode(&r.id, r.data)),
             _ => Ok(None),
         }
     }
@@ -817,7 +962,7 @@ impl Store {
     pub fn list<E: Entity>(&self) -> Result<Vec<E>> {
         self.query(
             &format!(
-                "SELECT data FROM {} WHERE deleted = 0 ORDER BY id",
+                "SELECT id, data FROM {} WHERE deleted = 0 ORDER BY id",
                 E::KIND.as_str()
             ),
             [],
@@ -831,7 +976,7 @@ impl Store {
         }
         self.query(
             &format!(
-                "SELECT data FROM {} WHERE deleted = 0 AND json_extract(data, '$.{field}') = ?1 ORDER BY id",
+                "SELECT id, data FROM {} WHERE deleted = 0 AND json_extract(data, '$.{field}') = ?1 ORDER BY id",
                 E::KIND.as_str()
             ),
             [value],
@@ -840,14 +985,26 @@ impl Store {
 
     fn query<E: Entity, P: rusqlite::Params>(&self, sql: &str, p: P) -> Result<Vec<E>> {
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map(p, |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(p, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for row in rows {
-            if let Ok(e) = serde_json::from_str(&row?) {
+            let (id, data) = row?;
+            if let Ok(data) = serde_json::from_str::<Map<String, Value>>(&data)
+                && let Some(e) = decode(&id, data)
+            {
                 out.push(e);
             }
         }
         Ok(out)
+    }
+
+    /// The merge-order key of the earliest operation on one entity.
+    pub fn first_op_key(&self, kind: EntityKind, id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(order_key) FROM ops WHERE kind = ?1 AND entity_id = ?2",
+            params![kind.as_str(), id],
+            |r| r.get(0),
+        )?)
     }
 
     /// Every op, in merge order.
@@ -912,6 +1069,60 @@ impl Store {
     }
 }
 
+/// Decode a stored row. A row that does not decode reads as absent (it is
+/// incomplete, or written by a newer or faulty device), except for the
+/// kinds every screen needs ([`EntityKind::read_leniently`]: the household,
+/// members and properties). Those start from safe defaults and keep every
+/// stored field that still decodes, so one wrong-typed field from another
+/// device cannot make the household, a member or a property vanish and stop
+/// the app (review finding CO-1). The result depends only on the row, so
+/// every device reads the same thing.
+fn decode<E: Entity>(id: &str, data: Map<String, Value>) -> Option<E> {
+    if !E::KIND.read_leniently() || data.is_empty() {
+        return serde_json::from_value(Value::Object(data)).ok();
+    }
+    if let Ok(e) = serde_json::from_value(Value::Object(data.clone())) {
+        return Some(e);
+    }
+    let mut base = lenient_defaults(E::KIND, id)?;
+    serde_json::from_value::<E>(Value::Object(base.clone())).ok()?;
+    for (k, v) in data {
+        if k == "id" {
+            continue;
+        }
+        let mut trial = base.clone();
+        trial.insert(k, v);
+        if serde_json::from_value::<E>(Value::Object(trial.clone())).is_ok() {
+            base = trial;
+        }
+    }
+    serde_json::from_value(Value::Object(base)).ok()
+}
+
+/// The defaults a leniently read record starts from. A member whose role
+/// cannot be read is shown as a limited member: never more than they were
+/// given. A time zone that is not a real one is handled where it is used
+/// (UTC, [`crate::repo::zone_or_utc`]).
+fn lenient_defaults(kind: EntityKind, id: &str) -> Option<Map<String, Value>> {
+    let v = match kind {
+        EntityKind::Household => serde_json::json!({
+            "id": id, "name": "Household", "time_zone": "UTC"
+        }),
+        EntityKind::Member => serde_json::json!({
+            "id": id, "name": "Member", "role": "limited"
+        }),
+        EntityKind::Property => serde_json::json!({
+            "id": id, "name": "Home", "time_zone": "UTC",
+            "climate": serde_json::to_value(crate::schedule::Climate::default()).ok()?
+        }),
+        _ => return None,
+    };
+    match v {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
+}
+
 /// Serialise an entity to a JSON object with top-level nulls removed (absent
 /// and null mean the same thing; removing them keeps diffs clean).
 fn to_object<E: Serialize>(e: &E) -> Result<Map<String, Value>> {
@@ -970,6 +1181,31 @@ fn store_data(conn: &Connection, table: &str, id: &str, data: &Map<String, Value
     Ok(())
 }
 
+/// Where a merge writes: its own transaction, or an open batch.
+enum Tx<'a> {
+    Own(rusqlite::Transaction<'a>),
+    Batch(&'a Connection),
+}
+
+impl std::ops::Deref for Tx<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Tx::Own(t) => t,
+            Tx::Batch(c) => c,
+        }
+    }
+}
+
+impl Tx<'_> {
+    fn commit(self) -> Result<()> {
+        if let Tx::Own(t) = self {
+            t.commit()?;
+        }
+        Ok(())
+    }
+}
+
 /// What applying one op did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Applied {
@@ -979,11 +1215,17 @@ enum Applied {
     /// Seen before with different content, or a second, different record
     /// for an id that already has one. Ignored; counted as tampering.
     Conflict,
+    /// Refused for what it holds ([`crate::oplog::op_problem`]); not
+    /// logged.
+    Rejected,
 }
 
 /// Apply one op. This function is the whole merge algorithm; see
 /// [`crate::oplog`] for the rules.
 fn apply_op(conn: &Connection, op: &Op) -> Result<Applied> {
+    if op_problem(op).is_some() {
+        return Ok(Applied::Rejected);
+    }
     let op_id = op.id.to_string();
     let stored: Option<(String, String, String, String, String, String)> = conn
         .query_row(

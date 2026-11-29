@@ -24,6 +24,9 @@ object NativeCore {
     /** The command's result, or throws with the core's error message. */
     @Synchronized
     fun run(ctx: Context, cmd: String, args: JSONObject = JSONObject()): Any? {
+        // The device-local key first (SH-1): a receiver may be the first
+        // thing to open the core in this process.
+        DeviceKey.ensure(ctx)
         val out = JSONObject(call(dbPath(ctx), cmd, args.toString()))
         if (out.has("error")) {
             throw IllegalStateException(out.getJSONObject("error").optString("message", "core error"))

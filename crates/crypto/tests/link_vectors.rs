@@ -3,9 +3,16 @@
 //! `app/src/lib/link-crypto.test.ts`). The file is made once by this test
 //! (or again with `HW_WRITE_LINK_VECTORS=1`); every run checks that Rust
 //! still opens it, so the two sides cannot drift apart silently.
+//!
+//! It also holds forged manifests (review CR-2, CR-3) that both sides must
+//! refuse: one signed by another key, one with the household's key but a
+//! lower version, one whose `pk` was changed after signing, and one whose
+//! signature is the valid high-`s` twin.
 
 use housewright_crypto::encoding::{b64, unb64};
-use housewright_crypto::link::{LinkKey, LinkSecret, ReplySecret, id16, new_id16};
+use housewright_crypto::link::{
+    LinkKey, LinkSecret, LinkSigningKey, LinkVerifyingKey, ReplySecret, id16, new_id16,
+};
 use serde_json::{Value, json};
 
 const PATH: &str = concat!(
@@ -13,11 +20,52 @@ const PATH: &str = concat!(
     "/tests/fixtures/link-vectors.json"
 );
 
+/// The P-256 group order, big-endian.
+const ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+];
+
+fn inner(vk: &[u8], version: u64, sig: &[u8], json: &[u8]) -> Vec<u8> {
+    [vk, &version.to_be_bytes(), sig, json].concat()
+}
+
+/// `r ‖ (n - s)`: the same signature with the other `s`.
+fn high_s(sig: &[u8; 64]) -> [u8; 64] {
+    let mut out = *sig;
+    let mut borrow = 0i16;
+    for i in (0..32).rev() {
+        let d = i16::from(ORDER[i]) - i16::from(sig[32 + i]) - borrow;
+        out[32 + i] = d.rem_euclid(256) as u8;
+        borrow = i16::from(d < 0);
+    }
+    out
+}
+
+fn sig_message(link_id: &[u8; 16], version: u64, json: &[u8]) -> Vec<u8> {
+    housewright_crypto::primitives::transcript(
+        "housewright/v1/link/manifest-sig",
+        &[link_id, &version.to_be_bytes(), json],
+    )
+}
+
 fn make() -> Value {
     let s = LinkSecret::generate().unwrap();
     let key = LinkKey::generate().unwrap();
+    let sk = LinkSigningKey::generate().unwrap();
     let pk = key.public().bytes();
-    let manifest = br#"{"v":1,"kind":"report","title":"12 Oak Street","areas":["Kitchen"],"pk":"x","expires_ms":1}"#;
+    let manifest_s = format!(
+        r#"{{"v":1,"kind":"report","title":"12 Oak Street","areas":["Kitchen"],"emergency":[["Landlord","215-555-0100"]],"pk":"{}","expires_ms":1}}"#,
+        key.public().to_b64()
+    );
+    let manifest = manifest_s.as_bytes();
+    let version = 5u64;
+    // Forgeries: a hostile link holder with the server's help.
+    let mallory = LinkKey::generate().unwrap();
+    let mallory_sk = LinkSigningKey::generate().unwrap();
+    let altered = manifest_s.replace(&key.public().to_b64(), &mallory.public().to_b64());
+    let sig = sk.sign(&sig_message(&s.id, version, manifest));
+    let vk = sk.public().bytes();
     let rid = new_id16().unwrap();
     let sub = br#"{"v":1,"kind":"report","text":"The tap drips","reply":"r"}"#;
     let reply = ReplySecret::generate().unwrap();
@@ -27,8 +75,16 @@ fn make() -> Value {
         "token": s.token(),
         "id_hex": s.id_hex(),
         "server_token": s.server_token(),
-        "manifest": b64(&s.seal_manifest(manifest).unwrap()),
-        "manifest_plain": String::from_utf8(manifest.to_vec()).unwrap(),
+        "fragment": s.fragment(&sk.public()),
+        "manifest": b64(&s.seal_manifest(&sk, version, manifest).unwrap()),
+        "manifest_plain": manifest_s,
+        "manifest_version": version,
+        "signing_public": b64(&vk),
+        "manifest_newer": b64(&s.seal_manifest(&sk, version + 1, manifest).unwrap()),
+        "forged_other_key": b64(&s.seal_manifest(&mallory_sk, version + 1, altered.as_bytes()).unwrap()),
+        "forged_lower_version": b64(&s.seal_manifest(&sk, version - 1, manifest).unwrap()),
+        "forged_altered_pk": b64(&s.seal_manifest_layer(&inner(&vk, version, &sig, altered.as_bytes())).unwrap()),
+        "forged_high_s": b64(&s.seal_manifest_layer(&inner(&vk, version, &high_s(&sig), manifest)).unwrap()),
         "pk": key.public().to_b64(),
         "jwk": {"kty": "EC", "crv": "P-256", "d": key.to_b64(), "x": b64(&pk[1..33]), "y": b64(&pk[33..65])},
         "report_id": rid,
@@ -53,10 +109,23 @@ fn the_shared_vectors_open_in_rust() {
     let s = LinkSecret::from_token(&t("token")).unwrap();
     assert_eq!(s.id_hex(), t("id_hex"));
     assert_eq!(s.server_token(), t("server_token"));
+    let (s2, fp) = LinkSecret::from_fragment(&t("fragment")).unwrap();
+    assert_eq!(s2.id, s.id);
+    let vk = LinkVerifyingKey::from_bytes(&unb64(&t("signing_public")).unwrap()).unwrap();
+    assert_eq!(vk.fingerprint(), fp);
+    let open = |k: &str| s.open_manifest(&fp, &unb64(&t(k)).unwrap());
+    let version = v["manifest_version"].as_u64().unwrap();
     assert_eq!(
-        s.open_manifest(&unb64(&t("manifest")).unwrap()).unwrap(),
-        t("manifest_plain").as_bytes()
+        open("manifest").unwrap(),
+        (version, t("manifest_plain").into_bytes())
     );
+    assert_eq!(open("manifest_newer").unwrap().0, version + 1);
+    // The forgeries: refused by the signature check.
+    assert!(open("forged_other_key").is_err());
+    assert!(open("forged_altered_pk").is_err());
+    assert!(open("forged_high_s").is_err());
+    // A genuine older one opens; the version is what the page compares.
+    assert_eq!(open("forged_lower_version").unwrap().0, version - 1);
     let key = LinkKey::from_b64(v["jwk"]["d"].as_str().unwrap()).unwrap();
     assert_eq!(key.public().to_b64(), t("pk"));
     let rid = id16(&t("report_id")).unwrap();

@@ -101,7 +101,19 @@ price_labels = "pri_e2e_labels"
   );
   server = spawn(
     BIN,
-    ['--listen', `127.0.0.1:${PORT}`, '--data-dir', join(dir, 'data'), '--no-recall-feed', '--hosted', join(dir, 'hosted.toml')],
+    [
+      '--listen',
+      `127.0.0.1:${PORT}`,
+      '--data-dir',
+      join(dir, 'data'),
+      '--no-recall-feed',
+      '--hosted',
+      join(dir, 'hosted.toml'),
+      // Browsers may start a sign-in only from the app's own origins
+      // (review HO-7); the web build under test is served from here.
+      '--app-origin',
+      'http://localhost:4173',
+    ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
   for (let i = 0; i < 100; i++) {

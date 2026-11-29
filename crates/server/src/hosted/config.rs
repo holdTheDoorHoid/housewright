@@ -45,6 +45,11 @@ pub struct HostedConfig {
     /// page-release --sign-key`), served at `/l/release.json`.
     #[serde(default)]
     pub page_release_file: Option<PathBuf>,
+    /// Allow the fake providers on a public address (review HO-15). Off
+    /// by default: a server on a real address with a fake payment or mail
+    /// provider refuses to start unless this says so.
+    #[serde(default)]
+    pub test_mode: bool,
 }
 
 fn d_seller() -> String {
@@ -141,6 +146,35 @@ pub struct LimitsConfig {
     /// Sign-in e-mails by the whole service in a UTC day; reaching it
     /// logs an alert. High enough that a few networks cannot use it up.
     pub daily_signin_mail: u32,
+    /// Sign-in e-mails one network (IPv6 /48, IPv4 /24) may cause in a UTC
+    /// day, to all mailboxes together (review HO-7): one network cannot
+    /// use up the service's day.
+    pub signin_mail_per_network_day: u32,
+    /// Reminders sent to one destination in a UTC day; past it the rest of
+    /// that day's are dropped (review HO-3). A home's own schedule never
+    /// comes near it.
+    pub reminders_per_destination_day: u32,
+    /// Reminders sent for one household in a UTC day, all destinations.
+    pub reminders_per_household_day: u32,
+    /// Reminder e-mails (fallbacks from texts included) by the whole
+    /// service in a UTC day; reaching it logs an ALERT and reminders wait.
+    pub daily_reminder_mail: u32,
+    /// Web pushes by the whole service in a UTC day (the same).
+    pub daily_push: u32,
+    /// "Download everything" streams at once, service-wide; each
+    /// household has at most one (review HO-2). More are told "busy".
+    pub archive_streams: u32,
+    /// A download whose reader takes nothing for this long is ended, and
+    /// its thread and slot are freed (review HO-2).
+    pub archive_stall_seconds: u64,
+    /// New free trials the whole service starts in a UTC day (review
+    /// HO-5); past it, "try tomorrow" and an ALERT.
+    pub daily_new_trials: u32,
+    /// Below this much free disk, trial households can no longer add data
+    /// (review HO-5; an ALERT is logged).
+    pub trial_min_free_gb: u64,
+    /// Below this much, nobody can (paid households included).
+    pub min_free_gb: u64,
 }
 
 impl Default for LimitsConfig {
@@ -156,6 +190,16 @@ impl Default for LimitsConfig {
             signin_mail_per_mailbox_hour: 10,
             signin_mail_per_mailbox_day: 30,
             daily_signin_mail: 50_000,
+            signin_mail_per_network_day: 200,
+            reminders_per_destination_day: 50,
+            reminders_per_household_day: 200,
+            daily_reminder_mail: 20_000,
+            daily_push: 100_000,
+            archive_streams: 4,
+            archive_stall_seconds: 60,
+            daily_new_trials: 300,
+            trial_min_free_gb: 10,
+            min_free_gb: 2,
         }
     }
 }
@@ -211,10 +255,10 @@ impl Default for ProviderChoice {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PaddleConfig {
-    /// `sandbox` (default) or `live`.
+    /// `sandbox` (default) or `live`; nothing else (review HO-15).
     pub environment: String,
     pub api_key_file: Option<PathBuf>,
     pub webhook_secret_file: Option<PathBuf>,
@@ -224,6 +268,22 @@ pub struct PaddleConfig {
     pub price_block_year: String,
     pub price_texts: String,
     pub price_labels: String,
+}
+
+impl Default for PaddleConfig {
+    fn default() -> Self {
+        Self {
+            environment: "sandbox".into(),
+            api_key_file: None,
+            webhook_secret_file: None,
+            price_month: String::new(),
+            price_year: String::new(),
+            price_block_month: String::new(),
+            price_block_year: String::new(),
+            price_texts: String::new(),
+            price_labels: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -338,7 +398,13 @@ impl HostedConfig {
             from_email: d_from(),
             plan: PlanConfig::default(),
             caps: CapsConfig::default(),
-            limits: LimitsConfig::default(),
+            // No free-disk marks in tests and demos (review HO-5): the
+            // machine's own free space must not decide what a test sees.
+            limits: LimitsConfig {
+                trial_min_free_gb: 0,
+                min_free_gb: 0,
+                ..LimitsConfig::default()
+            },
             prices: PriceLabels::default(),
             providers: ProviderChoice {
                 billing: "fake".into(),
@@ -363,14 +429,32 @@ impl HostedConfig {
             claude: ClaudeConfig::default(),
             push: PushConfig::default(),
             page_release_file: None,
+            test_mode: true,
         }
+    }
+
+    /// The public address is this machine's (tests and demos).
+    pub fn is_local(&self) -> bool {
+        let u = self.public_url.trim_end_matches('/');
+        u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")
     }
 
     pub fn check(&self) -> Result<(), String> {
         let u = self.public_url.trim_end_matches('/');
-        let local = u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost");
-        if !(u.starts_with("https://") || local) {
+        if !(u.starts_with("https://") || self.is_local()) {
             return Err("public_url must start with https://".into());
+        }
+        if !matches!(self.paddle.environment.as_str(), "sandbox" | "live") {
+            return Err("paddle.environment must be \"sandbox\" or \"live\"".into());
+        }
+        let p = &self.providers;
+        let fake = [&p.billing, &p.email, &p.sms, &p.labels, &p.push]
+            .iter()
+            .any(|v| v.as_str() == "fake");
+        if fake && !(self.test_mode || self.is_local()) {
+            return Err(format!(
+                "a provider is \"fake\" (nothing is sent or charged) but public_url is {u}: set test_mode = true to run a test server there"
+            ));
         }
         if self.plan.trial_days == 0 || self.plan.read_only_days < self.plan.second_warning_days {
             return Err("plan: trial_days must be at least 1 and read_only_days at least second_warning_days".into());
@@ -449,6 +533,24 @@ mod tests {
                 .endpoint_ok("https://wns2-bn3p.notify.windows.com/w/abc")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn fake_providers_only_in_test_mode() {
+        let mut c = HostedConfig::fake("https://sync.example.org");
+        assert!(c.check().is_ok(), "the fake configuration says test_mode");
+        c.test_mode = false;
+        assert!(c.check().is_err());
+        c.public_url = "http://127.0.0.1:8787".into();
+        assert!(c.check().is_ok(), "this machine is always a test");
+        for env in ["Live", "production", ""] {
+            c.paddle.environment = env.into();
+            assert!(c.check().is_err(), "{env}");
+        }
+        let d: HostedConfig = toml::from_str("public_url = \"https://x.example\"").unwrap();
+        assert_eq!(d.paddle.environment, "sandbox");
+        assert!(!d.test_mode);
+        d.check().unwrap();
     }
 
     #[test]

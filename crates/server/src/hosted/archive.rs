@@ -20,7 +20,7 @@ use std::path::Path;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use housewright_crypto::encoding::{b64, unb64};
 use housewright_crypto::roster::DeviceRole;
@@ -38,58 +38,182 @@ const TICKET_MS: u64 = 10 * 60 * 1000;
 const FORMAT: u32 = 1;
 
 /// `POST /v1/s/{space}/archive`: a one-time download address.
+///
+/// Signed by a household device; the budget is the household's own
+/// (`archive`, per household, no server-wide ceiling: review HO-8), spent
+/// only after the signature checked, so junk cannot use it up.
 pub async fn ticket(
     State(s): State<AppState>,
-    ip: ClientIp,
     UrlPath(space): UrlPath<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> R<Json<ArchiveTicket>> {
-    let h = s.hosted().ok_or_else(ApiErr::not_found)?;
-    s.limit("archive", &ip.0)?;
-    let sp = space.parse().map_err(|_| ApiErr::not_found())?;
-    let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
-    if me.role == DeviceRole::Recovery {
-        return Err(ApiErr::forbidden("not for the recovery key"));
+    let st = s.clone();
+    tokio::task::spawn_blocking(move || {
+        let s = st;
+        let h = s.hosted().ok_or_else(ApiErr::not_found)?;
+        let sp = space.parse().map_err(|_| ApiErr::not_found())?;
+        let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
+        if me.role == DeviceRole::Recovery {
+            return Err(ApiErr::forbidden("not for the recovery key"));
+        }
+        s.limit("archive", &format!("space:{space}"))?;
+        let t = random_token::<32>();
+        let expires_ms = s.now() + TICKET_MS;
+        h.tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(hash(&t), (space, expires_ms));
+        Ok(Json(ArchiveTicket {
+            url: h.cfg.url(&format!("/v1/archive/{t}")),
+            expires_ms,
+        }))
+    })
+    .await
+    .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))?
+}
+
+/// One running download (review HO-2): a service-wide permit and the
+/// household's single place, both given back when the stream ends,
+/// however it ends.
+struct Slot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    state: AppState,
+    space: String,
+}
+
+impl Slot {
+    fn take(state: &AppState, space: &str) -> Option<Slot> {
+        let h = state.hosted()?;
+        let permit = h.archive_slots.clone().try_acquire_owned().ok()?;
+        if !h
+            .archive_busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(space.to_string())
+        {
+            return None;
+        }
+        Some(Slot {
+            _permit: permit,
+            state: state.clone(),
+            space: space.to_string(),
+        })
     }
-    let t = random_token::<32>();
-    let expires_ms = s.now() + TICKET_MS;
-    h.tickets
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(hash(&t), (space, expires_ms));
-    Ok(Json(ArchiveTicket {
-        url: h.cfg.url(&format!("/v1/archive/{t}")),
-        expires_ms,
-    }))
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(h) = self.state.hosted() {
+            h.archive_busy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.space);
+        }
+    }
+}
+
+/// Writes the archive into the response from a blocking thread, giving
+/// up when the reader has taken nothing for `stall` (review HO-2). A
+/// client that opens the download and stops reading therefore holds a
+/// thread and a slot for at most that long, never for ever.
+struct StallWriter {
+    w: tokio::io::DuplexStream,
+    rt: tokio::runtime::Handle,
+    stall: std::time::Duration,
+}
+
+/// Wait for `f`, at most `stall`.
+fn timed<T>(
+    rt: &tokio::runtime::Handle,
+    stall: std::time::Duration,
+    f: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    match rt.block_on(tokio::time::timeout(stall, f)) {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the download stopped being read",
+        )),
+    }
+}
+
+impl Write for StallWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use tokio::io::AsyncWriteExt;
+        let n = buf.len().min(64 * 1024);
+        timed(&self.rt, self.stall, self.w.write(&buf[..n]))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        timed(&self.rt, self.stall, self.w.flush())
+    }
+}
+
+fn busy() -> ApiErr {
+    ApiErr::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "Another download of this household is running, or the server is busy with downloads. The link still works: try again in a few minutes.",
+    )
 }
 
 /// `GET /v1/archive/{ticket}`: the tar file, streamed.
+///
+/// The ticket is looked up before anything is spent (review HO-8): a real
+/// one spends no budget; only a wrong or expired one spends the address's
+/// `archive-bad`. At most `archive_streams` downloads run at once and one
+/// per household (review HO-2); beyond that the answer is "busy" and the
+/// ticket stays valid for another try.
 pub async fn download(
     State(s): State<AppState>,
     ip: ClientIp,
     UrlPath(t): UrlPath<String>,
 ) -> R<Response> {
     let h = s.hosted().ok_or_else(ApiErr::not_found)?;
-    s.limit("archive", &ip.0)?;
-    let space = {
-        let mut map = h.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        match map.remove(&hash(&t)) {
-            Some((space, exp)) if exp > s.now() => space,
-            _ => return Err(ApiErr::not_found()),
-        }
+    let key = hash(&t);
+    let now = s.now();
+    let space = h
+        .tickets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(_, exp)| *exp > now)
+        .map(|(sp, _)| sp.clone());
+    let Some(space) = space else {
+        s.limit("archive-bad", &ip.0)?;
+        return Err(ApiErr::not_found());
     };
+    let slot = Slot::take(&s, &space).ok_or_else(busy)?;
+    // Used once: whoever removes it streams.
+    if h.tickets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key)
+        .is_none()
+    {
+        return Err(ApiErr::not_found());
+    }
     let (w, r) = tokio::io::duplex(256 * 1024);
     let st = s.clone();
-    let sp = space.clone();
+    let mut out = StallWriter {
+        w,
+        rt: tokio::runtime::Handle::current(),
+        stall: std::time::Duration::from_secs(h.cfg.limits.archive_stall_seconds.max(1)),
+    };
     tokio::task::spawn_blocking(move || {
-        let mut out = tokio_util::io::SyncIoBridge::new(w);
-        if let Err(e) = write_archive(&st, &sp, &mut out) {
-            eprintln!("housewright-server: archive stopped: {e}");
+        let _slot = slot;
+        match write_archive(&st, &space, &mut out) {
+            Ok(()) => {
+                use tokio::io::AsyncWriteExt;
+                let _ = timed(&out.rt, out.stall, out.w.shutdown());
+            }
+            // Dropping the writer ends the response early: a cut-off
+            // archive, which `import-archive` refuses.
+            Err(e) => eprintln!("housewright-server: archive stopped: {e}"),
         }
-        let _ = out.shutdown();
     });
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(r));
     Ok((

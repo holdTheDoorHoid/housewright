@@ -175,6 +175,7 @@ pub struct CompleteIn {
     /// Who did it: member id or name. Empty: "Home Assistant".
     #[serde(default)]
     pub member: Option<String>,
+    /// When it was done: not in the future, at most a week back.
     #[serde(default)]
     pub at: Option<Timestamp>,
 }

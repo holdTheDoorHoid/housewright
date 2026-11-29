@@ -50,6 +50,16 @@
     banner = null;
   }
 
+  // A copy from a backup or another phone (SH-1): said once, until OK.
+  let moved = $state<string | null>(null);
+  call('sync_status')
+    .then((s) => (moved = s.moved_copy?.text ?? null))
+    .catch(() => (moved = null));
+  async function movedSeen() {
+    moved = null;
+    await call('sync_dismiss_notices').catch(() => {});
+  }
+
   const showWelcome = $derived(!!today?.welcome_back && !dismissed && today.welcome_back.focus.length > 0);
 </script>
 
@@ -59,6 +69,12 @@
     <div class="card" role="status" data-testid="hosting-banner">
       <p class="small">{banner}</p>
       <p class="row"><a class="button" href="#/sync">See hosting</a> <button class="quiet" onclick={hideBanner}>OK</button></p>
+    </div>
+  {/if}
+  {#if moved}
+    <div class="card" role="status" data-testid="moved-copy">
+      <p class="small">{moved}</p>
+      <p class="row"><a class="button" href="#/sync">How</a> <button class="quiet" onclick={movedSeen}>OK</button></p>
     </div>
   {/if}
   {#if app.status?.all_properties}<Portfolio compact />{/if}
@@ -146,6 +162,13 @@
       <p class="muted small suggest">
         {today.suggested_count} more suggested tasks are switched off.
         <a href="#/suggested">See everything we suggested</a>
+      </p>
+    {/if}
+    {#if today.skipped_tasks > 0}
+      <p class="muted small" data-testid="skipped-tasks">
+        {today.skipped_tasks === 1 ? '1 task' : `${today.skipped_tasks} tasks`} could not be shown because part of
+        {today.skipped_tasks === 1 ? 'its record' : 'their records'} could not be read. Everything else here is
+        up to date.
       </p>
     {/if}
   {/if}

@@ -6,6 +6,7 @@
   import { resync } from '../lib/reminders';
   import { dueText, when, shortDate } from '../lib/format';
   import { openExternal } from '../lib/links';
+  import { holdSecureScreen } from '../lib/secure-screen';
   import { money } from '../lib/money';
   import TaskRow from './TaskRow.svelte';
   import Attachments from './Attachments.svelte';
@@ -24,6 +25,11 @@
   let offered = $state<Card[]>([]);
   let stale = $state<Card[]>([]);
   let revealed = $state<Record<string, string>>({});
+  // A revealed sensitive value is kept out of screenshots (SH-8).
+  const showsSecret = $derived(Object.keys(revealed).length > 0);
+  $effect(() => {
+    if (showsSecret) return holdSecureScreen();
+  });
 
   $effect(() => {
     void app.tick;

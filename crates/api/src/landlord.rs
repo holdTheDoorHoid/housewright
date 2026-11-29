@@ -18,7 +18,7 @@ use housewright_core::landlord::{
 };
 use housewright_core::records::NewFile;
 use housewright_crypto::encoding::{b64, unb64};
-use housewright_crypto::link::{LinkKey, LinkSecret, ReplySecret, id16};
+use housewright_crypto::link::{LinkKey, LinkSecret, LinkSigningKey, ReplySecret, id16};
 use housewright_crypto::wire::{CreateLink, PostReply, UpdateLink};
 use housewright_media::{photo, qr};
 use housewright_sync::SyncClient;
@@ -192,6 +192,9 @@ pub struct LinkOut {
     pub contractor_name: Option<String>,
     /// The whole link, with its secret. Owners and members only.
     pub url: Option<String>,
+    /// A link made by a test build before manifests were signed: it no
+    /// longer opens and has to be made again (review CR-2).
+    pub needs_remaking: bool,
     /// The link as a QR code (SVG).
     pub qr_svg: Option<String>,
     pub created_at: Timestamp,
@@ -457,8 +460,17 @@ fn ms(t: Timestamp) -> u64 {
     t.as_millisecond().max(0) as u64
 }
 
-fn link_url(server: &str, token: &str) -> String {
-    format!("{}/l/#{token}", server.trim_end_matches('/'))
+fn link_url(server: &str, fragment: &str) -> String {
+    format!("{}/l/#{fragment}", server.trim_end_matches('/'))
+}
+
+/// The link as handed out: the secret and the fingerprint of the key that
+/// signs its manifest. `None` for a link with no signing key (made before
+/// manifests were signed) or whose stored keys do not read.
+fn link_fragment(l: &ShareLink) -> Option<String> {
+    let secret = LinkSecret::from_token(&l.secret.value).ok()?;
+    let sk = LinkSigningKey::from_b64(&l.signing_key.as_ref()?.value).ok()?;
+    Some(secret.fragment(&sk.public()))
 }
 
 fn reply_hex(id: LinkReplyId) -> String {
@@ -915,7 +927,11 @@ impl Api {
             Some(c) => self.store.get(&c.to_string())?,
             None => None,
         };
-        let url = with_secret.then(|| link_url(&l.server, &l.secret.value));
+        let url = if with_secret {
+            link_fragment(l).map(|f| link_url(&l.server, &f))
+        } else {
+            None
+        };
         let now = self.store.now();
         Ok(LinkOut {
             id: l.id.to_string(),
@@ -935,6 +951,7 @@ impl Api {
                 _ => None,
             },
             url,
+            needs_remaking: !l.usable(),
             created_at: l.created_at,
             expires: l.expires,
             revoked_at: l.revoked_at,
@@ -1090,7 +1107,9 @@ impl Api {
         self.hosted_page_gate(&server)?;
         let secret = LinkSecret::generate()?;
         let key = LinkKey::generate()?;
+        let signing = LinkSigningKey::generate()?;
         let now = self.store.now();
+        let version = u64::try_from(now.as_millisecond()).unwrap_or(1).max(1);
         let days = days.clamp(1, 400);
         let expires = now
             .checked_add(jiff::SignedDuration::from_hours(24 * i64::from(days)))
@@ -1107,7 +1126,7 @@ impl Api {
             job: manifest_job,
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
-        let sealed = secret.seal_manifest(&json)?;
+        let sealed = secret.seal_manifest(&signing, version, &json)?;
         // The same limit as the server's (N2).
         if sealed.len() > ll::limits::MANIFEST_BYTES {
             return Err(ApiError::invalid(
@@ -1142,6 +1161,8 @@ impl Api {
             server_id: secret.id_hex(),
             secret: Flagged::sensitive(secret.token()),
             private_key: Flagged::sensitive(key.to_b64()),
+            signing_key: Some(Flagged::sensitive(signing.to_b64())),
+            manifest_version: version,
             shares,
             created_by: me.id,
             created_at: now,
@@ -1223,7 +1244,10 @@ impl Api {
         // A thing marked sensitive (a safe, valuables) is never named or
         // located through a link, and its photos never go in one (L1).
         let sensitive_thing = item.is_some_and(|i| i.sensitivity == Sensitivity::Sensitive);
-        let place = if a.include_place && !sensitive_thing {
+        // A thing whose whereabouts are marked sensitive is treated the same
+        // for "where it is", as the binder treats it (review CO-10).
+        let private_place = item.is_some_and(private_location);
+        let place = if a.include_place && !sensitive_thing && !private_place {
             let room = t
                 .room
                 .or(item.and_then(|i| i.room))
@@ -1264,12 +1288,15 @@ impl Api {
         for pid in a.photo_ids.iter().take(4) {
             let id: AttachmentId = parse_id(pid, "photo")?;
             let att: Attachment = self.store.fetch(&id.to_string())?;
-            if !self.shareable_photo(&att)? {
+            if !self.shareable_photo(&att, &t)? {
                 return Err(ApiError::invalid(
-                    "only photos that are not marked sensitive, of things that are not marked sensitive, can go in a link".to_string(),
+                    "only photos of this task's own thing, not marked sensitive, can go in a link"
+                        .to_string(),
                 ));
             }
-            if let Some(b) = self.link_photo_b64(&att)? {
+            // A photo whose file is missing or does not read is left out;
+            // the link is still made (review CO-7, CO-8).
+            if let Some(b) = self.link_photo_b64(&att) {
                 photos_b64.push(b);
                 photo_ids.push(id);
             }
@@ -1377,37 +1404,40 @@ impl Api {
         }
     }
 
-    /// Whether a photo may go in a job link: an image, not marked
-    /// sensitive, and not about a thing marked sensitive (L1).
-    fn shareable_photo(&self, att: &Attachment) -> Result<bool, ApiError> {
+    /// Whether a photo may go in a job link (L1, review CO-10). Allowed,
+    /// not blocked: only an image, not marked sensitive, attached to the
+    /// task's own thing, which is itself not marked sensitive. Everything
+    /// else (completion photos, inspection photos, floor plans, other
+    /// things' and home facts' photos) stays out.
+    fn shareable_photo(&self, att: &Attachment, task: &Task) -> Result<bool, ApiError> {
         if att.sensitivity == Sensitivity::Sensitive || !att.media_type.starts_with("image/") {
             return Ok(false);
         }
-        if att.about.kind == EntityKind::Item
-            && let Some(i) = self.store.get::<Item>(&att.about.id)?
-            && i.sensitivity == Sensitivity::Sensitive
-        {
+        let Some(item_id) = task.item else {
+            return Ok(false);
+        };
+        if att.about.kind != EntityKind::Item || att.about.id != item_id.to_string() {
             return Ok(false);
         }
-        if att.about.kind == EntityKind::Fact
-            && let Some(f) = self.store.get::<Fact>(&att.about.id)?
-            && f.sensitivity == Sensitivity::Sensitive
-        {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(self
+            .store
+            .get::<Item>(&att.about.id)?
+            .is_some_and(|i| i.sensitivity != Sensitivity::Sensitive))
     }
 
-    /// A photo shrunk for a job link's manifest (1024 px, quality 75).
-    fn link_photo_b64(&self, att: &Attachment) -> Result<Option<String>, ApiError> {
-        let Some(bytes) = self.blobs.get(&att.sha256)? else {
-            return Ok(None);
+    /// A photo shrunk for a job link's manifest (1024 px, quality 75), or
+    /// `None` when its file is missing or does not read. A stored file may
+    /// have come from another device, so it is decoded with the link
+    /// budget (`decode_stored`: JPEG only, bounded size and memory; CO-8).
+    fn link_photo_b64(&self, att: &Attachment) -> Option<String> {
+        let Ok(Some(bytes)) = self.blobs.get(&att.sha256) else {
+            return None;
         };
-        let img = photo::decode(&bytes).map_err(|e| ApiError::invalid(e.to_string()))?;
+        let img = photo::decode_stored(&bytes).ok()?;
         let small = photo::fit(&img, 1024);
-        let jpg = photo::encode_jpeg(&small, 75).map_err(|e| ApiError::invalid(e.to_string()))?;
+        let jpg = photo::encode_jpeg(&small, 75).ok()?;
         use base64::Engine as _;
-        Ok(Some(base64::engine::general_purpose::STANDARD.encode(&jpg)))
+        Some(base64::engine::general_purpose::STANDARD.encode(&jpg))
     }
 
     fn extend_link(&mut self, a: ExtendArgs) -> Result<LinkOut, ApiError> {
@@ -1418,9 +1448,17 @@ impl Api {
                 "a stopped link cannot be started again; make a new one".to_string(),
             ));
         }
+        let Some(signing) = l.signing_key.as_ref() else {
+            return Err(ApiError::invalid(
+                "this link was made by an earlier version of the app and no longer opens: stop it and make a new one"
+                    .to_string(),
+            ));
+        };
+        let signing = LinkSigningKey::from_b64(&signing.value)?;
         let secret = LinkSecret::from_token(&l.secret.value)?;
         let key = LinkKey::from_b64(&l.private_key.value)?;
         let now = self.store.now();
+        let version = l.next_manifest_version(now);
         let expires = now
             .checked_add(jiff::SignedDuration::from_hours(
                 24 * i64::from(a.days.clamp(1, 400)),
@@ -1428,6 +1466,17 @@ impl Api {
             .map_err(|e| ApiError::internal(e.to_string()))?;
         // The manifest is sent again, its job photos made again from the
         // household's copies (N3), still only those that may be shared.
+        let task: Option<Task> = match l.task {
+            Some(t) => self.store.get(&t.to_string())?,
+            None => None,
+        };
+        let hidden_place = match task.as_ref().and_then(|t| t.item) {
+            Some(i) => self
+                .store
+                .get::<Item>(&i.to_string())?
+                .is_none_or(|i| i.sensitivity == Sensitivity::Sensitive || private_location(&i)),
+            None => false,
+        };
         let mut job_photos = Vec::new();
         for id in l
             .shares
@@ -1437,8 +1486,9 @@ impl Api {
             .unwrap_or_default()
         {
             if let Some(att) = self.store.get::<Attachment>(&id.to_string())?
-                && self.shareable_photo(&att)?
-                && let Some(b) = self.link_photo_b64(&att)?
+                && let Some(t) = task.as_ref()
+                && self.shareable_photo(&att, t)?
+                && let Some(b) = self.link_photo_b64(&att)
             {
                 job_photos.push(b);
             }
@@ -1454,7 +1504,9 @@ impl Api {
             expires_ms: ms(expires),
             job: l.shares.job.as_ref().map(|j| ManifestJob {
                 title: j.title.clone(),
-                place: j.place.clone(),
+                // Left out now if the thing, or where it is, has been
+                // marked sensitive since the link was made.
+                place: j.place.clone().filter(|_| !hidden_place),
                 steps: j.steps.clone(),
                 notes: j.notes.clone(),
                 needs: j.needs.clone(),
@@ -1462,7 +1514,7 @@ impl Api {
             }),
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
-        let sealed = secret.seal_manifest(&json)?;
+        let sealed = secret.seal_manifest(&signing, version, &json)?;
         if sealed.len() > ll::limits::MANIFEST_BYTES {
             return Err(ApiError::invalid(
                 "that is too much to share in one link: include fewer photos".to_string(),
@@ -1483,6 +1535,7 @@ impl Api {
             )
             .map_err(offline)?;
         l.expires = expires;
+        l.manifest_version = version;
         self.store.put(&l)?;
         self.link_out(&l, true)
     }
@@ -2500,6 +2553,13 @@ fn seal_reply(l: &ShareLink, report: &LinkReport, r: &LinkReply) -> Result<Strin
 /// A server address in one form, so the same server written differently
 /// compares equal (review Q2): scheme and host lowercased, the default port
 /// dropped, the path without a trailing slash.
+/// Whether a thing's whereabouts are marked sensitive.
+fn private_location(i: &Item) -> bool {
+    i.location_note
+        .as_ref()
+        .is_some_and(|n| n.sensitivity == Sensitivity::Sensitive)
+}
+
 pub(crate) fn normal_server(url: &str) -> String {
     let u = url.trim();
     let (scheme, rest) = match u.split_once("://") {
