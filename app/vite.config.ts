@@ -4,6 +4,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
+import { hostingUrl } from './src/lib/hosting-url';
 
 // Label reading on the web (D-74): the OCR models from `models/ocr/` are
 // served beside the app as `ocr/*.onnx` and fetched by the worker the first
@@ -64,6 +65,7 @@ function webCsp(): Plugin {
 export default defineConfig(({ mode }) => ({
   plugins: mode === 'web' ? [svelte(), ocrModels(), webCsp()] : [svelte()],
   define: {
+    __HOSTING_URL__: JSON.stringify(hostingUrl(process.env)),
     __BACKEND__: JSON.stringify(mode === 'web' ? 'wasm' : mode === 'test' ? 'test' : 'tauri'),
   },
   base: './',

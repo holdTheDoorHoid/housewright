@@ -370,10 +370,11 @@ fn magic_links_are_single_use_expire_and_do_not_enumerate() {
         .unwrap();
     assert!(st.session.is_some());
 
-    // Per-mailbox rate limit: a fourth request in a row is refused, the
-    // same way whoever asks.
+    // Per mailbox and source (review pass 2, P2): nobody is refused; a new
+    // start replaces the source's oldest waiting link, and one source can
+    // cause at most four e-mails an hour.
     lab.clock.advance(60 * 60 * 1000);
-    for _ in 0..3 {
+    for _ in 0..5 {
         assert_eq!(
             post(
                 &lab,
@@ -384,12 +385,15 @@ fn magic_links_are_single_use_expire_and_do_not_enumerate() {
             200
         );
     }
-    let r = post(
-        &lab,
-        "/v1/account/signin",
-        json!({"email": "flood@example.org"}),
-    );
-    assert_eq!((r.status, code(&r)), (429, "rate_limited".into()));
+    assert_eq!(emails_to(&lab, "flood@example.org").len(), 4);
+    let waiting: i64 = accounts_db(&lab)
+        .query_row(
+            "SELECT COUNT(*) FROM signins WHERE email = 'flood@example.org' AND state = 'pending'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(waiting, 3);
 
     // A session works, and signing out ends it.
     let session = st.session.unwrap();
@@ -1648,33 +1652,68 @@ fn many_addresses_cannot_lock_everyone_out_of_signing_in() {
         json!({"email": "real@example.org"}).to_string().as_bytes(),
     );
     assert_eq!(r.status, 200, "a new customer still gets in");
-    // The mailbox: three waiting links, then wait or use one.
-    for _ in 0..2 {
+}
+
+/// Review pass 2, P2: attackers from several addresses keep starting
+/// sign-ins for a victim's mailbox; the victim still gets a working link.
+#[test]
+fn attackers_cannot_keep_a_person_from_getting_a_working_link() {
+    let lab = Lab::hosted("hosted-p2", |_| {});
+    lab.behind_proxy.store(true, Ordering::SeqCst);
+    lab.restart();
+    let victim = "victim@example.org";
+    let start = |ip: &str| {
         raw(
             &lab,
             "POST",
             "/v1/account/signin",
-            &[("x-forwarded-for", "203.0.113.8")],
-            json!({"email": "real@example.org"}).to_string().as_bytes(),
-        );
+            &[("x-forwarded-for", ip)],
+            json!({"email": victim}).to_string().as_bytes(),
+        )
+    };
+    let attack = |lab: &Lab| {
+        for i in 0..6 {
+            let ip = format!("198.51.100.{i}");
+            let _ = raw(
+                lab,
+                "POST",
+                "/v1/account/signin",
+                &[("x-forwarded-for", &ip)],
+                json!({"email": victim}).to_string().as_bytes(),
+            );
+        }
+    };
+    // Two hours of attackers re-filling every slot they can, once a minute.
+    for _ in 0..120 {
+        attack(&lab);
+        lab.clock.advance(60_000);
     }
-    let r = raw(
+    // The victim, from their own address, asks for a link.
+    let r = start("203.0.113.7");
+    assert_eq!(r.status, 200);
+    let s: SigninStarted = serde_json::from_slice(&r.body).unwrap();
+    let t = link_token(&lab, victim);
+    // The attackers carry on; the victim's link stays alive.
+    for _ in 0..10 {
+        attack(&lab);
+        lab.clock.advance(30_000);
+    }
+    let r = post(
         &lab,
-        "POST",
-        "/v1/account/signin",
-        &[("x-forwarded-for", "203.0.113.9")],
-        json!({"email": "real@example.org"}).to_string().as_bytes(),
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": s.match_number}),
     );
-    assert_eq!(r.status, 429);
-    lab.clock.advance(16 * 60 * 1000);
-    let r = raw(
-        &lab,
-        "POST",
-        "/v1/account/signin",
-        &[("x-forwarded-for", "203.0.113.9")],
-        json!({"email": "real@example.org"}).to_string().as_bytes(),
-    );
-    assert_eq!(r.status, 200, "expired links stop counting");
+    assert_eq!(r.status, 200, "the victim's link still works");
+    let mut d = lab.device("V");
+    let st = d
+        .client
+        .signin_poll(URL, &s.signin, &s.poll_secret, None)
+        .unwrap();
+    assert!(st.session.is_some());
+    // And the mailbox got a bounded number of e-mails: at most four an hour
+    // per attacking source (six sources) plus the victim's own.
+    let mails = emails_to(&lab, victim).len();
+    assert!(mails <= 6 * 4 * 3 + 1, "{mails}");
 }
 
 /// Review L2 and N2: sent titles are gone after a week (even if the device
@@ -1785,4 +1824,131 @@ fn the_test_checkout_page_is_only_for_the_test_provider() {
         c.paddle.api_key_file = Some(dir.join("k"));
     });
     assert_eq!(raw(&real, "GET", "/a/test-checkout", &[], b"").status, 404);
+}
+
+/// Review pass 2, P1: a household whose server copy was deleted after a
+/// lapse can pay again; it gets a fresh, empty space, and the payment is
+/// never cancelled (the reviewer's probe q3).
+#[test]
+fn a_deleted_household_can_pay_again_and_start_fresh() {
+    let lab = Lab::hosted("hosted-p1", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.sync();
+    for _ in 0..95 {
+        lab.clock.advance(DAY);
+        lab.tick();
+    }
+    // (90-day sessions have ended too: sign in again.)
+    let session = {
+        let _ = session;
+        sign_in(&lab, &mut d, "ana@example.org")
+    };
+    assert_eq!(
+        d.client.account(URL, &session).unwrap().plan.state,
+        "deleted"
+    );
+    pay(&lab, &mut d, &session, "sub_return");
+    assert!(
+        !lab.outbox()
+            .items()
+            .iter()
+            .any(|i| i.subject == "cancel" && i.to == "sub_return"),
+        "the new payment is kept"
+    );
+    let v = d.client.account(URL, &session).unwrap();
+    assert_eq!(v.plan.state, "active");
+    assert!(!v.household_ready, "a fresh space, not yet made");
+    // A device makes the new, empty space with a new claim.
+    let claim = d.client.household_claim(URL, &session).unwrap();
+    let mut fresh = lab.device("A2");
+    fresh.init("Ana");
+    fresh
+        .client
+        .setup(&mut fresh.store, URL, "phone", Some(&claim))
+        .unwrap();
+    fresh.sync();
+    assert_eq!(
+        fresh.client.hosting_plan(&fresh.store).unwrap().state,
+        "active"
+    );
+}
+
+/// Review pass 2, P3: one household cannot lock an address out for
+/// others; refused codes give their counters back; trials have their own,
+/// smaller share of the service's code e-mails.
+#[test]
+fn code_limits_are_per_household_and_trials_have_their_own_share() {
+    let lab = Lab::hosted("hosted-p3", |c| {
+        c.limits.daily_code_mail_trial = 4;
+    });
+    let to = |a: &str| NewDestination {
+        channel: "email".into(),
+        address: Some(a.into()),
+        push: None,
+        include_title: false,
+    };
+    let (mut eve, _) = hosted_household(&lab, "Eve", "eve@example.org");
+    eve.sync();
+    eve.client
+        .extra_on(&eve.store, "email_reminders", 1)
+        .unwrap();
+    for _ in 0..3 {
+        let x = eve
+            .client
+            .add_destination(&eve.store, &to("ana@example.org"))
+            .unwrap();
+        eve.client.remove_destination(&eve.store, &x.id).unwrap();
+    }
+    assert_eq!(
+        eve.client
+            .add_destination(&eve.store, &to("ana@example.org"))
+            .unwrap_err()
+            .code(),
+        "rate_limited"
+    );
+    // Ana's own household can still add her address.
+    let (mut ana, ana_session) = hosted_household(&lab, "Ana", "ana@example.org");
+    ana.sync();
+    pay(&lab, &mut ana, &ana_session, "sub_ana");
+    ana.client
+        .extra_on(&ana.store, "email_reminders", 1)
+        .unwrap();
+    assert!(
+        ana.client
+            .add_destination(&ana.store, &to("ana@example.org"))
+            .is_ok()
+    );
+    // Eve's trial has used 3 of the trials' 4 code e-mails today: one more,
+    // then trials are refused, and the refusal takes nothing.
+    assert!(
+        eve.client
+            .add_destination(&eve.store, &to("x1@example.org"))
+            .is_ok()
+    );
+    let before: i64 = accounts_db(&lab)
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM counters WHERE key LIKE 'rcpt%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let e = eve
+        .client
+        .add_destination(&eve.store, &to("x2@example.org"))
+        .unwrap_err();
+    assert_eq!(e.code(), "busy");
+    let after: i64 = accounts_db(&lab)
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM counters WHERE key LIKE 'rcpt%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(before, after, "counters given back");
+    // A paid household is not held up by the trials' share.
+    assert!(
+        ana.client
+            .add_destination(&ana.store, &to("ana+2@example.org"))
+            .is_ok()
+    );
 }

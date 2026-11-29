@@ -1,8 +1,10 @@
-// Housewright hosting in the app (Phase 11). The service's address is set
-// at build time (VITE_HOSTING_URL, docs/GO-LIVE.md); until the owner has a
-// domain it is a placeholder, and Settings, Sync lets a tester type
-// another (for example a local test server).
-export const DEFAULT_HOSTING: string = import.meta.env.VITE_HOSTING_URL || 'https://hosting.housewright.example';
+// Housewright hosting in the app (Phase 11). The service's address is one
+// build setting shared with the Rust core (HW_HOSTING_URL or
+// VITE_HOSTING_URL, checked in vite.config.ts and crates/api/build.rs;
+// docs/GO-LIVE.md); until the owner has a domain it is a placeholder, and
+// Settings, Sync lets a tester type another (a local test server).
+declare const __HOSTING_URL__: string;
+export const DEFAULT_HOSTING: string = typeof __HOSTING_URL__ === 'string' ? __HOSTING_URL__ : 'https://hosting.housewright.example';
 
 /** "3.2 GB", "450 MB". */
 export function storageText(n: number): string {

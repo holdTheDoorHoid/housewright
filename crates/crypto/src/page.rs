@@ -221,6 +221,11 @@ pub struct PageCheck {
     /// The release number accepted (to remember as the new minimum).
     #[serde(default)]
     pub release: u64,
+    /// The page is a genuine release, but older than one this device has
+    /// already accepted from this server (review N5, pass 2 P6): links
+    /// pause until the person says to trust this server's page again.
+    #[serde(default)]
+    pub rolled_back: bool,
 }
 
 /// Judge the served files (path under `/l/` to bytes), the served CSP
@@ -261,19 +266,29 @@ pub fn check_served(
     if got.csp != mine.csp {
         differing.push("csp".into());
     }
-    let (matches, how, accepted) = if served_digest == app_digest && PAGE_RELEASE >= min_release {
-        (true, "same_as_app", PAGE_RELEASE)
-    } else if let Some(r) = release
-        && r.digest == served_digest
-        && r.release > PAGE_RELEASE
-        && r.release >= min_release
-        && r.verify(trusted).is_ok()
-    {
-        (true, "signed_release", r.release)
+    let signed_ok = release.filter(|r| {
+        r.digest == served_digest && r.release > PAGE_RELEASE && r.verify(trusted).is_ok()
+    });
+    let mut rolled_back = false;
+    let (matches, how, accepted) = if served_digest == app_digest {
+        if PAGE_RELEASE >= min_release {
+            (true, "same_as_app", PAGE_RELEASE)
+        } else {
+            rolled_back = true;
+            (false, "older_than_seen", 0)
+        }
+    } else if let Some(r) = signed_ok {
+        if r.release >= min_release {
+            (true, "signed_release", r.release)
+        } else {
+            rolled_back = true;
+            (false, "older_than_seen", 0)
+        }
     } else {
         (false, "differs", 0)
     };
     PageCheck {
+        rolled_back,
         release: accepted,
         matches,
         how: how.into(),
@@ -365,8 +380,14 @@ mod tests {
             !check_served(&s, CSP, Some(&stale), &[key.as_str()], 0).matches,
             "not newer than the app's own"
         );
-        // The app's own page after a newer one was accepted: a rollback too.
-        assert!(!check_served(&served(), CSP, None, &[], 2).matches);
+        // The app's own page after a newer one was accepted: a rollback too,
+        // and said so (so the app can offer "trust this server again").
+        let c = check_served(&served(), CSP, None, &[], 2);
+        assert!(!c.matches && c.rolled_back);
+        assert!(
+            !check_served(&s, CSP, None, &[], 0).rolled_back,
+            "a changed page is not a rollback"
+        );
     }
 
     #[test]

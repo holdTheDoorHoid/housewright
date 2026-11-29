@@ -2,11 +2,12 @@
 # of the databases (taken while the server runs) and the encrypted files,
 # encrypted again by restic.
 #
-# Append-only from this machine (review L5): the B2 key here cannot
-# delete, and this unit never runs `forget` or `prune`. Old snapshots are
-# removed by a separate run from the owner's own machine with a different
-# key (docs/GO-LIVE.md, "Pruning backups"), so someone who takes over the
-# server cannot destroy the backups.
+# Nothing here can destroy a backup (review L5, pass 2 P5): this unit
+# never runs `forget` or `prune`, and the bucket's Object Lock keeps every
+# version for 6 days whatever this machine's key does (it can delete only
+# restic's lock files and hide, not remove, versions). Old snapshots are
+# pruned from the owner's own machine (docs/GO-LIVE.md, "Pruning
+# backups"). Verify with one real backup run before go-live.
 [Unit]
 Description=Housewright hosting backup to Backblaze B2
 After=network-online.target

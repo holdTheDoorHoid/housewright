@@ -184,6 +184,7 @@ pub const COMMANDS: &[&str] = &[
     "hosting_delete_account",
     "hosting_signout",
     "hosting_page_check",
+    "hosting_page_trust_again",
     "hosting_banner",
     "extras_status",
     "extras_set",

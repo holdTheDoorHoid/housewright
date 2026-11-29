@@ -184,6 +184,26 @@
     }
   }
 
+  // Review pass 2, P6: an older genuine page pauses links on this server
+  // only; the person can trust it again, after a confirmation.
+  async function trustAgain() {
+    if (
+      !confirm(
+        "Trust this server's tenant page again? Only do this if you know the server was restored or its releases were renumbered. The page is still checked against a genuine release.",
+      )
+    )
+      return;
+    busy = true;
+    try {
+      const page_check = await call('hosting_page_trust_again', {});
+      if (hs) hs = { ...hs, page_check };
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function signout() {
     hs = await call('hosting_signout').catch(() => hs);
   }
@@ -213,7 +233,16 @@
       <p class="small">Storage: {storageText(plan.used_bytes)} of {storageText(plan.quota_bytes)}</p>
       <div class="bar" role="progressbar" aria-valuenow={usedPct} aria-valuemin="0" aria-valuemax="100" aria-label="Storage used"><span style:width="{usedPct}%"></span></div>
     {/if}
-    {#if hs.page_check}
+    {#if hs.page_check?.rolled_back}
+      <div class="card inner" role="status" data-testid="page-rolled-back">
+        <p class="small">
+          The tenant page on this server is a genuine release, but older than one this device has already seen
+          from it. New report and job links are paused; links you already gave out keep working.
+        </p>
+        <p class="small muted">If the server was restored from a backup, or its releases were renumbered on purpose, you can trust its page again.</p>
+        <button onclick={trustAgain} disabled={busy}>Trust this server's page again</button>
+      </div>
+    {:else if hs.page_check}
       <p class="small muted" data-testid="page-check">
         {hs.page_check.matches
           ? "The tenant page this server serves matches the published release, so report and job links are offered."

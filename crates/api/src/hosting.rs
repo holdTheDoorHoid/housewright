@@ -37,6 +37,7 @@ pub const HOSTING_COMMANDS: &[&str] = &[
     "hosting_delete_account",
     "hosting_signout",
     "hosting_page_check",
+    "hosting_page_trust_again",
     "hosting_banner",
     "extras_status",
     "extras_set",
@@ -55,13 +56,12 @@ const PLAN: &str = "hosting:plan";
 const PAGE: &str = "hosting:page_check";
 const HOSTED: &str = "hosting:hosted:";
 const UPLOADED: &str = "hosting:uploaded:";
-/// The newest tenant page release accepted (review N5).
-const PAGE_MIN: &str = "hosting:page_min_release";
-/// The app's own hosting address (D-220), set at build time.
-const HOSTING_URL: &str = match option_env!("HW_HOSTING_URL") {
-    Some(u) => u,
-    None => "https://hosting.housewright.example",
-};
+/// The newest tenant page release accepted, per server address (review
+/// N5; pass 2, P6: kept per server, and resettable).
+const PAGE_MIN: &str = "hosting:page_min_release:";
+/// The app's own hosting address (D-220), set at build time from the one
+/// setting `HW_HOSTING_URL` / `VITE_HOSTING_URL` (see `build.rs`).
+const HOSTING_URL: &str = env!("HOUSEWRIGHT_HOSTING_URL");
 /// How far ahead reminders are shared.
 const HORIZON_DAYS: i64 = 60;
 const DAY_MS: u64 = 86_400_000;
@@ -447,16 +447,18 @@ impl Api {
 
     /// The tenant page check, fresh (D-216); remembered for the warning.
     fn page_check_now(&mut self, server: &str) -> Result<PageCheck, ApiError> {
+        let key = format!("{PAGE_MIN}{}", server.trim_end_matches('/'));
         let min: u64 = self
             .store
-            .sync_get(PAGE_MIN)?
+            .sync_get(&key)?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let c = self.sync.as_mut().ok_or_else(unavailable)?;
         let check = c.check_link_page(server, min)?;
         if check.matches && check.release > min {
-            // Never accept an older signed page again (review N5).
-            self.store.sync_set(PAGE_MIN, &check.release.to_string())?;
+            // Never accept an older signed page from this server again
+            // (review N5), unless the person says so (P6).
+            self.store.sync_set(&key, &check.release.to_string())?;
         }
         let now = self.now_ms();
         self.put_kv(
@@ -902,6 +904,20 @@ impl Api {
                 };
                 ok(self.page_check_now(&server)?)
             }
+            "hosting_page_trust_again" => {
+                // "Trust this server's page again" (review pass 2, P6): forget
+                // the newest release seen from this server only, then check.
+                let a: ServerArg = args(a)?;
+                let server = match a.server {
+                    Some(s) => s,
+                    None => SyncClient::config(&self.store)?
+                        .map(|c| c.server)
+                        .ok_or_else(not_hosted)?,
+                };
+                let server = housewright_sync::check_server_url(&server)?;
+                self.store.sync_remove(&format!("{PAGE_MIN}{server}"))?;
+                ok(self.page_check_now(&server)?)
+            }
             "extras_status" => ok(self.extras_status()?),
             "extras_set" => {
                 let a: ExtraArgs = args(a)?;
@@ -964,6 +980,9 @@ impl Api {
 }
 
 fn page_warning(c: &PageCheck) -> String {
+    if c.rolled_back {
+        return "The tenant page on this server is a genuine release, but older than one this device has already seen from it. New report and job links are paused; links you already gave out keep working. If the server was restored or its releases were renumbered on purpose, choose \"Trust this server's page again\" in Settings, Sync.".into();
+    }
     format!(
         "The tenant page on Housewright hosting does not match the published, checked release ({} differ{}). New report and job links are paused until it does; links you already gave out keep working, but tell tenants to contact you another way if anything looks odd. Please tell us at the support address.",
         if c.differing.is_empty() {

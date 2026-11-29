@@ -2279,6 +2279,32 @@ URL parser and checked again at send time (review M1); reminders are taken
 only 61 days ahead (review N2); usage counts and sent reminders are pruned
 on schedule (review L2).
 
+**D-229 Review pass 2 fixes (Proposed, 2026-11-28).** Refines D-209,
+D-224, D-225, D-220, D-227 and D-228.
+(1) A household whose server copy was deleted can pay again: the payment
+is applied like a return from read-only and the household starts a
+fresh, empty space (never cancelled; the "duplicate" rule applies only to
+an already-paid household).
+(2) Sign-in links are limited per mailbox *and source* (an IPv4 address
+or IPv6 /64): each source keeps at most three waiting links, a new start
+replaces that source's oldest instead of being refused, and one source
+causes at most four e-mails an hour to a mailbox; so other people's
+traffic can never take a person's own link or slot.
+(3) Confirmation codes: 3 a day per (address, household), 10 a day per
+address in all, and trials share a smaller part of the service's daily
+code e-mails (`daily_code_mail_trial`, 500 of 5,000); counters are given
+back when a code is refused or not sent.
+(4) The hosting address is one build setting (`HW_HOSTING_URL`, also read
+as `VITE_HOSTING_URL`); both builds stop if the two disagree.
+(5) Backups: restic must delete its own lock files, so the server's B2
+key has `deleteFiles`, and the protection is the bucket's Object Lock
+(6-day compliance retention); prune runs off the server after the lock
+passes, without repacking. To be verified with one real backup run.
+(6) The tenant page's release minimum is kept per server address; an
+older genuine page pauses links on that server only, with a calm notice
+and a "Trust this server's page again" action after a confirmation.
+Release numbers must never go down, and a new key does not reset them.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

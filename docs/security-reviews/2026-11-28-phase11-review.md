@@ -620,3 +620,230 @@ The documents now say 13 months.
 - **N7.** `UMask=0077` on the backup unit.
 
 **Also done.** The label-reading model is the `[claude] model` setting. The default is still `claude-opus-5-5`; Q-44 stays with the owner, and GO-LIVE shows the costs of both models.
+
+---
+
+## Verification (pass 2)
+
+HEAD `98102f7` (fixes in `e0e3a64`, documents in `98102f7`). Checked 2026-11-28 by the same reviewer. Nothing in the worktree was changed except this section.
+
+**How.**
+
+- I read the fix diff (`c70ba8c..HEAD`).
+- I re-ran the tests: `housewright-sync --test hosted` (22), `housewright-server --lib hosted` (13), `housewright-crypto --lib page` (5) and `housewright-sync --lib only_safe` (1). All pass.
+- I wrote seven new probes, `p11/probe/tests/probe2.rs` (q1–q7). They use the same harness included by path; the build folder is removed afterwards.
+
+### Status of each finding
+
+| Item | Status | Evidence |
+|---|---|---|
+| H1 | **Fixed** | `safeHref` with `new URL()` guards every `openExternal` call; I grepped every `openExternal`, `window.open` and `location.*` in `app/src`. Server URLs are also checked in Rust (`check_open_url`: same origin or Paddle hosts, no userinfo, no IP literals), and so are `privacy_url`/`terms_url`. The web build gets a meta CSP without `'unsafe-inline'`, which also blocks `javascript:` navigation. The Tauri CSP (desktop and Android webview) now has `script-src 'self'`. Not run in Tauri or on Android here. |
+| H2 | **Fixed** | Texts and labels need a paid plan. The area-code allow-list is the 50 states plus DC. Service-wide daily ceilings are reserved in the same lock. GO-LIVE now covers geo-permissions and spend limits. |
+| M1 | **Fixed** | Probe q1: the two review strings, `%2f`, a trailing dot, a punycode look-alike and `?@` are all refused. (`FCM.googleapis.com` is accepted because `url` lower-cases it, which is correct.) The endpoint is re-checked at send time, and the push agent follows no redirects. |
+| M2 | **Fixed** | Probe q2: a block-only subscription from our own checkout is ignored, and a plan-price subscription with no checkout of ours is ignored, even when custom data names the household. The household is found by subscription id first, then by our checkout record, so a subscription cannot be moved by its custom data. `trialing` is not paid. |
+| M3 | **Fixed, with a side effect** | Counters live in `accounts.db` and survive remove and re-add. See P3. |
+| M4 | **Fixed, with a side effect** | Probe q6: the number is not in the e-mail. Killing a link needs its token, which only the mailbox has, so an outsider cannot kill a real person's link with wrong numbers. The page-attempt counter is read and then incremented without the lock, so parallel requests can make more than three guesses. Only the token holder can do that, so it is harmless. See P2. |
+| M5 | **Fixed, with a side effect** | Probe q7: after 60 addresses × 5 junk starts, a customer still signs in. Junk `POST /v1/spaces` no longer spends a shared budget. See P2. |
+| L1 | **Fixed, with a gap** | "Hosted" is sticky per server address, and the gate fails closed when the page cannot be fetched. It does not stick wrongly after a move: the key is the server URL, so the new self-hosted address is asked on its own. Gap: see P4. |
+| L2 | **Fixed** | `tick` prunes sent reminders (7 days), usage (13 months) and counters (2 days). |
+| L3 | **Fixed, with a regression** | A stale cancel now asks Paddle. A second subscription is cancelled, and the one cancelled is always the *event's* new subscription, never the one the household holds. But see P1. |
+| L4 | **Fixed** | Allowance is reserved before the provider call and refunded on failure. A crash between reserve and refund loses one unit, so the household is under-served, never overcharged; the counter resets monthly or daily. A call that crosses midnight or a month boundary refunds the next period's counter (off by one, harmless). |
+| L5 | **Fixed on paper, unverified** | The unit no longer prunes, and the key is documented without `deleteFiles`. See P5. |
+| L6 | **Fixed** | The drafts now match the code on retention, provider logs, paid-only extras and backup age. |
+| N1, N2, N3, N4, N7 | **Fixed** | Tests or the unit file. N2: 61 days enforced. N4: a failed import purges what it wrote. |
+| N5 | **Fixed, with a caveat** | The release number is signed and monotonic, but see P6. |
+| N6, N8, N9 | **Documented** | — |
+
+### New findings
+
+**P1 (Medium, regression). A household deleted after its 60 days can never pay again; the payment is taken and the subscription cancelled.**
+
+Where: `accounts.rs:842-853`. The "duplicate or orphaned" arm fires when `p.state == "deleted"`.
+
+What goes wrong:
+
+1. A lapsed household is purged after 60 days. Its row stays, with state `deleted` (D-209: "the account may start again with a plan").
+2. `checkout` still allows a new month or year plan for it.
+3. The new subscription arrives with our own checkout's transaction id.
+4. The webhook treats it as orphaned and cancels it "now".
+5. The person has paid, gets nothing, and the plan stays `deleted`.
+
+Confirmed by probe q3. Ninety-five days of ticks took the household to `deleted`. A paid checkout was then followed by `cancels=[("sub_return","now")]`, and the state stayed `deleted`.
+
+Fix: treat `deleted` like `read_only` here, so the plan is applied and the household can claim a new space. Keep the cancel only for a row that no longer exists (an account deleted mid-checkout). Add the probe as a test.
+
+**P2 (Medium). Three waiting links per mailbox let a few addresses keep a person from starting a sign-in, and send them more mail than before.**
+
+Where: `accounts.rs:104-117`, with `MAILBOX_WAITING = 3`.
+
+What goes wrong:
+
+- The cap counts *anyone's* pending links. An attacker re-fills the three slots as each 15-minute link expires.
+- Probe q4: six attacker addresses polling once a minute for 2 hours sent the victim 21 e-mails, and the victim managed 3 of 24 sign-in starts. With a tighter loop the victim gets almost none.
+- That is up to 12 e-mails an hour per mailbox; it was 3 before the fix.
+- "This was not me" frees a slot, but the attacker re-fills it at once.
+- Sessions already signed in are unaffected.
+
+Fix:
+
+- Let a new start *replace* the oldest pending link for that mailbox instead of refusing (only the newest three stay alive).
+- Cap e-mails per mailbox per hour separately (for example 4), and when the cap is hit, create the sign-in without mailing.
+- Or count waiting links per (mailbox, client /64), so one source cannot fill another's slots.
+
+**P3 (Low). The per-recipient code limit lets anyone block an address or number from being added, for a day.**
+
+Where: `extras.rs` (the `rcpt:` counter), with `codes_per_recipient_day = 3`.
+
+What goes wrong:
+
+- Probe q5: Eve's trial household added and removed `ana@example.org` three times. Ana's own household then got `429` adding her own address.
+- Any trial account can do this to 10 addresses a day; a phone number needs a paid household.
+- The service-wide `daily_code_mail` (2,000) can also be used up by about 200 throwaway trials, which stops every e-mail-reminder setup for the day.
+- The `rcpt` and `adds` counters are also not given back when the code fails to send or the service ceiling refuses it.
+
+Fix:
+
+- Count per (recipient, household): 3 a day each, with a higher absolute per-recipient cap such as 10.
+- Refund the counters on send failure.
+- Raise `daily_code_mail`, or count it per account age.
+
+**P4 (Low). The build-time hosting address that makes "hosted" sticky (L1) is a Rust compile-time variable that GO-LIVE never sets.**
+
+Where: `crates/api/src/hosting.rs:61` reads `option_env!("HW_HOSTING_URL")`. GO-LIVE (line 37) and the app use only `VITE_HOSTING_URL`.
+
+What goes wrong: a production build therefore compares against the placeholder `https://hosting.housewright.example`. Stickiness then rests only on the first `/v1/health` answer. That is still fail-closed for a server that ever said "hosted", so the effect is limited to a server that lies on first contact.
+
+Status: confirmed by grep.
+
+Fix: derive both from one setting (pass `VITE_HOSTING_URL` through as `HW_HOSTING_URL` in the build scripts), and list it in GO-LIVE.
+
+**P5 (Low, needs a test before go-live). restic with a no-delete B2 key.**
+
+What goes wrong: restic removes its own lock files after every backup. With a key that lacks `deleteFiles` (or with Object Lock), I expect lock removal to fail. Each backup may then end with a warning or a non-zero exit, and stale locks will pile up until the owner's machine runs `restic unlock`. I could not check this here because no external services were allowed.
+
+Fix:
+
+- Run one backup against a real bucket with the restricted key before go-live.
+- Make the unit's success check tolerate the lock-removal warning, or use restic's `--no-lock` for `backup` only if the owner's prune runs `unlock` first.
+- Alternatively use `rest-server --append-only`.
+
+**P6 (Low). The page-release minimum is global per device and has no reset.**
+
+Where: `crates/api/src/hosting.rs:450-460` (`PAGE_MIN`); `page.rs` also applies the minimum to the app's own page.
+
+What goes wrong:
+
+- If the owner ever restarts release numbering (a lost key, a fork, a mistake), every device that saw a higher number refuses all hosted links (`page_mismatch`), even its own built-in page.
+- The only way out is clearing the app's data.
+- A tester who points the app at a staging server with a newer signed release raises the minimum for production too.
+- This does not brick the app: only new hosted links stop, existing links keep working, and the warning says so.
+
+Fix:
+
+- Keep the minimum per server URL.
+- Document that release numbers must never go down (and that a new key does not reset them).
+- Consider letting a signed "epoch" bump reset the counter.
+
+### Verdict (pass 2)
+
+**Ship after fixes.**
+
+H1, H2, M1 and M2 are properly fixed, and so are most of the rest. Two things should be fixed before real customers:
+
+- **P1:** a lapsed-then-deleted household cannot pay again, and is charged and cancelled when it tries.
+- **P2:** the sign-in mailbox cap can be used to keep a person from signing in.
+
+P3–P6 are small, and P5 needs one real backup run before go-live.
+
+## Fixes (pass 2)
+
+All recorded as D-229 in `docs/DECISIONS.md`. Tests named without a path are in `crates/sync/tests/hosted.rs`.
+
+### P1. A deleted household that pays again
+
+**Fix.**
+
+- The webhook's "duplicate" rule now applies only to a household that is already paid (`active`/`past_due` with a subscription).
+- A `deleted` household's payment is applied like a return from read-only. The household becomes `active`, then claims a fresh, empty space.
+- A cancel remains only for a checkout whose account no longer exists.
+
+**Test.** `a_deleted_household_can_pay_again_and_start_fresh`. This is the probe-q3 path: 95 days of ticks to `deleted`, then pay. The test checks that no cancel happened, the state is `active`, and a new space is set up and syncs.
+
+### P2. The mailbox cap
+
+**Fix.** Waiting links and e-mails are now counted per mailbox **and source**, where a source is an IPv4 address or an IPv6 /64, stored as `signins.source`.
+
+- Each source keeps at most three waiting links.
+- A new start replaces that source's oldest link instead of being refused.
+- A source can cause at most 4 e-mails an hour to a mailbox. Past that, the sign-in is created without a mail, and the answer is the same.
+
+Another source's traffic therefore never touches a person's link or their slots.
+
+**Tests.**
+
+- `attackers_cannot_keep_a_person_from_getting_a_working_link`: six attacker addresses run for two hours and keep going. The victim's link works, and the mail count is bounded.
+- `magic_links_are_single_use_expire_and_do_not_enumerate`: per-source replacement and the hourly mail cap.
+
+### P3. Code limits
+
+**Fix.**
+
+- Codes are counted per (address, household), 3 a day.
+- The per-address ceiling is higher, `codes_per_address_day = 10`.
+- Trials get a smaller share of code e-mails, `daily_code_mail_trial = 500`, out of the default `daily_code_mail` (raised to 5,000).
+- Every counter taken is given back when a later check refuses, or when the code fails to send.
+
+**Test.** `code_limits_are_per_household_and_trials_have_their_own_share`. It checks four things:
+
+- Eve's trial cannot lock Ana's household out of Ana's address.
+- The trial share runs out with `busy`.
+- A refusal leaves the counters unchanged.
+- A paid household is unaffected.
+
+### P4. One hosting-address setting
+
+**Fix.**
+
+- `crates/api/build.rs` reads `HW_HOSTING_URL` or `VITE_HOSTING_URL` and panics when the two differ. The result feeds `env!("HOUSEWRIGHT_HOSTING_URL")`.
+- `app/vite.config.ts` uses the same rule (`app/src/lib/hosting-url.ts`), and the web interface reads `__HOSTING_URL__`.
+- GO-LIVE step 3 names the one setting and the build commands that need it.
+
+**Tests.**
+
+- `app/src/lib/hosting-url.test.ts`.
+- A manual check, `HW_HOSTING_URL=https://a.example VITE_HOSTING_URL=https://b.example cargo check -p housewright-api`, stops with "differ".
+
+### P5. restic with a no-delete key
+
+**Finding confirmed by documentation:**
+
+- restic removes its own lock file after every `backup`.
+- The global `--no-lock` is not honoured by `backup`.
+
+So a key without `deleteFiles` does not work.
+
+**Chosen approach.**
+
+- The server's key has `deleteFiles`, but not `bypassGovernance` or `writeFileRetentions`.
+- The bucket has Object Lock with a 6-day compliance-mode default retention.
+- An S3 delete only hides the newest version, so nothing can be destroyed from the server inside the lock.
+- Prune runs from the owner's machine as `unlock`, then `forget … --prune --max-unused unlimited`. That deletes only fully unused packs, which are at least 7 days old.
+
+GO-LIVE says "Verify with one real backup run before go-live". The check is no lock error and no stale lock, and that the locked versions are still in the B2 console after a test `forget --prune`. If either check fails, it falls back to `rest-server --append-only`.
+
+**Test.** None in code: the unit and env comments are updated. Not run here, because external services are not allowed.
+
+### P6. The page-release minimum
+
+**Fix.**
+
+- The minimum is kept per server address (`hosting:page_min_release:<server>`).
+- `PageCheck.rolled_back` marks a genuine release that is older than one already accepted from that server.
+- The hosting card shows a calm notice ("links you already gave out keep working") and a "Trust this server's page again" button. The button asks for confirmation, then clears only that server's minimum (`hosting_page_trust_again`) and checks again.
+- Only new hosted links on that server pause; nothing else on the device is affected.
+- GO-LIVE and D-229 say release numbers must never go down, and that a new key does not reset them.
+
+**Tests.**
+
+- `crates/crypto/src/page.rs`: `rolled_back` is set for an older genuine page, and not for a changed one.
+- `app/src/screens/Extras.test.ts`, "Tenant page rollback": the notice, the confirmation and the call.

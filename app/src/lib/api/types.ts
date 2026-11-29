@@ -1144,6 +1144,8 @@ export interface Commands {
   hosting_delete_account: [{ email: string }, HostingStatus];
   hosting_signout: [None, HostingStatus];
   hosting_page_check: [{ server?: string }, PageCheck];
+  /** Forget the newest tenant page release seen from this server, then check again (review P6). */
+  hosting_page_trust_again: [{ server?: string }, PageCheck];
   /** From what this device last saw (no network): the lapse banner and the extras on. */
   hosting_banner: [None, { banner: string | null; extras: ExtraName[] }];
   extras_status: [None, ExtrasStatus];
@@ -1972,6 +1974,7 @@ export const COMMANDS: Command[] = [
   'hosting_delete_account',
   'hosting_signout',
   'hosting_page_check',
+  'hosting_page_trust_again',
   'hosting_banner',
   'extras_status',
   'extras_set',
@@ -2074,11 +2077,13 @@ export interface PlanView {
 
 export interface PageCheck {
   matches: boolean;
-  how: 'same_as_app' | 'signed_release' | 'differs';
+  how: 'same_as_app' | 'signed_release' | 'differs' | 'older_than_seen';
   served_digest: string;
   app_digest: string;
   differing: string[];
   release: number;
+  /** A genuine but older release than this device has seen from this server. */
+  rolled_back: boolean;
 }
 
 export interface HostingStatus {

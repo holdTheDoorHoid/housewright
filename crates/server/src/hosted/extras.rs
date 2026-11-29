@@ -365,6 +365,7 @@ pub async fn add_destination(
         let id = random_hex::<16>();
         let code = if push.is_none() { Some(new_code()?) } else { None };
         let mut spent = None;
+        let mut taken: Vec<String> = Vec::new();
         {
             let conn = h.db();
             if !is_on(&conn, &p.r#ref, extra)? {
@@ -383,44 +384,53 @@ pub async fn add_destination(
             if mine >= PER_DEVICE || all >= PER_HOUSEHOLD {
                 return Err(ApiErr::conflict("That is as many reminder addresses as one household can have. Remove one first."));
             }
-            // Review M3: codes go to strangers' addresses too, so they are
-            // limited per recipient, per household and service-wide, with
-            // counters that survive removing and adding again.
+            // Review M3 and pass 2, P3: codes go to strangers' addresses
+            // too, so they are limited per (address, household), per
+            // address overall (a higher ceiling, so one household cannot
+            // lock an address out for everyone), per household and
+            // service-wide, with trials limited to a smaller share. The
+            // counters survive removing and adding again, and are given
+            // back if the code is not sent.
+            let refuse = |conn: &Connection, taken: &[String], code: &'static str, status: StatusCode, msg: &'static str| -> R<()> {
+                for k in taken {
+                    plans::unbump(conn, k, now)?;
+                }
+                Err(ApiErr::new(status, code, msg))
+            };
             if let Some(a) = &address {
                 let lim = &h.cfg.limits;
-                let rcpt = format!("rcpt:{}", hash(a));
-                if !plans::bump_if_under(&conn, &rcpt, now, lim.codes_per_recipient_day)? {
-                    return Err(ApiErr::new(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "rate_limited",
-                        "That address has been sent as many codes as it can get today. Try again tomorrow.",
-                    ));
-                }
-                if !plans::bump_if_under(&conn, &format!("adds:{}", p.r#ref), now, lim.adds_per_household_day)? {
-                    plans::unbump(&conn, &rcpt, now)?;
-                    return Err(ApiErr::new(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "rate_limited",
-                        "This household has added as many reminder addresses as it can today. Try again tomorrow.",
-                    ));
-                }
-                if req.channel == "email" && !plans::bump_if_under(&conn, "svc:code_mail", now, lim.daily_code_mail)? {
-                    return Err(ApiErr::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "busy",
-                        "Housewright hosting has sent as many codes as it can today. Please try again tomorrow.",
-                    ));
+                let addr = hash(a);
+                let checks: Vec<(String, u32, &'static str)> = {
+                    let mut v = vec![
+                        (format!("rcpt:{addr}:{}", p.r#ref), lim.codes_per_recipient_day, "That address has been sent as many codes from this household as it can get today. Try again tomorrow."),
+                        (format!("rcptall:{addr}"), lim.codes_per_address_day, "That address has been sent as many codes as it can get today. Try again tomorrow."),
+                        (format!("adds:{}", p.r#ref), lim.adds_per_household_day, "This household has added as many reminder addresses as it can today. Try again tomorrow."),
+                    ];
+                    if req.channel == "email" {
+                        if !paid(&p) {
+                            v.push(("svc:code_mail_trial".into(), lim.daily_code_mail_trial, "Housewright hosting has sent as many codes as it can today. Please try again tomorrow."));
+                        }
+                        v.push(("svc:code_mail".into(), lim.daily_code_mail, "Housewright hosting has sent as many codes as it can today. Please try again tomorrow."));
+                    }
+                    v
+                };
+                for (key, limit, msg) in checks {
+                    if !plans::bump_if_under(&conn, &key, now, limit)? {
+                        let (code, status) = if key.starts_with("svc:") {
+                            ("busy", StatusCode::SERVICE_UNAVAILABLE)
+                        } else {
+                            ("rate_limited", StatusCode::TOO_MANY_REQUESTS)
+                        };
+                        refuse(&conn, &taken, code, status, msg)?;
+                    }
+                    taken.push(key);
                 }
             }
             // The code text is reserved before it is sent (review L4).
             if req.channel == "sms" {
                 spent = plans::spend(&conn, &h.cfg, &p, "texts", now)?;
                 if spent.is_none() {
-                    return Err(ApiErr::new(
-                        StatusCode::CONFLICT,
-                        "texts_used_up",
-                        "No texts are left to send the confirmation code now. Try again next month, or use e-mail or push meanwhile.",
-                    ));
+                    refuse(&conn, &taken, "texts_used_up", StatusCode::CONFLICT, "No texts are left to send the confirmation code now. Try again next month, or use e-mail or push meanwhile.")?;
                 }
             }
             conn.execute(
@@ -465,6 +475,9 @@ pub async fn add_destination(
                 conn.execute("DELETE FROM destinations WHERE id = ?1", [&id])?;
                 if let Some(sp) = spent {
                     plans::refund(&conn, &p, "texts", sp, now)?;
+                }
+                for k in &taken {
+                    plans::unbump(&conn, k, now)?;
                 }
                 return Err(ApiErr::new(
                     StatusCode::BAD_GATEWAY,

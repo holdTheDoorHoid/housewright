@@ -1121,8 +1121,10 @@ Confirm needs the four digits shown on the device that asked (never in
 the e-mail; three wrong tries or "This was not me" cancel the sign-in) and
 clears the token hash (single use); poll hands the session out once and
 moves the sign-in to `used`; codes are compared in constant time, five
-tries. A mailbox may have three unused, unexpired links waiting (counted
-in `accounts.db`); sign-in has no service-wide ceiling (D-225). Sessions: 32 random bytes, `Bearer`, hashed, 90 days.
+tries. Each source (IPv4 address, IPv6 /64) keeps at most three waiting
+links per mailbox, a new start replacing its own oldest, and causes at
+most four e-mails an hour to it (counted in `accounts.db`); sign-in has no
+service-wide ceiling (D-225, D-229). Sessions: 32 random bytes, `Bearer`, hashed, 90 days.
 
 *Billing webhooks (Paddle).* `Paddle-Signature: ts=..;h1=..` is
 HMAC-SHA256 over `ts:body` with the webhook secret, compared in constant
@@ -1224,6 +1226,10 @@ the same CSP header on every file.
 | Review H1: server-supplied addresses checked; unsafe schemes never opened | `crates/sync/src/hosting.rs` tests, `app/src/lib/safe-href.test.ts` |
 | Review L1: an unchecked page means no hosted link | `crates/api/tests/hosting.rs` |
 | Review N5: signed release numbers, no rollback | `crates/crypto/src/page.rs` tests |
+| Pass 2 P1: a deleted household pays again and starts fresh | `a_deleted_household_can_pay_again_and_start_fresh` |
+| Pass 2 P2: attackers cannot keep a person from a working link | `attackers_cannot_keep_a_person_from_getting_a_working_link`, `magic_links_are_single_use_expire_and_do_not_enumerate` |
+| Pass 2 P3: per-household code limits, refunds, trial share | `code_limits_are_per_household_and_trials_have_their_own_share` |
+| Pass 2 P6: rollback notice and "trust again" | `page::tests`, `app/src/screens/Extras.test.ts` |
 | Magic links: single use, expiry, code tries, no enumeration, mailbox rate limit | `magic_links_are_single_use_expire_and_do_not_enumerate` |
 | Claims are single use; quota follows the plan and blocks | `trial_claim_quota_and_payment` |
 | Webhook forgery, tampering, replay, idempotency, order | `webhooks_refuse_forgery_and_replay_and_apply_once_in_order` |
@@ -1261,6 +1267,17 @@ by design or for later:
   couldn't be read").
 - **Fresh sign-in before account deletion** (suggested in M4) is not
   built: deletion needs the session and the address typed again.
+- **Review pass 2 (D-229).** A deleted household can pay again and
+  start fresh; sign-in links are counted per mailbox and source (a new
+  start replaces that source's oldest; at most four e-mails an hour per
+  source), so attackers cannot hold a person's slots; code limits are per
+  (address, household) with a higher per-address ceiling and a smaller
+  trial share, and refused codes give their counters back; the hosting
+  address is one build setting; backups rely on B2 Object Lock (restic
+  must delete its lock files); the tenant page minimum is per server and
+  can be reset by the person after a confirmation. A many-source attacker
+  can still send a mailbox up to four sign-in e-mails an hour per source,
+  as any sign-in-by-e-mail service can.
 - **Plain-http links** from data (a manufacturer page without https) are
   no longer opened by the app (D-226).
 

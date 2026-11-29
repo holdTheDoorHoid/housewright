@@ -126,7 +126,8 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              id TEXT PRIMARY KEY, email TEXT NOT NULL, secret_hash TEXT NOT NULL,
              token_hash TEXT UNIQUE, code_hash TEXT NOT NULL, match_number TEXT NOT NULL,
              attempts INTEGER NOT NULL DEFAULT 0, page_attempts INTEGER NOT NULL DEFAULT 0,
-             state TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);
+             state TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+             source TEXT NOT NULL DEFAULT '');
          CREATE TABLE IF NOT EXISTS sessions (
              token_hash TEXT PRIMARY KEY, account TEXT NOT NULL,
              created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);

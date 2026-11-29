@@ -43,8 +43,11 @@ const SESSION_MS: u64 = 90 * 86_400_000;
 const CODE_TRIES: i64 = 5;
 /// Wrong numbers typed on the sign-in page before the link dies.
 const PAGE_TRIES: i64 = 3;
-/// Sign-in links that may wait, unused, for one mailbox.
+/// Sign-in links that may wait, unused, for one mailbox from one source;
+/// a new start replaces that source's oldest (review pass 2, P2).
 const MAILBOX_WAITING: i64 = 3;
+/// Sign-in e-mails one source may cause to one mailbox in an hour.
+const MAILS_PER_SOURCE_HOUR: u32 = 4;
 
 fn hosted(s: &AppState) -> R<&Hosted> {
     s.hosted().ok_or_else(ApiErr::not_found)
@@ -97,23 +100,39 @@ pub async fn signin_start(
             .ok_or_else(|| ApiErr::bad("That doesn't look like an e-mail address."))?;
         s.limit("signin", &ip.0)?;
         let now = s.now();
-        // Per mailbox (review M5): at most three links waiting at once,
-        // counted in accounts.db (nothing can evict it), and a link that
-        // was used, cancelled or has expired no longer counts, so a real
-        // person is never locked out for more than the 15 minutes a link
-        // lives.
-        let waiting: i64 = h.db().query_row(
-            "SELECT COUNT(*) FROM signins WHERE email = ?1 AND state = 'pending' AND expires_ms > ?2",
-            params![email, now as i64],
-            |r| r.get(0),
-        )?;
-        if waiting >= MAILBOX_WAITING {
-            return Err(ApiErr::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "Several sign-in links are already waiting for this address. Use one of them, or wait 15 minutes.",
-            ));
+        // Per mailbox and source (review M5; pass 2, P2). Each source
+        // (an IPv4 address, an IPv6 /64) keeps at most three links
+        // waiting for a mailbox: a new start replaces that source's
+        // oldest, so nobody is ever refused and one source can never
+        // fill (or cancel) another's slots. E-mails to a mailbox are capped
+        // per source and hour; past it the sign-in is made without a
+        // mail (the answer is the same). A real person's own source is
+        // untouched by anyone else's traffic, so they always get a link.
+        let source = hash(&crate::limit::client_key(&ip.0));
+        let mailbox = hash(&email);
+        {
+            let conn = h.db();
+            let ids: Vec<String> = conn
+                .prepare(
+                    "SELECT id FROM signins WHERE email = ?1 AND source = ?2 AND state = 'pending' AND expires_ms > ?3
+                     ORDER BY created_ms DESC",
+                )?
+                .query_map(params![email, source, now as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for old in ids.iter().skip(MAILBOX_WAITING as usize - 1) {
+                conn.execute(
+                    "UPDATE signins SET state = 'cancelled', token_hash = NULL WHERE id = ?1",
+                    [old],
+                )?;
+            }
         }
+        let hour = now / 3_600_000;
+        let may_mail = super::plans::bump_if_under(
+            &h.db(),
+            &format!("mail:{mailbox}:{source}:{hour}"),
+            now,
+            MAILS_PER_SOURCE_HOUR,
+        )?;
         let id = random_hex::<16>();
         let secret = random_token::<32>();
         let token = random_token::<32>();
@@ -131,8 +150,8 @@ pub async fn signin_start(
         let existing: bool = {
             let conn = h.db();
             conn.execute(
-                "INSERT INTO signins (id, email, secret_hash, token_hash, code_hash, match_number, state, created_ms, expires_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
+                "INSERT INTO signins (id, email, secret_hash, token_hash, code_hash, match_number, state, created_ms, expires_ms, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9)",
                 params![
                     id,
                     email,
@@ -141,7 +160,8 @@ pub async fn signin_start(
                     hash(&format!("{id}:{}", code_key(&code))),
                     match_number,
                     now as i64,
-                    (now + SIGNIN_MS) as i64
+                    (now + SIGNIN_MS) as i64,
+                    source
                 ],
             )?;
             conn.query_row(
@@ -164,7 +184,9 @@ pub async fn signin_start(
                 h.cfg.seller_name, h.cfg.support_email
             ),
         };
-        if let Err(e) = h.providers.mailer.send(&mail) {
+        if !may_mail {
+            eprintln!("housewright-server: sign-in e-mail skipped (per-source hourly cap)");
+        } else if let Err(e) = h.providers.mailer.send(&mail) {
             // Same answer either way: the app says to check the inbox, and
             // to try again if nothing arrives.
             eprintln!("housewright-server: sign-in e-mail failed: {e}");
@@ -842,13 +864,15 @@ pub async fn webhook(
                         (Some(p), Some(_))
                             if known.is_none()
                                 && status != "ended"
-                                && (p.state == "deleted"
-                                    || (p.subscription.is_some()
-                                        && matches!(p.state.as_str(), "active" | "past_due"))) =>
+                                && p.subscription.is_some()
+                                && matches!(p.state.as_str(), "active" | "past_due") =>
                         {
-                            // A second payment, or one for a deleted
-                            // household: cancel it at once (review L3).
-                            flag(&tx, now, Some(subscription), "duplicate or orphaned subscription; cancelled")?;
+                            // A second payment for a household that is
+                            // already paid: cancel it at once (review L3).
+                            // A household whose server copy was deleted is
+                            // not this case: paying again restores it as a
+                            // fresh, empty space (review pass 2, P1; D-209).
+                            flag(&tx, now, Some(subscription), "duplicate subscription; cancelled")?;
                             to_cancel = Some(subscription.clone());
                         }
                         (Some(p), Some(period)) => {

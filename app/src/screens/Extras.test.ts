@@ -161,3 +161,28 @@ describe('Hosting', () => {
     expect(screen.getByRole('button', { name: /encrypted copy/ })).toBeTruthy();
   });
 });
+
+describe('Tenant page rollback', () => {
+  afterEach(() => cleanup());
+  it('pauses links calmly and offers to trust the server again, after a confirmation', async () => {
+    const check = { matches: false, how: 'older_than_seen', served_digest: 'a', app_digest: 'a', differing: [], release: 0, rolled_back: true };
+    const fake = new FakeBackend({
+      hosting_status: () => ({
+        available: true, hosted: true, server: 'https://hosting.example', signed_in: false, email: null,
+        signin_pending: false, account: null, plan: null, banner: null, page_check: check, error: null,
+      }),
+      hosting_info: () => { throw { code: 'offline', message: 'offline' }; },
+      hosting_page_trust_again: () => ({ ...check, matches: true, how: 'same_as_app', rolled_back: false, release: 1 }),
+    });
+    useBackend(fake);
+    const ok = window.confirm;
+    window.confirm = () => true;
+    render(Hosting, { isOwner: true, syncOn: true, deviceName: 'x', onkey: () => {} });
+    const note = await screen.findByTestId('page-rolled-back');
+    expect(note.textContent).toContain('links you already gave out keep working');
+    await fireEvent.click(within(note).getByRole('button', { name: "Trust this server's page again" }));
+    expect(await screen.findByTestId('page-check')).toBeTruthy();
+    expect(fake.calls.filter((c) => c.cmd === 'hosting_page_trust_again').length).toBe(1);
+    window.confirm = ok;
+  });
+});

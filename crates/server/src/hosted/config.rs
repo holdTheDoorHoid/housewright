@@ -122,8 +122,15 @@ pub struct LimitsConfig {
     pub daily_labels: u32,
     /// Confirmation-code e-mails by the whole service in one UTC day.
     pub daily_code_mail: u32,
-    /// Codes one address or number may receive in a UTC day.
+    /// Of those, the most that trial households may cause (review pass 2,
+    /// P3): throwaway trials cannot use up everyone's budget.
+    pub daily_code_mail_trial: u32,
+    /// Codes one address or number may receive from one household in a
+    /// UTC day.
     pub codes_per_recipient_day: u32,
+    /// Codes one address or number may receive in all in a UTC day (a
+    /// higher ceiling, so one household cannot lock an address out).
+    pub codes_per_address_day: u32,
     /// Reminder addresses one household may add in a UTC day (removed
     /// ones count too).
     pub adds_per_household_day: u32,
@@ -134,8 +141,10 @@ impl Default for LimitsConfig {
         Self {
             daily_texts: 2000,
             daily_labels: 1000,
-            daily_code_mail: 2000,
+            daily_code_mail: 5000,
+            daily_code_mail_trial: 500,
             codes_per_recipient_day: 3,
+            codes_per_address_day: 10,
             adds_per_household_day: 10,
         }
     }

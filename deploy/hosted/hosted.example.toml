@@ -36,8 +36,10 @@ labels_topup = 50
 [limits]
 daily_texts = 2000
 daily_labels = 1000
-daily_code_mail = 2000
+daily_code_mail = 5000
+daily_code_mail_trial = 500
 codes_per_recipient_day = 3
+codes_per_address_day = 10
 adds_per_household_day = 10
 
 # What the app shows. Must say the same as the prices in Paddle.

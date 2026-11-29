@@ -34,8 +34,12 @@ legal entity, so it comes before any of them.
 ## 3. The domain and mail addresses
 
 - [ ] Register the domain. Fills `{{HOSTING_DOMAIN}}` (for example
-  `sync.<domain>`), and the app's build setting `VITE_HOSTING_URL`
-  (D-220).
+  `sync.<domain>`), and **one** build setting for every app build:
+  `HW_HOSTING_URL=https://<that address>` (the web interface also reads it
+  as `VITE_HOSTING_URL`; D-220). Set it in the environment of
+  `npm run wasm`, `npm run build:web` and `cargo tauri android build`. If
+  both names are set they must be the same address: `crates/api/build.rs`
+  and `app/vite.config.ts` stop the build otherwise (review pass 2, P4).
 - [ ] Mailboxes for `{{SUPPORT_EMAIL}}` and a sending address
   `{{FROM_EMAIL}}` (for example `hello@` and `no-reply@`).
 
@@ -138,12 +142,32 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
 - [ ] Backblaze B2: a private bucket `{{B2_BUCKET}}` in a US region
   (`{{B2_REGION}}`), with **Object Lock** (or at least a lifecycle rule
   "keep prior versions for 30 days").
-- [ ] **Two keys** (review L5, D-227):
-  - for the server, in `/etc/housewright/backup.env` (`{{B2_KEY_ID}}`,
-    `{{B2_APPLICATION_KEY}}`): limited to the bucket, with `listBuckets`,
-    `listFiles`, `readFiles`, `writeFiles` and **no `deleteFiles`**. It
-    can add backups and hide restic's lock files, never destroy a version;
-  - for pruning, kept **only on the owner's machine**: with `deleteFiles`.
+- [ ] **Backups that the server cannot destroy** (review L5 and pass 2
+  P5, D-227). restic deletes its own lock file at the end of every
+  backup, so a key without `deleteFiles` makes every backup fail or leave
+  stale locks, and restic's `--no-lock` does not apply to `backup`. So:
+  - the bucket has **Object Lock** on, with a **default retention of 6
+    days in compliance mode** (shorter than the shortest keep window
+    below, 7 daily copies);
+  - the **server's key** (in `/etc/housewright/backup.env`,
+    `{{B2_KEY_ID}}`, `{{B2_APPLICATION_KEY}}`) is limited to the bucket
+    with `listBuckets`, `listFiles`, `readFiles`, `writeFiles` and
+    `deleteFiles` (restic needs it for its locks), and **without**
+    `bypassGovernance` or `writeFileRetentions`. A delete through the S3
+    endpoint only hides the newest version; the locked versions cannot be
+    removed by anyone until their retention ends, so someone who takes
+    over the server can hide backups for a few days but not destroy them;
+  - the **pruning key**, kept only on the owner's machine, has the same
+    capabilities; pruning simply waits for retention to pass.
+  - **Verify with one real backup run before go-live**:
+    `systemctl start housewright-backup`, then `journalctl -u
+    housewright-backup` must show the snapshot saved and no lock error, and
+    `restic list locks` (with the server's key) must be empty afterwards.
+    Then, with the server's key, try `restic forget <that snapshot id>
+    --prune` on a test snapshot and check in the B2 console that the old
+    file versions are still there (locked). If either check fails, use an
+    append-only `rest-server --append-only` on another machine instead,
+    and record which in D-227.
 - [ ] A restic repository password (long, random) as
   `secrets/restic-password`, **and a copy kept offline**: without it the
   backups cannot be read.
@@ -168,8 +192,14 @@ offline secrets):
 ```sh
 export RESTIC_REPOSITORY=s3:https://s3.{{B2_REGION}}.backblazeb2.com/{{B2_BUCKET}}
 export AWS_ACCESS_KEY_ID=<pruning key id> AWS_SECRET_ACCESS_KEY=<pruning key>
-restic forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
+restic unlock
+restic forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune --max-unused unlimited
 ```
+
+`--max-unused unlimited` stops prune from repacking: it deletes only
+pack files nothing uses any more, which belong to snapshots at least 7
+days old, past the 6-day lock. A delete that still meets a lock fails
+harmlessly and is retried next month.
 
 With that schedule the oldest copy is up to about 4 months old, so a
 deleted household's ciphertext is gone from backups within about 120 days
