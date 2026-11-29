@@ -290,6 +290,40 @@ fn prefix_collisions_prefer_the_more_specific_pattern() {
     );
 }
 
+/// CO-3: a model pattern with many `*` (or a very long one) is refused by
+/// the strict load an update must pass, and left out of a lenient one.
+#[test]
+fn co3_patterns_with_many_stars_are_refused() {
+    let templates = bundled_library().unwrap();
+    let with_pattern = |pat: &str| {
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let k = b
+            .files
+            .keys()
+            .find(|k| k.starts_with("families/") && b.files[*k].contains("model_patterns = ["))
+            .unwrap()
+            .clone();
+        let t = b.files[&k].replacen(
+            "model_patterns = [",
+            &format!("model_patterns = [\"{pat}\", "),
+            1,
+        );
+        b.files.insert(k.clone(), t);
+        (b, k)
+    };
+    let (b, k) = with_pattern(&format!("AB{}X", "*".repeat(20)));
+    let e = Library::load(&b, &templates, true).unwrap_err();
+    assert!(e.contains("more than 3 '*'"), "{e}");
+    let l = Library::load(&b, &templates, false).unwrap();
+    assert!(l.skipped.contains(&k), "{:?}", l.skipped);
+    let (b, _) = with_pattern(&format!("AB{}", "#".repeat(39)));
+    let e = Library::load(&b, &templates, true).unwrap_err();
+    assert!(e.contains("longer than 40"), "{e}");
+    // Three stars and 40 characters are still fine.
+    let (b, _) = with_pattern(&format!("AB*#*@*{}", "#".repeat(33)));
+    Library::load(&b, &templates, true).unwrap();
+}
+
 // -- on a thing ---------------------------------------------------------------
 
 /// A family with a task override, for the page and the choice.

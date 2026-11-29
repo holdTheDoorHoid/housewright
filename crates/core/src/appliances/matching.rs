@@ -98,34 +98,65 @@ fn swap_for(p: char, m: char) -> Option<char> {
     }
 }
 
+/// Models longer than this are never matched (no real model number is;
+/// the same limit as a pattern's, [`super::MAX_PATTERN_CHARS`]).
+const MAX_MODEL: usize = super::MAX_PATTERN_CHARS;
+
+/// What one step of [`fit`] chose: how many model characters a `*` took, or
+/// the character a literal was read as.
+#[derive(Clone, Copy)]
+enum Step {
+    Star(usize),
+    Char(char),
+}
+
 /// Whole-string match of a normalised model against a normalised pattern,
 /// allowing up to `budget` swapped characters. Returns the fewest swaps and
 /// the model as read with them.
+///
+/// Bounded (CO-3): a run of `*` counts as one, models longer than
+/// [`MAX_MODEL`] never match, and each (place in the pattern, place in the
+/// model, swaps left) is worked out once and remembered, so the work grows
+/// with pattern length x model length, never exponentially with the
+/// number of `*`. The answer is the one the plain recursive search gives.
 fn fit(p: &[char], m: &[char], budget: usize) -> Option<(usize, Vec<char>)> {
-    let Some(&pc) = p.first() else {
-        return m.is_empty().then(|| (0, Vec::new()));
-    };
-    if pc == '*' {
-        let mut best: Option<(usize, Vec<char>)> = None;
-        for i in 0..=m.len() {
-            if !m[..i].iter().all(char::is_ascii_alphanumeric) {
-                break;
-            }
-            if let Some((cost, rest)) = fit(&p[1..], &m[i..], budget)
-                && best.as_ref().is_none_or(|(b, _)| cost < *b)
-            {
-                let mut out = m[..i].to_vec();
-                out.extend(rest);
-                best = Some((cost, out));
-                if cost == 0 {
-                    break;
-                }
-            }
-        }
-        return best;
+    if m.len() > MAX_MODEL {
+        return None;
     }
-    let &mc = m.first()?;
-    let (cost, used) = match pc {
+    let mut p = p.to_vec();
+    p.dedup_by(|a, b| *a == '*' && *b == '*');
+    let mut memo = Memo {
+        p: &p,
+        m,
+        seen: std::collections::HashMap::new(),
+    };
+    let cost = memo.best(0, 0, budget)?;
+    // Walk the remembered choices to rebuild the reading.
+    let (mut pi, mut mi, mut left) = (0, 0, budget);
+    let mut out = Vec::with_capacity(m.len());
+    while pi < p.len() {
+        match memo.seen[&(pi, mi, left)] {
+            Some((_, Step::Star(n))) => {
+                out.extend_from_slice(&m[mi..mi + n]);
+                mi += n;
+            }
+            Some((_, Step::Char(c))) => {
+                // A swapped character used one of the budget.
+                left -= read_as(p[pi], m[mi]).map_or(0, |(cost, _)| cost);
+                out.push(c);
+                mi += 1;
+            }
+            None => unreachable!("a remembered fit leads only to fits"),
+        }
+        pi += 1;
+    }
+    Some((cost, out))
+}
+
+/// The cost (0 or 1) of reading model character `mc` for pattern character
+/// `pc`, and the character it is read as; `None` when it cannot be.
+fn read_as(pc: char, mc: char) -> Option<(usize, char)> {
+    Some(match pc {
         '#' if mc.is_ascii_digit() => (0, mc),
         '#' => (1, as_digit(mc)?),
         '@' if mc.is_ascii_alphabetic() => (0, mc),
@@ -133,14 +164,58 @@ fn fit(p: &[char], m: &[char], budget: usize) -> Option<(usize, Vec<char>)> {
         '?' if mc.is_ascii_alphanumeric() => (0, mc),
         _ if pc == mc => (0, mc),
         _ => (1, swap_for(pc, mc)?),
-    };
-    if cost > budget {
-        return None;
+    })
+}
+
+/// The remembered search behind [`fit`].
+struct Memo<'a> {
+    p: &'a [char],
+    m: &'a [char],
+    /// (pattern place, model place, swaps left) -> fewest swaps and the
+    /// choice that gives them, or `None` when nothing fits from there.
+    seen: std::collections::HashMap<(usize, usize, usize), Option<(usize, Step)>>,
+}
+
+impl Memo<'_> {
+    fn best(&mut self, pi: usize, mi: usize, budget: usize) -> Option<usize> {
+        if let Some(r) = self.seen.get(&(pi, mi, budget)) {
+            return r.map(|(c, _)| c);
+        }
+        let r = self.work(pi, mi, budget);
+        self.seen.insert((pi, mi, budget), r);
+        r.map(|(c, _)| c)
     }
-    let (rest_cost, rest) = fit(&p[1..], &m[1..], budget - cost)?;
-    let mut out = vec![used];
-    out.extend(rest);
-    Some((cost + rest_cost, out))
+
+    fn work(&mut self, pi: usize, mi: usize, budget: usize) -> Option<(usize, Step)> {
+        let (p, m) = (self.p, self.m);
+        let Some(&pc) = p.get(pi) else {
+            return (mi == m.len()).then_some((0, Step::Star(0)));
+        };
+        if pc == '*' {
+            let mut best: Option<(usize, Step)> = None;
+            for i in 0..=m.len() - mi {
+                if !m[mi..mi + i].iter().all(char::is_ascii_alphanumeric) {
+                    break;
+                }
+                if let Some(cost) = self.best(pi + 1, mi + i, budget)
+                    && best.is_none_or(|(b, _)| cost < b)
+                {
+                    best = Some((cost, Step::Star(i)));
+                    if cost == 0 {
+                        break;
+                    }
+                }
+            }
+            return best;
+        }
+        let &mc = m.get(mi)?;
+        let (cost, used) = read_as(pc, mc)?;
+        if cost > budget {
+            return None;
+        }
+        let rest = self.best(pi + 1, mi + 1, budget - cost)?;
+        Some((cost + rest, Step::Char(used)))
+    }
 }
 
 /// Exact whole-string match (no swaps), as the library's own checker does.
@@ -198,7 +273,7 @@ pub fn find(lib: &Library, make: &str, model: &str, template: Option<&str>) -> M
     }
     let model_n: Vec<char> = normalise_model(model).chars().collect();
     let model_ok = model_n.len() >= MIN_MODEL
-        && model_n.len() <= 40
+        && model_n.len() <= MAX_MODEL
         && model_n.iter().all(char::is_ascii_alphanumeric);
 
     struct Cand {
@@ -399,5 +474,120 @@ mod tests {
         assert!(fit(&chars("XG##T##"), &chars("XGOOTII"), 2).is_none());
         // Not confusable at all.
         assert!(fit(&chars("XG##"), &chars("XGAA"), 2).is_none());
+    }
+
+    /// CO-3: a pattern full of `*` against a long model that does not fit
+    /// used to try every way of splitting the model between the stars
+    /// (about ten times longer for each extra star). It must stay instant.
+    #[test]
+    fn co3_many_stars_match_in_milliseconds() {
+        let pattern = format!("AB{}X", "*".repeat(20));
+        let model = "AB".to_string() + &"C".repeat(38);
+        assert_eq!(model.len(), 40);
+        let start = std::time::Instant::now();
+        assert!(fit(&chars(&pattern), &chars(&model), MAX_SWAPS).is_none());
+        assert!(!pattern_matches(&pattern, &model));
+        // Stars apart, so collapsing them is not what saves the day.
+        let spaced = format!("AB{}X", "*C".repeat(10));
+        assert!(fit(&chars(&spaced), &chars(&model), MAX_SWAPS).is_none());
+        let took = start.elapsed();
+        assert!(took.as_millis() < 50, "took {took:?}");
+    }
+
+    /// The matcher as it was before CO-3 (no memo, no collapsing): the
+    /// reference the bounded one must agree with on every real pattern.
+    fn reference_fit(p: &[char], m: &[char], budget: usize) -> Option<(usize, Vec<char>)> {
+        let Some(&pc) = p.first() else {
+            return m.is_empty().then(|| (0, Vec::new()));
+        };
+        if pc == '*' {
+            let mut best: Option<(usize, Vec<char>)> = None;
+            for i in 0..=m.len() {
+                if !m[..i].iter().all(char::is_ascii_alphanumeric) {
+                    break;
+                }
+                if let Some((cost, rest)) = reference_fit(&p[1..], &m[i..], budget)
+                    && best.as_ref().is_none_or(|(b, _)| cost < *b)
+                {
+                    let mut out = m[..i].to_vec();
+                    out.extend(rest);
+                    best = Some((cost, out));
+                    if cost == 0 {
+                        break;
+                    }
+                }
+            }
+            return best;
+        }
+        let &mc = m.first()?;
+        let (cost, used) = match pc {
+            '#' if mc.is_ascii_digit() => (0, mc),
+            '#' => (1, as_digit(mc)?),
+            '@' if mc.is_ascii_alphabetic() => (0, mc),
+            '@' => (1, as_letter(mc)?),
+            '?' if mc.is_ascii_alphanumeric() => (0, mc),
+            _ if pc == mc => (0, mc),
+            _ => (1, swap_for(pc, mc)?),
+        };
+        if cost > budget {
+            return None;
+        }
+        let (rest_cost, rest) = reference_fit(&p[1..], &m[1..], budget - cost)?;
+        let mut out = vec![used];
+        out.extend(rest);
+        Some((cost + rest_cost, out))
+    }
+
+    /// Every pattern in the shipped library (`library/` in this
+    /// repository) against every recorded model number, as read and with
+    /// characters a camera confuses swapped in: the bounded matcher gives
+    /// exactly the answer the old one gave, and every pattern passes the
+    /// new limits.
+    #[test]
+    fn co3_every_real_pattern_matches_as_before() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/families");
+        let mut patterns = Vec::new();
+        let mut models = Vec::new();
+        for brand in std::fs::read_dir(&root).unwrap() {
+            for file in std::fs::read_dir(brand.unwrap().path()).unwrap() {
+                let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                let f: super::super::Family = toml::from_str(&text).unwrap();
+                patterns.extend(
+                    f.model_patterns
+                        .iter()
+                        .chain(&f.unconfirmed_patterns)
+                        .cloned(),
+                );
+                models.extend(f.model_examples.iter().cloned());
+            }
+        }
+        assert!(patterns.len() > 50, "{} patterns", patterns.len());
+        assert!(models.len() > 100, "{} models", models.len());
+        // Misread versions: every O for 0, every 0 for O, and so on.
+        let misread: Vec<String> = models
+            .iter()
+            .flat_map(|m| {
+                [('0', 'O'), ('O', '0'), ('1', 'I'), ('5', 'S'), ('8', 'B')]
+                    .into_iter()
+                    .map(move |(a, b)| m.replace(a, &b.to_string()))
+            })
+            .collect();
+        let mut fits = 0;
+        for pat in &patterns {
+            assert_eq!(super::super::pattern_problem(pat), None, "{pat}");
+            let p = chars(pat);
+            for m in models.iter().chain(&misread) {
+                let m = chars(m);
+                if m.len() > MAX_MODEL {
+                    continue;
+                }
+                for budget in 0..=MAX_SWAPS {
+                    let want = reference_fit(&p, &m, budget);
+                    fits += usize::from(want.is_some());
+                    assert_eq!(fit(&p, &m, budget), want, "{pat} / {m:?} / {budget}");
+                }
+            }
+        }
+        assert!(fits > 100, "only {fits} fits");
     }
 }

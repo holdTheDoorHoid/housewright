@@ -54,11 +54,25 @@ pub fn normalise_model(s: &str) -> String {
         .collect()
 }
 
+/// The most `*` a model pattern may have. Every pattern in the library
+/// has at most one; each `*` multiplies the work of matching (CO-3).
+pub const MAX_PATTERN_STARS: usize = 3;
+/// The longest a model pattern may be, after normalising. The library's
+/// longest is 14 characters; the matcher also ignores models longer than
+/// this.
+pub const MAX_PATTERN_CHARS: usize = 40;
+
 /// Why a model pattern is unusable, if it is.
 pub fn pattern_problem(p: &str) -> Option<String> {
     let n = normalise_model(p);
     if n.is_empty() {
         return Some("is empty".into());
+    }
+    if n.chars().count() > MAX_PATTERN_CHARS {
+        return Some(format!("is longer than {MAX_PATTERN_CHARS} characters"));
+    }
+    if n.matches('*').count() > MAX_PATTERN_STARS {
+        return Some(format!("has more than {MAX_PATTERN_STARS} '*'"));
     }
     if let Some(c) = n
         .chars()
