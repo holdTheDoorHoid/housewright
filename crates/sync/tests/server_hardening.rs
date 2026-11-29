@@ -256,7 +256,7 @@ fn sv2_made_up_claims_store_nothing() {
             .setup(&mut d.store, URL, "phone", Some("not-a-real-claim"))
             .unwrap_err();
         match e.code() {
-            "forbidden" => refused += 1,
+            "signup_code" => refused += 1,
             "rate_limited" => limited += 1,
             other => panic!("unexpected {other}: {e:?}"),
         }

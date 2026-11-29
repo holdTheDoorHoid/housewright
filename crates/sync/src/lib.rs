@@ -275,6 +275,29 @@ fn clean_code(code: &str) -> String {
 fn server_words(code: &str) -> Option<&'static str> {
     Some(match code {
         "rate_limited" => "Too many tries in a short time. Wait a minute and try again.",
+        "registration_token" => {
+            "This sync server needs its registration token to start a household. Type it in the Registration token box (whoever runs the server has it; the server prints it when it starts), then turn on sync again."
+        }
+        "signup_code" => {
+            "This hosting sign-up has already been used or has run out. Sign in to Housewright hosting again with your e-mail address."
+        }
+        "households_full" => {
+            "This sync server has no room for another household. Ask whoever runs it."
+        }
+        "too_many_links" => {
+            "This household already has as many links as the sync server allows. Stop a link you no longer need, then try again."
+        }
+        "busy" => "The sync server is busy just now. Nothing is lost; try again in a few minutes.",
+        "server_full" => {
+            "Housewright hosting is short of space just now, so this change wasn't stored on the server. This device keeps it and sends it later; nothing is lost."
+        }
+        "too_many_batches" => {
+            "This device sent more changes at once than the sync server takes. Sync again; if it keeps happening, this app may need an update."
+        }
+        "trials_paused" => "New free trials are paused for today. Try again tomorrow.",
+        "json_only" => {
+            "The sync server did not accept how this app sent that request. This app may need an update."
+        }
         "no_invitation" => "That invitation has expired or was cancelled. Ask for a new code.",
         "revoked" => "This device was removed from the household.",
         "redirect" => {
@@ -449,6 +472,92 @@ mod tests {
         assert_eq!(for_request("GET", &format!("{sp}/hosting")), SMALL);
         assert_eq!(for_request("GET", "/v1/recalls?since=0"), PAGE_FILE);
         assert_eq!(for_request("GET", "/v1/invitations/xyz"), PAGE);
+    }
+
+    fn words_for(code: &str, status: u16) -> String {
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"the server's own words"}}}}"#);
+        SyncError::from_response(&HttpResponse {
+            status,
+            headers: vec![],
+            body: body.into_bytes(),
+        })
+        .plain()
+    }
+
+    /// Where a person has something specific to do, the fixed words say
+    /// it, since the server's own message is never shown (review SY-7).
+    #[test]
+    fn codes_a_person_can_act_on_have_their_own_words() {
+        let token = words_for("registration_token", 403);
+        assert!(token.contains("registration token"), "{token}");
+        assert!(token.contains("Registration token box"), "{token}");
+        assert!(words_for("signup_code", 403).contains("Sign in to Housewright hosting again"));
+        assert!(words_for("households_full", 403).contains("no room for another household"));
+        assert!(words_for("too_many_links", 409).contains("Stop a link"));
+        assert!(words_for("busy", 503).contains("busy"));
+        assert!(words_for("server_full", 507).contains("nothing is lost"));
+        assert!(words_for("too_many_batches", 413).contains("Sync again"));
+        assert!(words_for("trials_paused", 503).contains("tomorrow"));
+        assert!(words_for("json_only", 415).contains("may need an update"));
+        assert!(words_for("quota", 507).contains("full"));
+        assert!(words_for("read_only", 403).contains("read-only"));
+        assert!(words_for("plan_needed", 402).contains("paid"));
+        assert!(words_for("rate_limited", 429).contains("Wait a minute"));
+        // The generic refusal stays for what only an owner may do.
+        assert!(words_for("forbidden", 403).contains("owner's device"));
+    }
+
+    /// Every code the server sends that a person can meet has fixed words,
+    /// never the "refused this (code: …)" fallback, and no words are the
+    /// server's own.
+    #[test]
+    fn every_server_code_has_words() {
+        for code in [
+            "rate_limited",
+            "registration_token",
+            "signup_code",
+            "households_full",
+            "too_many_links",
+            "no_invitation",
+            "invalid",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "removal_stale",
+            "internal",
+            "too_large",
+            "too_many_batches",
+            "quota",
+            "server_full",
+            "link_quota",
+            "link_inactive",
+            "read_only",
+            "plan_needed",
+            "paid_plan_needed",
+            "labels_used_up",
+            "texts_used_up",
+            "labels_busy",
+            "label_failed",
+            "send_failed",
+            "wrong_code",
+            "wrong_number",
+            "no_signin",
+            "signed_out",
+            "billing_unavailable",
+            "busy",
+            "trials_paused",
+            "json_only",
+            "unknown_device",
+            "unauthorized",
+            "bad_signature",
+            "stale",
+            "replay",
+            "clock_skew",
+        ] {
+            let w = words_for(code, 400);
+            assert!(!w.contains("code:"), "{code}: {w}");
+            assert!(!w.contains("own words"), "{code}: {w}");
+        }
     }
 
     #[test]

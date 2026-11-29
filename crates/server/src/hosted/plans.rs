@@ -206,18 +206,30 @@ pub(crate) fn claim(h: &Hosted, claim: &str, space: &str) -> Result<String, ApiE
         )
         .optional()?;
     let Some(r) = r else {
-        return Err(ApiErr::forbidden(
-            "this sign-up code is not valid (it works once); sign in to Housewright hosting again",
-        ));
+        return Err(claim_refused());
     };
     let n = conn.execute(
         "UPDATE households SET space = ?1, claim_hash = NULL WHERE ref = ?2 AND claim_hash = ?3 AND space IS NULL",
         params![space, r, hash],
     )?;
     if n == 0 {
-        return Err(ApiErr::forbidden("this sign-up code was just used"));
+        return Err(ApiErr::new(
+            StatusCode::FORBIDDEN,
+            "signup_code",
+            "this sign-up code was just used",
+        ));
     }
     Ok(r)
+}
+
+/// A household claim that cannot make a household (used, expired, or
+/// made up). Its own code, so the app can say what to do (SY-7).
+pub(crate) fn claim_refused() -> ApiErr {
+    ApiErr::new(
+        StatusCode::FORBIDDEN,
+        "signup_code",
+        "this sign-up code is not valid (it works once); sign in to Housewright hosting again",
+    )
 }
 
 pub(crate) fn unclaim(h: &Hosted, r: &str, claim: &str) {

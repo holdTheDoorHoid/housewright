@@ -226,9 +226,7 @@ fn create_space_sync(
             if !crate::hosted::plans::claim_open(h, &given)? {
                 s.limit("create-bad", &ip.0)?;
                 // The same answer `plans::claim` gives.
-                return Err(ApiErr::forbidden(
-                    "this sign-up code is not valid (it works once); sign in to Housewright hosting again",
-                ));
+                return Err(crate::hosted::plans::claim_refused());
             }
         }
         (None, Some(token)) => {
@@ -237,7 +235,11 @@ fn create_space_sync(
                 token.as_bytes(),
             )) {
                 s.limit("create", &ip.0)?;
-                return Err(ApiErr::forbidden(
+                // Its own code, so the app can say where to type the
+                // token (the app never shows a server's words, SY-7).
+                return Err(ApiErr::new(
+                    StatusCode::FORBIDDEN,
+                    "registration_token",
                     "this server needs a registration token to add a household",
                 ));
             }
@@ -304,7 +306,11 @@ fn insert_space(s: &AppState, req: &CreateSpace, genesis: &RosterBody) -> R<Stat
     let mut conn = s.db();
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM spaces", [], |r| r.get(0))?;
     if s.hosted().is_none() && count as u64 >= s.cfg().max_households {
-        return Err(ApiErr::forbidden("this server is full; ask its owner"));
+        return Err(ApiErr::new(
+            StatusCode::FORBIDDEN,
+            "households_full",
+            "this server is full; ask its owner",
+        ));
     }
     let tx = conn.transaction()?;
     let added = tx.execute(
