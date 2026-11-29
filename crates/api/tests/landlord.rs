@@ -1288,9 +1288,9 @@ fn job_links_take_only_the_tasks_own_thing_photos_and_skip_unreadable_ones() {
             "{p}"
         );
     }
-    // The task's own thing: in. A copy of its record pointing at a file
-    // that does not exist, and a PNG (decode_stored reads JPEG only), are
-    // left out without failing the link.
+    // The task's own thing: in. A second photo added as a PNG is in too
+    // (adding a photo stores it as a JPEG). A copy of a record pointing at
+    // a file that does not exist is left out without failing the link.
     let png_id = attach(&mut a, "item", &item, &png(40, 30), "plan.png");
     let mut missing: housewright_core::model::Attachment = a.store().fetch(&own).unwrap();
     missing.id = housewright_core::ids::AttachmentId::new();
@@ -1304,9 +1304,8 @@ fn job_links_take_only_the_tasks_own_thing_photos_and_skip_unreadable_ones() {
     let (_, m) = Tenant::open(link["url"].as_str().unwrap());
     assert_eq!(
         m["job"]["photos"].as_array().unwrap().len(),
-        1,
-        "{}",
-        m["job"]
+        2,
+        "the two real photos, not the missing one"
     );
     assert!(
         m["job"]["place"]

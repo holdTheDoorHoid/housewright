@@ -413,9 +413,12 @@ phone = "800-555-0100"
         assert!(c.is_empty(), "{c:?}");
     }
 
+    /// One change an update tries to make to the library's files.
+    type Change = Box<dyn Fn(&mut BTreeMap<String, String>)>;
+
     #[test]
     fn tl1_brand_domains_phones_and_names_wait_for_an_app_release() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut BTreeMap<String, String>)>)> = vec![
+        let cases: Vec<(&str, Change)> = vec![
             (
                 "adds the domain 'rheem-manuals.com' to Rheem",
                 Box::new(|f| {

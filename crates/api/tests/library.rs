@@ -1020,7 +1020,9 @@ fn tl1_any_field_changed_after_signing_is_refused() {
         files.remove(&k);
     });
     let signed: Manifest = serde_json::from_str(&sign(m, &signing::TEST_SEED)).unwrap();
-    let edits: Vec<(&str, Box<dyn Fn(&mut Manifest)>)> = vec![
+    /// One change made to a release note after it was signed.
+    type Edit<'a> = Box<dyn Fn(&mut Manifest) + 'a>;
+    let edits: Vec<(&str, Edit<'_>)> = vec![
         (
             "version",
             Box::new(|m| {

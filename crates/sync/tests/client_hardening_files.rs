@@ -10,7 +10,13 @@ use housewright_core::model::*;
 use housewright_sync::Invitee;
 
 /// A member's own attachment record names a thumbnail hash that is not a
-/// hash at all. Other devices skip it and still fetch every real file.
+/// hash at all. Since the core began checking attachment records (the same
+/// review, CO-7), an honest store refuses to write one, and one arriving by
+/// sync is refused on every device (`crates/core/tests/core_hardening.rs`,
+/// `co7_sy3_we1_malformed_synced_attachments_are_refused`). The client's own
+/// skip in `sync_files` stays as a second guard for records stored by
+/// earlier builds. Here: the record cannot be made, and file sync between
+/// the household's devices carries on as before.
 #[test]
 fn one_bad_file_hash_does_not_stop_file_sync() {
     let lab = Lab::new("sy3-bad-hash");
@@ -49,7 +55,10 @@ fn one_bad_file_hash_does_not_stop_file_sync() {
         at: None,
         source: None,
     };
-    b.store.append(&bad).unwrap();
+    assert!(
+        b.store.append(&bad).is_err(),
+        "a record naming something that is not a hash is refused when written"
+    );
     b.sync();
     let photo = a.attach_photo(b"the real photo of the boiler");
     a.sync();
@@ -63,7 +72,7 @@ fn one_bad_file_hash_does_not_stop_file_sync() {
         .sync(&mut c.store, &mut files)
         .expect("sync carries on past the bad record");
     assert!(files.has(&photo.sha256).unwrap(), "the real photo arrived");
-    assert!(r.files_skipped >= 1 || r.rejected_batches >= 1, "{r:?}");
+    assert_eq!(r.rejected_batches, 0, "{r:?}");
     // And again: it does not stick.
     c.client.sync(&mut c.store, &mut files).unwrap();
 }
