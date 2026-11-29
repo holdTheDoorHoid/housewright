@@ -147,4 +147,23 @@ describe('Today suggestion card', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Not this one' }));
     expect(await screen.findByRole('heading', { name: 'Test the sump pump' })).toBeTruthy();
   });
+
+  it('brings a warranty ending soon and things to buy to Today, and offers Later beside Done', async () => {
+    cleanup();
+    useBackend(
+      new FakeBackend({
+        today: () => today(),
+        warranties: () => ({
+          today: '2026-11-27',
+          ending_soon: [{ item_id: 'wh', name: 'Water heater', room_name: 'Basement', ends: '2026-12-27', months: 72, state: 'ending_soon', days_left: 30, provider: null, transferable: false, register_url: null, has_reference: false }],
+          active: [], ended: [], without: 0,
+        }),
+        shopping_list: () => ({ task_property: {}, days: 21, groups: [], to_buy: 2, waiting: [] }),
+      }),
+    );
+    render(Today);
+    expect((await screen.findByTestId('warranty-card')).textContent).toMatch(/Water heater: warranty ends in 30 days/);
+    expect((await screen.findByTestId('shopping-card')).textContent).toMatch(/2 things to buy/);
+    expect(screen.getByRole('link', { name: 'Later: Test the smoke alarm' }).getAttribute('href')).toBe('#/task/t1/reschedule');
+  });
 });

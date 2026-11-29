@@ -148,7 +148,7 @@
 </script>
 
 <section aria-labelledby="binder-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="binder-h">House binder</h1>
   <p class="muted small">
     A printed manual for the house, for the day the person who knows is not there. It makes sense

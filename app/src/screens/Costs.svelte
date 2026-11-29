@@ -64,7 +64,7 @@
 {/snippet}
 
 <section aria-labelledby="costs-h">
-  <p><a href="#/home">← Home facts</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="costs-h">Costs</h1>
   {#if report}
     <div class="card year" data-testid="cost-report">

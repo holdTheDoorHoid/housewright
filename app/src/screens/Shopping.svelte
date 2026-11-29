@@ -94,7 +94,7 @@
   }
 </script>
 
-<p><a href="#/home">← Home</a></p>
+<p><a href="#/more">← More</a></p>
 <h1>Shopping list</h1>
 {#if error}
   <p role="alert">{error}</p>

@@ -89,13 +89,14 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   await expect(page.getByText('Cost $162.50')).toBeVisible();
 
   // The Costs view adds it up.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
   await page.getByRole('link', { name: 'Costs', exact: true }).click();
   await expect(page.getByTestId('cost-total')).toContainText('$162.50');
   await expect(page.getByRole('table', { name: 'By thing' })).toContainText('Tank water heater');
 
   // Home facts: answer the suggested question, then a sensitive code.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
+  await page.getByTestId('home-facts').click();
   const prompt = page.getByTestId('fact-prompt');
   await expect(prompt).toContainText('Where is your water main shutoff?');
   await prompt.getByRole('textbox').fill('Basement, front wall, blue handle');
@@ -112,13 +113,14 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   await page.getByRole('button', { name: 'Reveal Gate code' }).click();
   await expect(page.getByTestId('revealed')).toHaveText('4417#');
   // Never in History.
-  await page.getByRole('link', { name: 'History', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: /^Activity/ }).click();
   await expect(page.getByTestId('history')).toContainText('Gate code');
   await expect(page.getByTestId('history')).not.toContainText('4417#');
   await expect(page.getByTestId('history')).not.toContainText('2468');
 
   // The sticker sheet: a preview, and a PDF.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
   await page.getByRole('link', { name: 'Print stickers' }).click();
   await expect(page.getByTestId('sticker-preview')).toContainText(code);
   const popup = page.waitForEvent('popup');
@@ -129,7 +131,7 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   const photo = await stickerPhoto(page);
 
   // Scan a photo of the sticker, and type the code: both find the thing.
-  await page.getByRole('link', { name: 'Things', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
   await page.getByRole('link', { name: 'Scan a sticker' }).click();
   await page.getByLabel(/photo of the sticker/).setInputFiles({ name: 'sticker.png', mimeType: 'image/png', buffer: photo });
   await expect(page).toHaveURL(thingUrl);
@@ -140,7 +142,8 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   await expect(page).toHaveURL(thingUrl);
 
   // A full backup, restored into a fresh browser profile, keeps the photos.
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: 'Reminders, calendar and settings' }).click();
   const dl = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Make a full backup' }).click();
   const zipPath = await (await dl).path();
@@ -157,7 +160,8 @@ test('photos, Done + photo + cost, facts, stickers, scanning and a full backup',
   await p2.evaluate((h) => (location.hash = h), new URL(thingUrl).hash);
   await expect(p2.getByTestId('thumb')).toHaveCount(1);
   await expect(p2.getByTestId('sticker-code')).toHaveText(code);
-  await p2.getByRole('link', { name: 'Home', exact: true }).click();
+  await p2.getByRole('link', { name: 'House', exact: true }).click();
+  await p2.getByTestId('home-facts').click();
   await p2.getByRole('button', { name: 'Reveal Gate code' }).click();
   await expect(p2.getByTestId('revealed')).toHaveText('4417#');
   await fresh.close();

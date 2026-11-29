@@ -1075,7 +1075,7 @@
 </script>
 
 <section class="plans" aria-labelledby="plans-h">
-  <p><a href="#/home">← Home</a></p>
+  <p><a href="#/things">← House</a></p>
   <h1 id="plans-h">Floor plans</h1>
 
   {#if error}

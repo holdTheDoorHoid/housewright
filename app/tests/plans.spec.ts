@@ -112,8 +112,8 @@ test('floor plans: rooms, pins, floors, walls with typed lengths, doors, undo, t
   await expect(page.getByText('Show where it is on the floor plan')).toHaveCount(0);
 
   // The plan is reached from Home, and is optional.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await page.getByRole('link', { name: 'Floor plans' }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
+  await page.getByRole('link', { name: 'Floor plan', exact: true }).click();
   await expect(page.getByText(/A floor plan is optional/)).toBeVisible();
   await page.getByRole('button', { name: 'Start a floor plan' }).click();
   await expect(page.getByRole('button', { name: 'Ground floor', pressed: true })).toBeVisible();

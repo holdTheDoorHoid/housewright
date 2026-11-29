@@ -131,7 +131,7 @@
 </script>
 
 <section aria-labelledby="links-h">
-  <p><a href="#/home">← Home</a></p>
+  <p><a href="#/more">← More</a></p>
   <h1 id="links-h">Report and job links</h1>
   <p class="muted small">
     A report link lets a tenant tell you about a problem from any phone, with no app or account. A job link shows a

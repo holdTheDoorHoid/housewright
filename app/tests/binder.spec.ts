@@ -84,7 +84,8 @@ test('the house binder: every edition, the sealed volume, and reprinting what ch
   await page.getByRole('button', { name: 'Add note' }).click();
   await expect(page.getByText('Rumbles when the tank needs flushing.')).toBeVisible();
 
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
+  await page.getByTestId('home-facts').click();
   const prompt = page.getByTestId('fact-prompt');
   await prompt.getByRole('textbox').fill('Basement, front wall, blue handle');
   await prompt.getByRole('button', { name: 'Save' }).click();
@@ -160,7 +161,8 @@ test('the house binder: every edition, the sealed volume, and reprinting what ch
 
   // A change marks one section; only that one is reprinted.
   await page.getByRole('radio', { name: /Household binder/ }).check();
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
+  await page.getByTestId('home-facts').click();
   await page.getByRole('button', { name: 'Add to sizes and supplies' }).click();
   await ff.getByLabel('What').fill('Furnace filter');
   await ff.getByLabel('Answer').fill('16 x 25 x 1');

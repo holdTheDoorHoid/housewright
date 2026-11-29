@@ -29,14 +29,20 @@
 </script>
 
 <section aria-labelledby="things-h">
+  <!-- House: the things in the home, by room (owner-approved navigation,
+       2026-11-29). The floor plan is another view of the same rooms. -->
   <div class="row head">
-    <h1 id="things-h">Things</h1>
+    <h1 id="things-h">House</h1>
     <a class="button primary" href="#/add">Add a thing</a>
   </div>
-  <p class="row">
-    <a class="button" href="#/scan">Scan a sticker</a>
-    <a class="button" href="#/labels">Print stickers</a>
-  </p>
+  <div class="row" role="group" aria-label="View">
+    <a class="button primary" aria-current="page" href="#/things">List</a>
+    <a class="button" href="#/plans">Floor plan</a>
+  </div>
+  <a class="card facts" href="#/home" data-testid="home-facts">
+    <span class="name">Home facts</span>
+    <span class="muted small">Shutoffs, filter sizes, paint, breakers</span>
+  </a>
   <div class="row" role="radiogroup" aria-label="Group by">
     <button role="radio" aria-checked={by === 'room'} class:primary={by === 'room'} onclick={() => (by = 'room')}
       >By room</button
@@ -69,6 +75,13 @@
       </ul>
     {/each}
   {/if}
+  <p class="row more">
+    <a class="button" href="#/scan">Scan a sticker</a>
+    <a class="button" href="#/labels">Print stickers</a>
+    <a class="button" href="#/warranties">Warranties</a>
+    <a class="button" href="#/recalls">Recalls</a>
+    <a class="button" href="#/inventory">Full inventory</a>
+  </p>
 </section>
 
 <style>
@@ -89,5 +102,16 @@
   }
   .name {
     font-weight: 600;
+  }
+  .facts {
+    display: flex;
+    flex-direction: column;
+    margin: 0.8rem 0 0.2rem;
+    color: inherit;
+    text-decoration: none;
+    border-left: 4px solid var(--accent);
+  }
+  .more {
+    margin-top: 1.5rem;
   }
 </style>
