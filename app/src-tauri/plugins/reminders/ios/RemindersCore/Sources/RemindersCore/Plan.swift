@@ -223,15 +223,18 @@ public enum SharedFiles {
     public static let shareTypes: Set<String> = [
         "application/pdf", "image/jpeg", "image/png", "image/webp",
         "text/csv", "application/zip", "text/plain", "application/octet-stream",
+        "text/calendar",
     ]
 
     /// Types `view_file` accepts, and the extensions each must carry
     /// (Quick Look goes by the file's name, not the type it was given).
+    /// A calendar file is one the app wrote itself, never an attachment.
     static let viewTypes: [String: [String]] = [
         "application/pdf": ["pdf"],
         "image/jpeg": ["jpg", "jpeg"],
         "image/png": ["png"],
         "image/webp": ["webp"],
+        "text/calendar": ["ics"],
     ]
 
     /// `<Caches>/<bundle id>/shared`, where the Rust shell writes the file

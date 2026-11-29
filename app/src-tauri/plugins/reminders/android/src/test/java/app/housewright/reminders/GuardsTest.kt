@@ -65,6 +65,11 @@ class GuardsTest {
         assertFalse(SharedFiles.viewable("page.html", "image/png"))
         assertFalse(SharedFiles.viewable("backup.zip", "application/zip"))
         assertFalse(SharedFiles.viewable("x.pdf", "text/html"))
+        // A calendar file the app wrote: handed to the calendar app, and
+        // only under its own extension.
+        assertTrue(SharedFiles.shareable("text/calendar"))
+        assertTrue(SharedFiles.viewable("Flush-heater.ics", "text/calendar"))
+        assertFalse(SharedFiles.viewable("page.html", "text/calendar"))
     }
 
     @Test
