@@ -451,9 +451,8 @@ fn a_tenant_report_from_link_to_task_and_back() {
     let task_id = d["task_id"].as_str().unwrap().to_string();
     assert_eq!(d["status"], "scheduled");
     let t = call(&mut a, "task", json!({"id": task_id}));
-    assert_eq!(
+    assert!(
         t["card"]["title"].as_str().unwrap().starts_with("Kitchen"),
-        true,
         "{t}"
     );
     // The tenant sees the status and the message.
@@ -578,12 +577,11 @@ fn a_contractor_job_link_becomes_a_completion_only_when_confirmed() {
     let (mut k, manifest) = Tenant::open(link["url"].as_str().unwrap());
     assert_eq!(manifest["kind"], "job");
     assert!(manifest["job"]["title"].as_str().unwrap().len() > 3);
-    assert_eq!(
+    assert!(
         manifest["job"]["place"]
             .as_str()
             .unwrap()
-            .contains("Basement"),
-        true
+            .contains("Basement")
     );
     // The manifest carries only this task.
     assert!(!manifest.to_string().contains("smoke"));

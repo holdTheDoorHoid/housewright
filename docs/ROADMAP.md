@@ -696,13 +696,28 @@ Built (D-179 to D-188, owner questions Q-38 to Q-43; link design in
   compared with its move-in side by side, worse lines marked.
 - Storage schema 10, export version 11 (D-188); older files import.
 
-Verified: see the commit for this section and the report; Rust tests
-include `crates/sync/tests/links.rs` (server security),
-`crates/api/tests/landlord.rs` (end to end through the commands with a
-real server), `crates/crypto/tests/link_vectors.rs` with
-`app/src/lib/link-crypto.test.ts` (the page's cryptography against
-Rust's), and `app/tests/landlord.spec.ts` (Playwright; evidence in
-[phase-12-evidence/](phase-12-evidence/)).
+Verified (2026-11-28): `cargo fmt --check`; clippy (workspace, all
+targets; `housewright-web` and `housewright-binder-web` for wasm32);
+`cargo test` for every workspace package, including
+`crates/sync/tests/links.rs` (server security: ciphertext only on disk,
+stopped and expired links, quotas, sizes, replies, other households, the
+page's headers), `crates/api/tests/landlord.rs` (two properties, costs and
+the CSV, a tenant report end to end over a real server, forged, moved and
+damaged submissions, a job confirmed via the link, inspections, export
+version 11) and `crates/crypto/tests/link_vectors.rs`; `cargo deny`
+(advisories, licences, sources); svelte-check; vitest (with
+`app/src/lib/link-crypto.test.ts`, the page's cryptography against Rust's
+vectors); the web build and all 23 Playwright specs, including
+`app/tests/landlord.spec.ts` (evidence in
+[phase-12-evidence/](phase-12-evidence/)); the Android emulator
+([phase-12-evidence/android/](phase-12-evidence/android/README.md)). The
+bridge changed only where it builds a task (two new empty fields), so the
+Home Assistant Python tests were not re-run.
+
+Sizes: the web's main WebAssembly module is 13.52 MB (4.97 MB gzip) with
+the link cryptography (P-256 and AES-GCM); it was not measured on main
+before this phase. The tenant page is about 25 KB of plain files compiled
+into the server.
 
 Not built in Phase 12: per-property members and roles (D-187), costs and
 tasks per unit (Q-43), proof-of-work on links, a tenant account or
