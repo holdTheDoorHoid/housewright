@@ -37,13 +37,13 @@ screenshot names are in the Phase 10 notes of [ROADMAP.md](ROADMAP.md).
 | The interface, the core, storage in the sandbox (D-235) | Works in the Simulator: first run, the home questions, the starting plan, Today, Settings. |
 | Reminders: scheduling from the core's plan, the 64 limit (D-234) | Works in the Simulator: Settings shows the number iOS holds, read back from the notification centre. |
 | Notification permission, asked from Settings only | Works in the Simulator (the system prompt is answered by the test). |
-| Test reminder, with Done and Reschedule; a test Done logs nothing | The banner and its buttons are checked in the Simulator when it shows them in time (see the run's `smoke.txt`). The "nothing logged" rule is unit tested (`RemindersCore`). |
+| Test reminder, with Done and Reschedule; a test Done logs nothing | Works in the Simulator: the banner arrives with the app sent home, a long press shows Done and Reschedule, and Done logs "test reminder done ... nothing recorded". The rule is also unit tested (`RemindersCore`). |
 | Done from a notification with the app closed (P1) | Built; the Simulator check uses the test reminder, so recording a real completion from a notification is **untested** until a real device (below). |
 | Reschedule and tapping a notification open the right screen | Built, mirrors Android; **untested** in the Simulator. |
-| Refill on start, return, Done, clock or time zone change; background refresh with the recall check | Built. Background refresh does not run in the Simulator: **untested**. |
+| Refill on start, return, Done, clock or time zone change; background refresh with the recall check | Refill on start and return works in the Simulator (the log says "replaced 8"). Background refresh does not run in the Simulator (it refuses the request): **untested**. |
 | QR sticker links (`housewright://item/<id>`) from cold and from the background (D-237) | Works in the Simulator (`XCUIDevice.system.open` and `simctl openurl`). The Camera app reading a printed sticker needs a real device. |
 | Photos, camera and label photos (D-240) | The WebView's file inputs and the usage texts are in place; the Simulator has no camera, so **untested** beyond the build. |
-| PDFs (binder, inspections, sticker sheets): Quick Look; backups: the share sheet | Built; **untested** in the Simulator (not in the smoke flow yet). |
+| PDFs (binder, inspections, sticker sheets): Quick Look; backups: the share sheet | The binder opens in Quick Look in the Simulator (typeset on the device, with Quick Look's own share and markup buttons). The share sheet for backups is **untested**. |
 | Sync and hosting sign-in (D-240) | The same Rust HTTPS client as Android; builds for iOS. **Untested** against a server from the Simulator. Buying hosting opens Safari, which App Review may not accept as is (Q-58). |
 | Opening phone, mail and web links with the safe-link rules (D-237) | Built; the scheme check is unit tested. Not driven in the Simulator. |
 | Web push / APNs (D-238) | **Blocked** on the paid account, and not needed for reminders (Q-59). |
@@ -78,6 +78,10 @@ screenshot names are in the Phase 10 notes of [ROADMAP.md](ROADMAP.md).
    household's own sync server and the services the person turns on.
 9. **Export compliance (Q-60)** and **buying hosting in the app (Q-58)**.
 10. **A real iPhone** for the checks the Simulator cannot do (below).
+11. **The app icon.** The project still uses Tauri's placeholder logo
+    (`app/src-tauri/icons/`, also on desktop). The store needs a
+    1024 x 1024 icon with no transparency; once there is artwork,
+    `cargo tauri icon <file>` makes every size, the iOS ones included.
 
 ## Signing and shipping from CI, with no Mac
 

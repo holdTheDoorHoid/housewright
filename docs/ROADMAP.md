@@ -820,22 +820,25 @@ is in [IOS-RELEASE.md](IOS-RELEASE.md).
   was on screen.
 
 Verified in the Simulator (run
-[46238660835](https://github.com/holdTheDoorHoid/housewright/actions/runs/46238660835),
-artifact `ios-screenshots`; the binder check in the run below): an
+[46245918652](https://github.com/holdTheDoorHoid/housewright/actions/runs/46245918652),
+artifact `ios-screenshots`, with `smoke.txt` and the app's log; the
+result bundle is `ios-smoke-xcresult`): an
 unsigned debug build installs and launches (`00-first-launch.png`); first
 run, ten skipped questions, the starting plan and Today
 (`01`-`04`); Settings asks for notification permission only when "Allow
 reminders" is tapped, and the system prompt appears (`05`, `06`); after
-"Allow", Settings says "8 reminders planned", the number read back from
-iOS's pending notification requests, and the app's log says "scheduled 8
-of 8 planned reminders" (`07`); "Try a reminder now" schedules a test
+"Allow", Settings says how many reminders iOS holds ("4 reminders
+planned" in this run, 8 in an earlier one at another time of day), read
+back from iOS's pending notification requests, and the app's log agrees
+("scheduled 4 of 4 planned reminders") (`07`); "Try a reminder now" schedules a test
 reminder (`08`) which arrives as a banner after the app is sent home,
 long-pressed it shows **Done** and **Reschedule**, and Done logs "test
 reminder done ... nothing recorded" (`09`, `10`); a sticker link opens
 the app from cold and from the background, and the thing's screen opens
 (`11`-`13`; the test link's id is made up, so it says "not found"); the
-plan is refilled on each launch and return ("replaced 8"). Also in the
-job: `swift test` for the plugin's rules (11 tests), the core and API Rust
+binder is typeset on the device and opens in Quick Look (`14`, `15`); the
+plan is refilled on each launch and return ("replaced ..."). The job takes
+about 50 minutes with a warm cache. Also in the job: `swift test` for the plugin's rules (11 tests), the core and API Rust
 tests on macOS, and clippy for `aarch64-apple-ios-sim` with `-D
 warnings`. The Linux jobs (check, deny, web with the full Playwright
 suite, Home Assistant) stay green.
@@ -844,7 +847,7 @@ Drafted but not verified: Done on a real reminder recording a completion
 from the notification with the app closed (the Simulator test uses the
 test reminder); Reschedule and tap routing; background refresh (iOS's
 Simulator refuses it: "BGTaskSchedulerErrorDomain Code=1"); photos and the
-camera (no camera in the Simulator); the share sheet for backups; opening
+camera (no camera in the Simulator); the share sheet for backups (Quick Look's own share button was not driven); opening
 phone, mail and web links; sync and hosting sign-in against a server; the
 app icon is still Tauri's placeholder, as on desktop (Android has its own
 launcher icon). Blocked on the owner: the Apple Developer account as the

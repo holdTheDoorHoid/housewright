@@ -2484,8 +2484,8 @@ the installed app by bundle id: first run, all ten home questions skipped,
 the starting plan, Today, Settings, the system's notification prompt, the
 count of reminders iOS holds (read back from the notification centre's
 pending requests), a test reminder arriving with Done and Reschedule after
-the app is sent home, and a sticker link from cold and from the
-background. Screenshots and the app's log are uploaded as the
+the app is sent home, a sticker link from cold and from the
+background, and the binder opening in Quick Look. Screenshots and the app's log are uploaded as the
 `ios-screenshots` artifact, and the result bundle as `ios-smoke-xcresult`.
 
 **D-240 Photos, files and sync on iOS (Proposed).** Nothing new in Rust.
