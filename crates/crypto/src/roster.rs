@@ -284,6 +284,11 @@ pub fn verify_genesis(s: &SignedRoster) -> Result<RosterBody> {
         return Err(bad("not a valid first version"));
     }
     check_devices(&b)?;
+    // Nothing in a first version needs the recovery key's confirmation;
+    // a second signature here could only change the version's hash.
+    if s.cosig.is_some() {
+        return Err(bad("unexpected second signature"));
+    }
     let signer = b
         .find(s.signer)
         .filter(|e| e.role == DeviceRole::Owner)
@@ -399,6 +404,11 @@ pub fn verify_next(
                 &cosig,
             )
             .map_err(|_| bad("the recovery key's confirmation did not verify"))?;
+    } else if next.cosig.is_some() {
+        // A second signature is part of the version's hash, so one that no
+        // rule asked for would let anyone (a server, say) make a second
+        // copy of an honest version with a different hash.
+        return Err(bad("unexpected second signature"));
     }
     let epoch_ok = if newly_removed > 0 {
         n.epoch == prev.epoch + 1
@@ -790,6 +800,48 @@ mod tests {
         b5x.removed.reverse();
         let s5x = SignedRoster::sign(&b5x, &owner).unwrap();
         assert!(verify_next(&s4, &b4, &s5x).is_err());
+    }
+
+    /// CR-4: a second signature where none is needed is refused, so nobody
+    /// (a server, say) can attach one and change a version's hash.
+    #[test]
+    fn an_unneeded_cosignature_is_refused() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let phone = DeviceSecret::generate().unwrap();
+        let space = SpaceId::random().unwrap();
+        let (g, gb) = genesis(&owner, &rec, space);
+        // Genesis with junk, or even a real recovery signature, attached.
+        let mut gx = g.clone();
+        gx.cosig = Some([7; 64]);
+        assert!(verify_genesis(&gx).is_err());
+        gx.cosign(&rec);
+        assert!(verify_genesis(&gx).is_err());
+        // Adding a member needs no second signature.
+        let mut b2 = gb.successor(&g, 2);
+        b2.devices.push(entry(&phone, DeviceRole::Member, 2));
+        b2.sort();
+        let s2 = SignedRoster::sign(&b2, &owner).unwrap();
+        verify_next(&g, &gb, &s2).unwrap();
+        let mut s2x = s2.clone();
+        s2x.cosig = Some([7; 64]);
+        assert!(verify_next(&g, &gb, &s2x).is_err());
+        s2x.cosign(&rec);
+        assert!(verify_next(&g, &gb, &s2x).is_err());
+        // Nor does removing a member.
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices.retain(|e| e.device.id != phone.id());
+        b3.removed.push(RemovedEntry {
+            entry: entry(&phone, DeviceRole::Member, 2),
+            removed_in: 3,
+            last_seq: 0,
+            last_hash: ZERO_HASH.into(),
+        });
+        b3.epoch = 1;
+        let mut s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        verify_next(&s2, &b2, &s3).unwrap();
+        s3.cosign(&rec);
+        assert!(verify_next(&s2, &b2, &s3).is_err());
     }
 
     #[test]
