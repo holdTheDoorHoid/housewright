@@ -112,6 +112,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          # The action's default also asks for "tools", a package the SDK
+          # manager no longer has, and fails on it.
+          packages: platform-tools
       - run: sdkmanager "ndk;30.0.16248370" "platforms;android-36" "build-tools;36.1.0"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
