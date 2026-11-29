@@ -42,6 +42,8 @@ export interface MaintenanceWindow {
 export interface ReminderPrefs {
   quiet_hours?: TimeRange | null;
   maintenance_window?: MaintenanceWindow | null;
+  /** The weekly digest (P5); on unless false. */
+  weekly_digest?: boolean | null;
 }
 
 export interface ApiError {
@@ -1846,6 +1848,10 @@ export interface DownloadCommands {
   costs_csv: { year?: number; property_id?: string };
   inspection_pdf: { id: string; paper?: Paper };
   inspection_bundle: { id: string; paper?: Paper };
+  /** One task as a calendar event: its next due date, or a picked day and time (P6). */
+  task_ics: { id: string; date?: string; time?: string };
+  /** Every switched-on task over the coming months (R12). */
+  calendar_ics: { months?: number; mine?: boolean };
 }
 
 export const UPLOAD_COMMANDS: (keyof UploadCommands)[] = [
@@ -1869,6 +1875,8 @@ export const DOWNLOAD_COMMANDS: (keyof DownloadCommands)[] = [
   'costs_csv',
   'inspection_pdf',
   'inspection_bundle',
+  'task_ics',
+  'calendar_ics',
 ];
 
 export type Command = keyof Commands;

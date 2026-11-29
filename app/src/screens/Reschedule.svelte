@@ -6,6 +6,7 @@
   import { resync } from '../lib/reminders';
   import { errorText } from '../lib/actions';
   import { todayStr, shortDate } from '../lib/format';
+  import { addToCalendar } from '../lib/files';
 
   let {
     card,
@@ -17,6 +18,7 @@
   let options = $state<SnoozeOption[]>([]);
   let members = $state<Member[]>([]);
   let picked = $state('');
+  let pickedTime = $state('');
   let every = $state('');
   let who = $state('');
   let busy = $state(false);
@@ -27,13 +29,13 @@
     every = interval ?? '';
   });
 
-  async function act(f: () => Promise<unknown>, msg: string) {
+  async function act(f: () => Promise<unknown>, msg: string, actions?: { label: string; run: () => void }[]) {
     busy = true;
     try {
       await f();
       refresh();
       resync();
-      toast({ text: msg }, 4000);
+      toast({ text: msg, actions }, actions ? 8000 : 4000);
       onclose();
     } catch (e) {
       toast({ text: errorText(e) });
@@ -42,8 +44,18 @@
     }
   }
 
-  const snooze = (date: string) =>
-    act(() => call('snooze', { id: card.id, until: date }), `Moved to ${shortDate(date)}.`);
+  // P6: once moved, offer to put it in the calendar on that day (and time).
+  const snooze = (date: string, time?: string) =>
+    act(
+      () => call('snooze', { id: card.id, until: date }),
+      `Moved to ${shortDate(date)}${time ? ` at ${time}` : ''}.`,
+      [
+        {
+          label: 'Add to calendar',
+          run: () => void addToCalendar(card, date, time).catch((e) => toast({ text: errorText(e) })),
+        },
+      ],
+    );
 </script>
 
 <div class="card sheet" role="dialog" aria-labelledby="resched-h" data-testid="reschedule">
@@ -126,11 +138,12 @@
     class="row pick"
     onsubmit={(e) => {
       e.preventDefault();
-      if (picked) snooze(picked);
+      if (picked) snooze(picked, pickedTime || undefined);
     }}
   >
-    <label for="pick" class="grow">Pick a day</label>
+    <label for="pick" class="grow">Pick a day{(card.minutes ?? 0) >= 30 ? ' and a time' : ''}</label>
     <input id="pick" type="date" min={todayStr()} bind:value={picked} />
+    <input id="pick-time" type="time" bind:value={pickedTime} aria-label="Time (optional)" />
     <button type="submit" disabled={busy || !picked}>Move</button>
   </form>
   <button class="quiet" onclick={onclose}>Cancel</button>

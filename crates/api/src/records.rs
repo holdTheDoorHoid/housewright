@@ -40,6 +40,8 @@ pub const DOWNLOAD_COMMANDS: &[&str] = &[
     "costs_csv",
     "inspection_pdf",
     "inspection_bundle",
+    "task_ics",
+    "calendar_ics",
 ];
 
 /// Reported for a file whose stored type is not one Housewright makes.
@@ -285,6 +287,9 @@ impl Api {
             return r;
         }
         if let Some(r) = self.landlord_download(cmd, a.clone()) {
+            return r;
+        }
+        if let Some(r) = self.calendar_download(cmd, a.clone()) {
             return r;
         }
         match cmd {

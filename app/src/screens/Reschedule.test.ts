@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import Reschedule from './Reschedule.svelte';
 import { useBackend } from '../lib/api';
 import { FakeBackend } from '../lib/api/fake';
 import { card } from '../lib/test-data';
+import { app } from '../lib/state.svelte';
 
 const options = () => [
   { key: 'tomorrow', label: 'Tomorrow', date: '2026-11-28' },
@@ -39,5 +40,18 @@ describe('Reschedule (P7)', () => {
     await waitFor(() =>
       expect(fake.calls.find((c) => c.cmd === 'review')?.args).toEqual({ id: 't1', action: 'not_applicable' }),
     );
+  });
+
+  it('asks when exactly, then offers to put it in the calendar (P6)', async () => {
+    cleanup();
+    const fake = new FakeBackend({ snooze_options: options, snooze: () => card(), reminder_plan: () => [] });
+    useBackend(fake);
+    render(Reschedule, { card: card({ minutes: 45 }), interval: '1 month', onclose: () => {} });
+    expect(await screen.findByText('Pick a day and a time')).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText('Pick a day and a time'), { target: { value: '2026-12-05' } });
+    await fireEvent.input(screen.getByLabelText('Time (optional)'), { target: { value: '10:00' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Move' }));
+    await waitFor(() => expect(app.toast?.text).toBe('Moved to Dec 5 at 10:00.'));
+    expect(app.toast?.actions?.map((a) => a.label)).toEqual(['Add to calendar']);
   });
 });

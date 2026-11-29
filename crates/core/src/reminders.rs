@@ -73,6 +73,15 @@ pub struct ReminderPrefs {
     pub quiet_hours: Option<TimeRange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance_window: Option<MaintenanceWindow>,
+    /// The weekly digest (P5): on unless set to `Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_digest: Option<bool>,
+}
+
+impl ReminderPrefs {
+    pub fn digest_on(&self) -> bool {
+        self.weekly_digest != Some(false)
+    }
 }
 
 /// Why a reminder is scheduled.
@@ -213,6 +222,136 @@ fn compose(
     (title, parts.join(" "))
 }
 
+/// The last day a task gets a reminder of its own: the follow-up if it has
+/// one, otherwise the due date.
+fn last_own_reminder(due: Date, overdue_after: Date) -> Date {
+    follow_up_days(due, overdue_after)
+        .and_then(|k| add_days(due, k))
+        .unwrap_or(due)
+}
+
+/// The day of the week the digest goes out: the first day of the person's
+/// maintenance window, or Sunday.
+fn digest_weekday(prefs: &ReminderPrefs) -> Weekday {
+    let days = prefs
+        .maintenance_window
+        .as_ref()
+        .map(|w| w.days.clone())
+        .unwrap_or_default();
+    let order = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+    if days.is_empty() {
+        return Weekday::Sunday;
+    }
+    // Weekend first: people do house jobs then.
+    for w in [Weekday::Saturday, Weekday::Sunday] {
+        if days.contains(&weekday_name(w)) {
+            return w;
+        }
+    }
+    order
+        .into_iter()
+        .find(|w| days.contains(&weekday_name(*w)))
+        .unwrap_or(Weekday::Sunday)
+}
+
+/// One planned weekly digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedDigest {
+    pub date: Date,
+    pub at: Timestamp,
+    pub title: String,
+    pub body: String,
+    /// The tasks it names, most important first.
+    pub waiting: Vec<TaskId>,
+}
+
+/// Most task names one digest spells out.
+pub const DIGEST_NAMES: usize = 3;
+
+/// The weekly digest (P5): once a week, one calm message about the tasks
+/// whose own reminders have run out and that are still waiting. It is the
+/// safety valve that lets each task have only one reminder and one
+/// follow-up: nothing goes quiet for good. No digest in a week when nothing
+/// is waiting. Never a count of what is late (P10): it names up to three
+/// things, most important first, "and 2 more".
+///
+/// `statuses` must be ranked (most important first), like [`plan`]'s.
+pub fn plan_digest(input: &PlanInput<'_>) -> Vec<PlannedDigest> {
+    if !input.prefs.digest_on() {
+        return vec![];
+    }
+    let today = crate::schedule::civil_date(input.now, input.tz);
+    let Some(horizon) = add_days(today, input.horizon_days) else {
+        return vec![];
+    };
+    let wd = digest_weekday(input.prefs);
+    let mut out = Vec::new();
+    let mut day = today;
+    for _ in 0..7 {
+        if day.weekday() == wd {
+            break;
+        }
+        let Some(next) = add_days(day, 1) else {
+            return out;
+        };
+        day = next;
+    }
+    while day <= horizon {
+        let waiting: Vec<&TaskStatus> = input
+            .statuses
+            .iter()
+            .filter(|s| {
+                s.eval.state.is_live()
+                    && s.eval.state != TaskState::Snoozed
+                    && s.eval.window.is_some_and(|w| {
+                        w.due <= day && last_own_reminder(w.due, w.overdue_after) < day
+                    })
+            })
+            .collect();
+        if !waiting.is_empty()
+            && let Some(at) = place(day, input.prefs, input.tz)
+            && at > input.now
+        {
+            let names: Vec<String> = waiting
+                .iter()
+                .take(DIGEST_NAMES)
+                .map(|s| s.title.clone())
+                .collect();
+            let rest = waiting.len().saturating_sub(DIGEST_NAMES);
+            let list = match (names.as_slice(), rest) {
+                ([one], 0) => one.clone(),
+                ([a, b], 0) => format!("{a} and {b}"),
+                (many, 0) => {
+                    let (last, first) = many.split_last().expect("three names");
+                    format!("{}, and {last}", first.join(", "))
+                }
+                (many, 1) => format!("{}, and one more", many.join(", ")),
+                (many, n) => format!("{}, and {n} more", many.join(", ")),
+            };
+            out.push(PlannedDigest {
+                date: day,
+                at,
+                title: "This week's house jobs".into(),
+                body: format!(
+                    "Still waiting when you have time: {list}. Open Housewright to pick one, move it, or let it go."
+                ),
+                waiting: waiting.iter().map(|s| s.task).collect(),
+            });
+        }
+        let Some(next) = add_days(day, 7) else { break };
+        day = next;
+    }
+    out
+}
+
 /// Work out the reminders to schedule, soonest first.
 pub fn plan(input: &PlanInput<'_>) -> Vec<PlannedReminder> {
     let today = crate::schedule::civil_date(input.now, input.tz);
@@ -316,6 +455,112 @@ mod tests {
         })
     }
 
+    fn digest(
+        statuses: &[TaskStatus],
+        prefs: &ReminderPrefs,
+        now: Timestamp,
+    ) -> Vec<PlannedDigest> {
+        let tz = ny();
+        plan_digest(&PlanInput {
+            statuses,
+            texts: &[],
+            prefs,
+            now,
+            tz: &tz,
+            horizon_days: DEFAULT_HORIZON_DAYS,
+        })
+    }
+
+    fn titled(t: &str, state: TaskState, due: Date) -> TaskStatus {
+        let mut s = status(state, due, 30, 0);
+        s.title = t.into();
+        s
+    }
+
+    #[test]
+    fn digest_picks_up_tasks_whose_own_reminders_have_run_out() {
+        // Friday 2026-11-27. Due Nov 1, follow-up Nov 8: both past.
+        let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
+        let late = titled("Clean the gutters", TaskState::Overdue, date(2026, 11, 1));
+        // Due Dec 10: gets its own reminders, so not in a digest until after Dec 17.
+        let soon = titled(
+            "Test the sump pump",
+            TaskState::Scheduled,
+            date(2026, 12, 10),
+        );
+        let d = digest(
+            &[late.clone(), soon.clone()],
+            &ReminderPrefs::default(),
+            now,
+        );
+        // First digest: Sunday Nov 29, at 9:00, naming only the gutters.
+        assert_eq!(d[0].date, date(2026, 11, 29));
+        assert_eq!(d[0].at, local(date(2026, 11, 29), time(9, 0, 0, 0)));
+        assert_eq!(d[0].waiting, vec![late.task]);
+        assert!(d[0].body.contains("Clean the gutters."), "{}", d[0].body);
+        assert!(!d[0].body.to_lowercase().contains("overdue"));
+        // Weekly; the sump pump joins after its own follow-up (Dec 17).
+        assert_eq!(d[1].date, date(2026, 12, 6));
+        let dec20 = d.iter().find(|x| x.date == date(2026, 12, 20)).unwrap();
+        assert_eq!(dec20.waiting, vec![late.task, soon.task]);
+        assert!(
+            dec20
+                .body
+                .contains("Clean the gutters and Test the sump pump")
+        );
+    }
+
+    #[test]
+    fn digest_names_three_then_counts_calmly() {
+        let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
+        let s: Vec<TaskStatus> = ["A", "B", "C", "D", "E"]
+            .iter()
+            .map(|t| titled(t, TaskState::Overdue, date(2026, 11, 1)))
+            .collect();
+        let d = digest(&s, &ReminderPrefs::default(), now);
+        assert!(d[0].body.contains("A, B, C, and 2 more."), "{}", d[0].body);
+        let d = digest(&s[..4], &ReminderPrefs::default(), now);
+        assert!(
+            d[0].body.contains("A, B, C, and one more."),
+            "{}",
+            d[0].body
+        );
+        let d = digest(&s[..3], &ReminderPrefs::default(), now);
+        assert!(d[0].body.contains("A, B, and C."), "{}", d[0].body);
+    }
+
+    #[test]
+    fn no_digest_when_nothing_waits_snoozed_tasks_wait_quietly_and_it_can_be_off() {
+        let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
+        let soon = titled("Test the sump pump", TaskState::Scheduled, date(2027, 3, 1));
+        assert!(digest(&[soon], &ReminderPrefs::default(), now).is_empty());
+        let snoozed = status(TaskState::Snoozed, date(2026, 11, 1), 30, 1);
+        assert!(digest(&[snoozed], &ReminderPrefs::default(), now).is_empty());
+        let late = titled("Clean the gutters", TaskState::Overdue, date(2026, 11, 1));
+        let off = ReminderPrefs {
+            weekly_digest: Some(false),
+            ..Default::default()
+        };
+        assert!(digest(&[late], &off, now).is_empty());
+    }
+
+    #[test]
+    fn digest_comes_on_the_persons_maintenance_day() {
+        let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
+        let late = titled("Clean the gutters", TaskState::Overdue, date(2026, 11, 1));
+        let prefs = ReminderPrefs {
+            maintenance_window: Some(MaintenanceWindow {
+                days: vec![WeekdayName::Wednesday, WeekdayName::Saturday],
+                start: time(10, 0, 0, 0),
+                end: time(12, 0, 0, 0),
+            }),
+            ..Default::default()
+        };
+        let d = digest(&[late], &prefs, now);
+        // Saturday Nov 28, at the window's start.
+        assert_eq!(d[0].at, local(date(2026, 11, 28), time(10, 0, 0, 0)));
+    }
+
     #[test]
     fn due_and_one_follow_up_at_nine() {
         let s = status(TaskState::Scheduled, date(2026, 12, 10), 30, 0);
@@ -361,6 +606,7 @@ mod tests {
                 start: time(10, 30, 0, 0),
                 end: time(12, 0, 0, 0),
             }),
+            weekly_digest: None,
         };
         // 2026-12-10 is a Thursday; the next Saturday is the 12th.
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
@@ -375,6 +621,7 @@ mod tests {
                 end: time(9, 30, 0, 0),
             }),
             maintenance_window: None,
+            weekly_digest: None,
         };
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
         assert_eq!(at, local(date(2026, 12, 10), time(9, 30, 0, 0)));
@@ -390,6 +637,7 @@ mod tests {
                 start: time(22, 0, 0, 0),
                 end: time(23, 0, 0, 0),
             }),
+            weekly_digest: None,
         };
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
         assert_eq!(at, local(date(2026, 12, 11), time(7, 0, 0, 0)));
