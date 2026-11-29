@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use housewright_core::blobs::{BlobStore, referenced};
+use housewright_core::blobs::{BlobStore, is_hash, referenced};
 use housewright_core::ids::MemberId;
 use housewright_core::model::{Attachment, Member, Role};
 use housewright_core::oplog::{Op, RECORD_FIELD};
@@ -111,6 +111,9 @@ pub struct SyncReport {
     pub refused_future_ops: usize,
     pub files_up: usize,
     pub files_down: usize,
+    /// Attachment records naming a file by something that is not a
+    /// content hash: skipped (review SY-3).
+    pub files_skipped: usize,
     /// This sync stopped before the end (it used its time, or it was one
     /// step); what it did is kept, and the next sync carries on.
     pub unfinished: bool,
@@ -1661,6 +1664,13 @@ impl SyncClient {
             }
         }
         for hash in wanted.iter().filter(|h| small.contains(*h)) {
+            // A record naming something that is not a content hash (any
+            // member can write one into their own attachment) is skipped
+            // and counted; it never stops the other files (review SY-3).
+            if !is_hash(hash) {
+                report.files_skipped += 1;
+                continue;
+            }
             if blobs.has(hash)? {
                 continue;
             }
