@@ -6,6 +6,7 @@
   import { app, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import Attachments from './Attachments.svelte';
+  import HomeLinks from './HomeLinks.svelte';
 
   let facts = $state<Facts | null>(null);
   let error = $state<string | null>(null);
@@ -106,20 +107,7 @@
 
 <section aria-labelledby="home-h">
   <h1 id="home-h">Home facts</h1>
-  <p class="row links">
-    <a class="button" href="#/plans">Floor plans</a>
-    <a class="button" href="#/binder">House binder</a>
-    <a class="button" href="#/costs">Costs</a>
-    <a class="button" href="#/contractors">Contractors</a>
-    <a class="button" href="#/warranties">Warranties</a>
-    <a class="button" href="#/recalls">Recalls</a>
-    <a class="button" href="#/supplies">Tools and supplies</a>
-    <a class="button" href="#/shopping">Shopping list</a>
-    <a class="button" href="#/inventory">Master inventory</a>
-    <a class="button" href="#/insurance">Insurance inventory</a>
-    <a class="button" href="#/labels">Print stickers</a>
-    <a class="button" href="#/scan">Scan a sticker</a>
-  </p>
+  <HomeLinks />
   {#if error}
     <p role="alert">{error}</p>
   {:else if !facts}
@@ -214,9 +202,6 @@
 {/snippet}
 
 <style>
-  .links {
-    flex-wrap: wrap;
-  }
   .list {
     padding: 0;
     list-style: none;

@@ -16,6 +16,7 @@
 //! Licensed AGPL-3.0-only.
 
 mod client;
+mod links;
 #[cfg(feature = "native-http")]
 pub mod native;
 mod pairing;

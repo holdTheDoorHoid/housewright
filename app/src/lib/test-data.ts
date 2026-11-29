@@ -2,6 +2,7 @@ import type { Card, Today } from './api';
 
 export function card(over: Partial<Card> = {}): Card {
   return {
+    property_name: null,
     id: 't1',
     title: 'Test the smoke alarm',
     item_id: 'i1',

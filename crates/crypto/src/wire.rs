@@ -276,3 +276,80 @@ pub mod opt_b64 {
             .transpose()
     }
 }
+
+// -- report and job links (Phase 12, D-180) ---------------------------------
+// Bodies are base64url without padding; ids are 32 lowercase hex.
+
+/// `POST /v1/s/{space}/links`, signed by an owner's or member's device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateLink {
+    pub id: String,
+    /// `report` or `job` (the server only uses it for limits).
+    pub kind: String,
+    pub token_hash: String,
+    pub expires_ms: u64,
+    pub manifest: String,
+}
+
+/// `PUT /v1/s/{space}/links/{id}`: a new manifest and expiry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateLink {
+    pub expires_ms: u64,
+    pub manifest: String,
+}
+
+/// `GET /v1/l/{id}` (with `hw-link-token`): what the link's page opens.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LinkView {
+    pub kind: String,
+    pub expires_ms: u64,
+    pub manifest: String,
+}
+
+/// `POST /v1/l/{id}/reports` (with `hw-link-token`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubmitReport {
+    pub report_id: String,
+    /// SHA-256 of the sender's report token, to read replies later.
+    pub report_token_hash: String,
+    pub body: String,
+}
+
+/// One submission, as a household device fetches it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub seq: u64,
+    pub link_id: String,
+    pub report_id: String,
+    pub received_ms: u64,
+    pub body: String,
+}
+
+/// `GET /v1/s/{space}/links/inbox?after=N`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Inbox {
+    pub items: Vec<InboxItem>,
+    pub more: bool,
+}
+
+/// `POST /v1/s/{space}/links/{id}/replies`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PostReply {
+    pub report_id: String,
+    pub reply_id: String,
+    pub body: String,
+}
+
+/// One reply, as the sender's page reads it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplyItem {
+    pub reply_id: String,
+    pub received_ms: u64,
+    pub body: String,
+}
+
+/// `GET /v1/l/{id}/reports/{report}` (with both tokens).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplyList {
+    pub replies: Vec<ReplyItem>,
+}

@@ -1800,6 +1800,182 @@ the `supply` table. Export version 10 adds the `supply` kind and
 `household.shopping_days`. Version 9 and older files import unchanged
 (no supplies, the default window).
 
+## Phase 12: landlord depth (proposed by the Phase 12 build, 2026-11-28)
+
+**D-179 Several properties: the property in view (Proposed).** Refines
+D-01 and D-03. Each device remembers which property is in view (local, not
+synced: two people can look at different houses), or "All properties". With
+one property nothing changes and no switcher is shown. With two or more, a
+switcher sits at the top of every screen; lists (Today, Things, rooms,
+warranties, recalls, the master inventory, the shopping list, inspections,
+links and reports) show the property in view, or every property with each
+row named. Screens about one house (the home facts sheet, the house binder,
+floor plans, the insurance inventory, the home questions, the starting
+plan, adding a thing, stickers) ask "Which property?" while "All
+properties" is in view instead of quietly using the first (the command
+surface answers `choose_property`). Reminders always cover every property
+and name the property after the room when there are several. Members and
+roles stay household-wide; giving someone access to one property only is
+D-187.
+
+**D-180 Report and job links: how they work (Proposed).** Implements D-16
+and D-23 for links. A link is 32 random bytes carried only in the URL
+fragment of `https://<the household's sync server>/l/#…`, which browsers
+never send. The page is a small static page served by the household's own
+`housewright-server` (one page for every link, plain JavaScript, Web Crypto
+only, a strict Content Security Policy): no app, no account, no install.
+What the page shows (the manifest) is encrypted under a key from the link
+secret; what is sent is encrypted to a P-256 key whose private half only
+household devices hold, and tagged with a key from the link secret, so the
+server can neither read nor forge it, and someone holding only the link
+cannot read what others sent. The server keeps a hash of a token derived
+from the link (to refuse strangers and enforce quotas), an expiry, and
+ciphertext. Chosen over serving the page from the web app's build: one
+origin, `connect-src 'self'`, nothing for the household to host. Full
+design: SECURITY.md, "Phase 12: report links and job links".
+
+**D-181 What arrives is untrusted and changes nothing by itself
+(Proposed).** A report or job update is decrypted and checked on a
+household device (size, tag, decryption, version, kind matches the link,
+at most four photos), its text kept as plain text (controls and direction
+overrides removed, capped), its photos decoded and saved again by the
+household's device (no camera metadata), and shown as text only. It is a
+"Problem report" in the inbox. "Make it a task" makes a one-off task (an
+owner chosen, a contractor optional, due today for an emergency, in three
+days for "soon", in two weeks otherwise, counted as a repair). Opening a
+report tells the sender "Seen". Reports are fetched after every sync and on
+"Check for new reports". Two devices importing the same report make one
+record (its id comes from the link and the report's id).
+
+**D-182 Replies, expiry, stopping and limits (Proposed).** The sender's
+browser makes a reply secret per report and sends it inside the encrypted
+report; the household's status changes and messages are encrypted to it,
+and the page shows them when the link is opened again on that phone.
+Report links run for a year by default (3 months to a year), job links 30
+days (a week to 90 days), never more than 400 days; "Extend" renews.
+"Stop this link" works at once on the household's devices and on the
+server (retried when offline); a stopped link's page says "This link is no
+longer active". Limits: 10 reports per link per day, 300 in all, 4 photos,
+about 3 MB per report, 50 replies per report, per-address rate limits.
+Proof-of-work is not built: the quotas bound one leaked link, and stopping
+it ends it.
+
+**D-183 Cost categories and the yearly report (Proposed).** Owner D-27.
+Every completion's costs count as maintenance, a repair or an improvement:
+said after Done ("Counts as"), otherwise the task's default (repairs for a
+task made from a report), otherwise maintenance. Costs shows a year per
+property by category and by contractor, and downloads that year as a CSV
+(one row per job: date, property, category, task, thing, contractor, parts,
+labour, contractor charges, other, total, currency, "recorded via link"),
+with cells that cannot start a spreadsheet formula. The words are plain
+and the screen says it is not tax advice; a mapping to US Schedule E lines
+is Q-38.
+
+**D-184 Contractor job links and confirmed completions (Proposed).** From a
+task, "Send this job to a contractor" makes a job link that shows only
+that task: its title, and only if ticked the room and thing and the steps,
+plus a note and up to four photos the household picks (never one marked
+sensitive), and what the task needs. The contractor can send notes, photos
+and "The job is done". That arrives as a job update; "Confirm it is done"
+records an ordinary completion by the confirming member, with the
+contractor named, their notes and photos attached, and `via_link` set, shown
+as "via Rivera Plumbing's link, confirmed by Ana". It is never applied
+without that tap, and only once.
+
+**D-185 Units (Proposed).** A property may list units (apartments in one
+building), each with the rooms that are its own; rooms in no unit are
+shared. A report link and an inspection can be for one unit (the room list
+is that unit's rooms plus the shared ones). Tasks, things and costs stay
+per property; costs per unit would need a unit on each task (D-188).
+
+**D-186 Move-in and move-out inspections (Proposed).** An inspection is
+per property (or unit): rooms from the property (or a starting set), each
+with lines from the room's name (walls, floor, ceiling, windows, doors,
+lights and outlets, smoke alarm, plus kitchen, bathroom, bedroom or laundry
+lines), each line with a condition (good, fair, poor, damaged, not
+applicable), a note and photos. People sign by name and date in the app,
+and the PDF (typeset like the binder) has lines to sign by hand. A
+move-out made "compared with" a move-in starts with the same rooms and
+lines, and its PDF and screen list every changed line side by side, marking
+those that got worse. One record, edited in place (concurrent edits of the
+same inspection keep the later list of rooms).
+
+**D-187 Per-property access: not built (Proposed for later).** Roles stay
+household-wide (D-23). Letting a member or limited member see only some
+properties needs a property list on the member and filters in every
+command, and real protection needs per-property keys (like Q-10). Until
+then a property manager who should see one house only belongs in a
+separate household.
+
+**D-188 Storage schema 10, export version 11 (Proposed).** Schema 10 adds
+the `share_link`, `link_report`, `link_reply` (append-only) and
+`inspection` tables. Export version 11 adds those kinds,
+`property.units`, `task.contractor`, `task.cost_category`,
+`completion.via_link` and `completion_detail.category`. Version 10 and
+older files import unchanged. Exports contain link secrets and private
+keys (marked sensitive), like every other household secret: whoever has
+an export can open and answer the household's links (FILE-FORMAT.md).
+
+**D-189 Link traffic cannot crowd out tenants or stop sync (Proposed;
+from the Phase 12 security review, M1 and M2).** The server checks a
+link's id and token before spending any rate-limit budget or reading a
+report's body. Requests to unknown links or with wrong tokens draw only on
+their own per-address and server-wide buckets; requests with a valid token
+draw on per-address buckets only (each link already has its own quota of
+10 a day and 300 in all). Link data has its own quota per household
+(`--link-quota-mb`, default 256 MB), apart from the sync quota. Household
+devices acknowledge a report only for outcomes every device would reach
+(imported, already here, after a synced stop, refused for what it is), and
+the server then drops its contents at once (the row stays so the sender can
+read replies); never after a local failure (review pass 2, P1). Each link
+also has its own ceiling of 120 page loads and reply reads a minute (P2).
+
+**D-190 Link photos and sizes (Proposed; review M3 and L2).** Photos from
+links are JPEG only (the page always sends JPEG from a canvas, so this
+breaks nothing), at most 2048 px on a side checked from the header before
+decoding, decoded with a 64 MB memory ceiling; anything else is dropped and
+the report's text kept. The household's own photos are checked from the
+header: at most 16384 px, 50 megapixels and 256 MB of decoded pixels. A
+device counts each inbox item before importing it and skips (without
+acknowledging) one whose import never finished twice. One size limit everywhere: 3.3 MB of ciphertext per
+report and 2.5 MB per manifest on the server and the household; the page
+keeps photos to 1.5 MB each and 2.4 MB together and refuses before sending
+anything over 3.3 MB sealed, saying so plainly.
+
+**D-191 Stopping a link is every device's job (Proposed; review L3).** The
+stop (`revoked_at`) syncs; each household device sends it to the server
+until the server has confirmed it to that device once (a device-local
+mark; a link the server no longer knows counts as stopped). Refines D-182.
+
+**D-192 Sensitive things stay out of job links (Proposed; review L1).** For
+a task on a thing marked sensitive, a job link never names the thing or
+says where it is, and no photo of a thing marked sensitive (or a photo
+itself marked sensitive) can be included; the screen says why. Confirming a
+contractor's "done" needs an update that says done, and a second
+confirmation through the same link asks first ("only if the job was done
+twice"). Refines D-184.
+
+**D-193 What a job link for a sensitive thing still shows (Proposed;
+review pass 2, P4).** Warn rather than block (DESIGN-PRINCIPLES: P9 and
+"warn rather than block"): for a thing marked sensitive the job link leaves
+out its name, where it is, its photos and the parts list (which can name
+the model); the steps start unticked; the screen says, in the household's
+own words, that the task's title (and the steps, if ticked) still go out as
+written, and suggests renaming the task first. Refines D-192. Photos
+attached to a sensitive home fact are refused like a sensitive thing's.
+
+**D-194 Links that cannot be read, stops not yet on the server (Proposed;
+review pass 3, Q1 to Q4).** A link whose saved secret or key cannot be
+opened stops only its own reports, not everyone's; the Reports and Links
+screens show a calm notice naming it ("Other links still work. Stop that
+link and make a new one."). Server addresses are compared in one form. A
+stopped link shows "Stopped here, not yet on the server" until the server
+confirms, or "Stopped here, not on the server" with the old address when it
+lives on a server the household no longer uses. Acknowledgements the server
+did not take are sent again at the next check. A device passes over,
+without acknowledging, a report received after its own copy of the link's
+expiry, leaving it for a device with a newer record.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -1941,3 +2117,25 @@ the `supply` table. Export version 10 adds the `supply` kind and
   "WD-40 Specialist Silicone" is matched only by "silicone", which also
   suggests bathroom silicone caulk (second). Allow a few generic-in-use
   trade names (WD-40, Shop-Vac) as synonyms, or keep the list brand-free?
+- **Q-38** Tax categories: the cost CSV uses plain categories
+  (maintenance, repairs, improvements) and gives no tax advice (D-183).
+  Should a later version offer a mapping to US Schedule E lines (cleaning
+  and maintenance, repairs, depreciation for improvements), checked by a
+  tax professional, or stay out of tax entirely?
+- **Q-39** Per-property access (D-187): do landlords need a member who
+  sees only some properties (a property manager, a handyman for one
+  building)? If so, with cryptographic limits (per-property keys) or as an
+  interface filter only?
+- **Q-40** The tenant page's emergency wording ("Smell gas: leave now…",
+  D-180) is our own, like the binder's (Q-7). Have it read by someone with
+  fire-service or gas-utility experience before a public release? Should
+  the page also offer a local non-emergency number (311)?
+- **Q-41** Should a stopped link's page show a message from the household
+  ("We have a new link; ask us for it") or stay generic as built?
+- **Q-42** Hosted service and links: on the paid hosted server (D-31) the
+  operator serves the tenant page, so a changed page could capture what a
+  tenant types (SECURITY.md). Is that acceptable as a promise, or should
+  the page be published with a fixed hash (subresource integrity from a
+  separate host, or a signed release) before hosted links are offered?
+- **Q-43** Units: should costs and tasks be per unit too (D-185), for
+  landlords who report per apartment?

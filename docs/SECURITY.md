@@ -1,6 +1,7 @@
 # Security: sync and encryption
 
-Status: Phase 6, 2026-11-28; revised the same day after the independent
+Status: Phase 6, 2026-11-28; report and job links added in Phase 12
+(2026-11-28, not yet independently reviewed); revised the same day after the independent
 review ([security-reviews/2026-11-28-phase6-review.md](security-reviews/2026-11-28-phase6-review.md)). Written for the owner first (plain language),
 then for a reviewer (exact constructions and byte layouts). Decisions are
 D-89 to D-98 in [DECISIONS.md](DECISIONS.md). Code: `crates/crypto` (every
@@ -681,8 +682,364 @@ to two outside origins besides its own: `https://www.saferproducts.gov`
 (D-141) and `https://raw.githubusercontent.com` (library updates). Manual
 downloads do not go through the WebView at all.
 
+### Phase 12: report links and job links (D-179 to D-184)
+
+**In plain language.** A *report link* lets a tenant tell the household
+about a problem from any browser, with no app and no account. A *job link*
+shows one contractor one task and lets them send notes, photos and "done".
+Both open a small page on the household's own sync server. What the tenant
+or contractor types is locked in *their* browser before it is sent, so the
+server stores only locked boxes, exactly as it does for the household's own
+data. The household can stop a link at any time; links also run out (a year
+for report links, 30 days for job links, never more than 400 days). Nothing
+that arrives changes the household's plan by itself: a report becomes a task
+only when someone taps "Make it a task", and a contractor's "done" becomes a
+completion only when someone taps "Confirm it is done" (it is then shown as
+"via Rivera Plumbing's link, confirmed by Ana").
+
+**What a leaked link exposes.** Anyone holding a report link can see what
+the page shows (the name the household gave it, the room list, the
+emergency numbers the household chose to share and the household's note)
+and can send reports, within the link's limits. They **cannot** read what
+anyone else sent, and they cannot see replies to other people's reports.
+The page also shows the property's name, which is often its street
+address (Phase 12 review N1).
+Anyone holding a job link sees that one job: its title, the room and thing
+if the household ticked "where it is", its steps if ticked, the household's
+note, what the task needs (part names and sizes), its title with the
+property's name ("Flush the water heater at 12 Oak Street"), and up to four
+photos the household picked. A photo marked sensitive, or of a thing marked
+sensitive (or of a sensitive home fact), never goes in; for a thing marked
+sensitive the link does not name it, say where it is, or list its parts,
+and its steps start unticked (D-192, D-193). The task's own title is always
+shown, and the steps if ticked, so a task named after something private
+says so: the job-link screen warns about this and suggests renaming the
+task. Nothing else about the
+household is reachable from a link.
+Stop a leaked link from Home, Report and job links.
+
+#### Design for a reviewer
+
+Code: `crates/crypto/src/link.rs` (Rust), `crates/server/page/link-crypto.js`
+(the page's copy, Web Crypto only), `crates/server/src/links.rs` (server),
+`crates/sync/src/links.rs` (signed requests), `crates/api/src/landlord.rs`
+(household side), `crates/core/src/landlord.rs` (records, plaintext formats,
+checks). The two implementations are tied together by fixed vectors made by
+Rust (`crates/crypto/tests/link_vectors.rs` writes
+`crates/crypto/tests/fixtures/link-vectors.json`, which
+`app/src/lib/link-crypto.test.ts` opens in Node's Web Crypto, and which
+Rust re-opens on every run) and by the Playwright test
+`app/tests/landlord.spec.ts` (a real browser seals, Rust opens).
+
+**Why these primitives.** The page must run in any browser without the
+app, so it uses only what Web Crypto has everywhere: SHA-256, HMAC-SHA256,
+HKDF-SHA256, ECDH on P-256 and AES-256-GCM. No JavaScript cryptography
+library is loaded and nothing is implemented by hand. On the Rust side the
+same operations come from `p256` 0.14 (`ecdh`) and `aes-gcm` 0.11
+(RustCrypto). The composition below is ours (like the batch format); it is
+an ECIES-style construction, not RFC 9180 HPKE, because Web Crypto has no
+HPKE. Rust's household side and the sync batches keep using HPKE and
+XChaCha20-Poly1305 as before.
+
+`T(label, parts…)` is the transcript encoding above. Byte strings are
+base64url without padding in JSON; ids are 32 lowercase hex characters (16
+bytes).
+
+```
+S            = 32 random bytes (the link secret). The link is
+               https://<server>/l/#<base64url(S)>
+link_id      = SHA-256(T("housewright/v1/link/id", S))[0..16]
+k(label)     = HKDF-SHA256(ikm = S, salt = link_id, info = label), 32 bytes
+server_token = k("housewright/v1/link/server-token")
+content_key  = k("housewright/v1/link/content")
+auth_key     = k("housewright/v1/link/auth")
+
+manifest wire  = "HWM1" ‖ n(12) ‖ AES-256-GCM(content_key, n, JSON,
+                 aad = T("housewright/v1/link/manifest", link_id))
+
+(d, pk)      = a P-256 key pair per link, made on the household device;
+               pk (65-byte uncompressed point) travels inside the manifest;
+               d never leaves the household's encrypted data.
+
+submission (in the sender's browser):
+  report_id    = 16 random bytes
+  R            = 32 random bytes (the sender's reply secret, kept in the
+                 browser's localStorage under the link id)
+  e            = a fresh P-256 key pair; z = ECDH(e, pk) (the x coordinate)
+  k_sub        = HKDF-SHA256(ikm = z, salt = link_id,
+                 info = T("housewright/v1/link/submit", report_id, e_pub, pk))
+  ct           = AES-256-GCM(k_sub, n(12), pad(JSON, 4096),
+                 aad = T("housewright/v1/link/submission", link_id, report_id, e_pub))
+  tag          = HMAC-SHA256(auth_key, T("housewright/v1/link/submission-tag",
+                 link_id, report_id, e_pub, n, ct))
+  wire         = "HWS1" ‖ e_pub(65) ‖ n(12) ‖ tag(32) ‖ ct
+  JSON         = {v: 1, kind, area, urgency, text, name, contact,
+                  contact_pref, photos: [base64 JPEG], done, reply: base64url(R)}
+
+replies (household to sender):
+  rk(label)    = HKDF-SHA256(ikm = R, salt = link_id ‖ report_id, info = label)
+  report_token = rk("housewright/v1/link/report-token")
+  reply_key    = rk("housewright/v1/link/reply")
+  reply wire   = "HWR1" ‖ n(12) ‖ AES-256-GCM(reply_key, n, JSON,
+                 aad = T("housewright/v1/link/reply", link_id, report_id, reply_id))
+  JSON         = {v: 1, at_ms, status, status_label, text}
+```
+
+`pad` is the length-prefixed zero padding used for batches. Every AES-GCM
+key encrypts at most a handful of messages with random 96-bit nonces
+(`k_sub` exactly one; `content_key` once per manifest update; `reply_key`
+at most 50 replies), far inside GCM's random-nonce bounds.
+
+**What each party holds.**
+
+| | S | d | R | server_token | report_token |
+|---|---|---|---|---|---|
+| Household devices (in E2E-encrypted, synced data; marked sensitive) | yes | yes | yes, per report | derivable | derivable |
+| The link page (tenant or contractor) | yes (fragment) | no | own reports only | derivable | own reports only |
+| The sync server | no | no | no | SHA-256 only | SHA-256 only |
+
+**Checks, in order, on a household device** (`Api::import_item`), for each
+inbox item: the link id is one of the household's links (else skipped);
+the server's receive time is before the link's local `revoked_at` and
+`expires` (else skipped: the household's own record of stopping a link wins
+over the server's); the report is not already imported (ids are derived
+from the link and report id, so two devices make one record); the size is
+under the limit; the tag verifies under `auth_key` (constant time); the
+AEAD opens under `d` with the AAD above; the JSON parses as version 1; the
+kind matches the link (a job update on a report link is refused); there
+are at most 4 photos of at most 1.5 MB each; the reply secret is 32 bytes;
+the text is not empty unless there are photos or "done". Text is then
+cleaned (`landlord::clean_text`: control characters other than line breaks,
+and the Unicode direction overrides and isolates, removed; three or more
+blank lines shortened; length capped: 4000 for the text, 120 for names and
+areas, 200 for contact details); the area must be one the link offered. A
+refused item is counted (`links_refused`) and never shown.
+
+**Photos.** The page draws each photo on a canvas at most 1600 px and saves
+a new JPEG, which drops the camera's metadata (EXIF, including location)
+before encryption. The household device accepts **JPEG only** from a link,
+reads the size from the file's header and refuses anything over 2048 px on
+a side before decoding a single pixel, and decodes with a 64 MB memory
+ceiling (`image::Limits`; `housewright_media::photo::prepare_link_photo`,
+D-190). It then stores a fresh JPEG and thumbnail it made itself, so what
+anyone sees is pixels the household's own encoder wrote. Any other photo is
+dropped; the report's text is kept. The household's own photos are also
+checked from the header before decoding: at most 16384 px on a side and
+50 megapixels, and the decoded pixels (width × height × bytes per pixel of
+the header's colour type) at most 256 MB, because `image::Limits` alone
+does not bound the PNG decoder's output (review pass 2, P3; a complete
+381 KB 16-bit PNG bomb is refused in the tests). An inbox item is counted
+before it is imported and the count cleared after; one whose import never
+finished twice on a device (for example because it crashed the app) is
+skipped there, not tried again at every check, and is not acknowledged, so
+another device may still import it.
+
+**Rendering.** Everything that came through a link is shown as text only:
+Svelte's `{text}` interpolation everywhere in the app (no `{@html}` of
+outside text; the only `{@html}` on the link screens is the QR code SVG,
+which the app draws itself from the link URL); `textContent` everywhere in
+the link page (no `innerHTML`, `eval`, `document.write` or inline handlers,
+checked by `crates/sync/tests/links.rs`); Typst string literals in PDFs
+(`typeset::lit`, as for all household text); and CSV cells that start
+with `= + - @`, tab or carriage return are prefixed with an apostrophe
+(spreadsheet formula injection). Phone numbers become `tel:` links only
+after reduction to digits and one leading `+`. The tests send
+`<img src=x onerror=…>`, a right-to-left override, a bell character and
+Typst markup and check they arrive as inert text.
+
+**The page.** `GET /l/` serves the same static page for every link (no
+per-link content, so it can be cached and reveals nothing). Headers:
+`Content-Security-Policy: default-src 'none'; script-src 'self';
+style-src 'self'; img-src 'self' blob: data:; connect-src 'self';
+form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, a
+`Permissions-Policy` that denies the camera, microphone, location, payment,
+USB, serial, Bluetooth, HID, MIDI, screen capture and clipboard (the page
+takes photos through a file picker, which needs none of them), and
+`Cache-Control: no-store`. Requests from the page use `credentials: 'omit'`. The secret
+stays in the fragment, which browsers never send (the Playwright test
+checks every request the tenant page makes for it).
+
+**What the server sees.** For each link: its id, its kind (report or job,
+used only for limits), its expiry, whether and when it was stopped, the
+SHA-256 of its server token, the encrypted manifest's size, and which
+household created it (the link is created by a signed device request). For
+each report: the link it came to, a random report id, the time it arrived,
+the ciphertext size (padded to 4096 bytes before encryption; photos make it
+larger), the SHA-256 of the report token, and the sender's IP address
+(used for rate limiting; not stored in the database, but visible to the
+server and any proxy logs). For each reply: its id, time and size. It also
+sees when the household's devices fetch the inbox and when a sender reads
+their replies (timing correlates the two). It cannot read the property
+name, the rooms, the numbers, the text, names, contacts, photos, statuses
+or messages.
+
+**Who may call what.**
+
+| Route | Who |
+|---|---|
+| `POST /v1/s/{space}/links` (create), `PUT …/links/{id}` (new manifest and expiry), `DELETE …/links/{id}` (stop), `GET …/links/inbox?after=N`, `POST …/links/{id}/replies` | a signed request from an owner's or member's device of that household (limited members and the recovery identity are refused) |
+| `GET /v1/l/{id}` (manifest) | `hw-link-token: <server_token>` |
+| `POST /v1/l/{id}/reports` | `hw-link-token` |
+| `GET /v1/l/{id}/reports/{report}` (replies) | `hw-link-token` and `hw-report-token` |
+| `GET /l/`, `/l/report.js`, `/l/link-crypto.js`, `/l/report.css` | anyone |
+
+Each public request is checked for its link and token **before** any rate
+limit is spent and before a report's body is read (D-189). Requests to
+unknown links or with wrong tokens draw only on their own buckets
+(`link-bad`: 30 then 10 a minute per address, 300 then 100 a minute in
+all), so junk can never use up the budget of real link holders; requests
+with a valid token draw on per-address buckets only (no server-wide
+ceiling: each link has its own quota). Token checks compare SHA-256 values
+in constant time. An unknown link id and a wrong token give the same 404; only a holder of the right token
+learns that a link was stopped or expired (410). Stopping a link deletes
+its manifest at once; it then refuses the manifest, new reports and reply
+reads. Reports already sent stay until a household device fetches them.
+A device acknowledges a report
+(`DELETE /v1/s/{space}/links/{id}/reports/{report}`), and the server drops
+its ciphertext at once, keeping only the row so the sender can still read
+replies (D-189), **only for outcomes every device would reach**: imported,
+already here, sent after a (synced) stop, or refused for what it is (tag,
+decryption, format, version, kind, size). It never acknowledges after a
+storage or other local failure (the item stays, and this device tries it
+again at the next check), for a report on a link it does not know yet, or
+for an item it skipped after two unfinished attempts. Expiry is enforced by
+the server, which refuses reports after the expiry the household set; a
+device also passes over (without acknowledging) a report received after
+its own copy of the expiry, which may predate an "Extend", so a device with
+the newer record imports it (review pass 2 P1, pass 3 Q4). A link whose
+saved secret or key cannot be opened on a device is passed over the same
+way, the other links' reports still come in, and the Reports and Links
+screens say which link is affected (Q1). An acknowledgement the server did
+not take is kept and sent again at the next check (Q3). The server forgets a link and everything sent to it 90
+days after it was stopped or expired. Stopping a link is carried out on
+the server by whichever household device is online first: the stop syncs,
+and each device sends it until the server has confirmed it to that device
+once (D-191).
+
+**Limits** (`crates/server/src/links.rs`, `limits`): at most 200 running
+links per household; a manifest at most 2.5 MB; a report at most 3.3 MB of
+ciphertext (route body limit about 4.4 MB for the base64), the same number
+on the server, on household devices and in the page, which refuses before
+sending anything larger (photos at most 1.5 MB each and 2.4 MB together;
+D-190); at most 10 reports per link in any 24 hours and 300 in all; at most
+50 replies per report; replies at most 16 KB; per sender address (IPv6 by
+/64) 10 reports then 1 a minute, and 60 page loads then 30 a minute; per
+link, 120 page loads and reply reads a minute whatever the addresses
+(review pass 2, P2). A holder whose link is stopped or expired is counted
+as a holder (they see "no longer active", never junk's rate limit). Link
+data has **its own quota per household** (`--link-quota-mb`, default 256
+MB), separate from the sync quota: links can never stop the household's
+sync (D-189). A
+repeated report id is refused (409); a repeated reply id is kept once.
+Proof-of-work was considered and not built (D-182): the per-link quota
+already bounds what one leaked link can do, and the household can stop it.
+
+**Abuse handling.** Spam from a leaked link: stop the link and make a new
+one (the old QR code then shows "This link is no longer active"); delete
+the spam reports (a tombstone, synced). Nothing a link sends is ever
+applied automatically, so the worst a link holder can do is fill the inbox
+up to the link's limits (and the links' own quota until the household's
+devices fetch and acknowledge the reports) and send photos the household
+then sees.
+
+**The household never auto-trusts a submission.** A report becomes a
+task (owner chosen, one-off, due by its urgency, counted as a repair) only
+by "Make it a task"; viewing a report sends "Seen" back; a job update
+becomes a completion (with the contractor's notes and photos, attributed
+to the confirming member and marked `via_link`) only by "Confirm it is
+done", once.
+
+**Tests** (`crates/crypto/src/link.rs`, `crates/crypto/tests/link_vectors.rs`,
+`crates/sync/tests/links.rs`, `crates/api/tests/landlord.rs`,
+`app/src/lib/link-crypto.test.ts`, `app/tests/landlord.spec.ts`): the server
+stores no plaintext from submissions, manifests or replies (every byte on
+disk searched for the text, name, contact, property name, secret, server
+token and reply secret); tampered (one byte), moved (to another report id),
+forged (right key, wrong link secret) and wrong-kind submissions are
+refused and counted; wrong tokens and unknown links get 404; stopped and
+expired links get 410 for the page, sending and replies; quotas, sizes and
+duplicate ids; replies only with the report token; another household's
+device can neither read the inbox nor stop, change or answer the link;
+the page's headers and the absence of inline code; hostile strings stay
+inert in the app, the page, the PDF and the CSV; camera metadata does not
+survive.
+
+**Known weaknesses of the link design.**
+
+- *A link is a bearer capability.* Whoever has it can send reports until
+  it is stopped or expires; the page cannot tell a tenant from someone who
+  photographed the QR code on the fridge.
+- *The server can withhold or delay.* It can hide reports from the
+  household, hide replies from the sender, or refuse a link; it cannot
+  read, forge or alter them. It can also ignore a "stop", in which case the
+  household's devices still drop anything it later says arrived after the
+  local stop time, but the sender's page would keep working.
+- *The server's clock is trusted for expiry* on the server side; on the
+  household side the receive time it reports is trusted for "after it was
+  stopped". A lying server could backdate a report to before the stop.
+- *The tenant's reply secret lives in the browser's localStorage.* Anyone
+  with the phone (or a browser extension) can read the status and replies of
+  that phone's reports. Clearing site data loses the status view (the page
+  says so when it cannot keep a note).
+- *Metadata*: the server learns how often a link is used, when, from which
+  address, and roughly how large each report is.
+- *A compromised household device* holds every link secret and private key
+  (as it holds everything else).
+- *The tenant's browser is trusted* to run the page as served. A server
+  operator who changes the page's JavaScript could capture what a tenant
+  types (the same is true of any web page); the link secret, the household's
+  private key and other tenants' reports stay out of its reach. Self-hosters
+  control their own server; on the hosted service this would be a promise.
+- *Photo decoding* parses untrusted image bytes on household devices
+  (in Rust, memory-safe; resource limits are those of the `image` crate).
+- *No proof-of-work*; per-address limits can be spread over many addresses.
+  Junk without a valid token cannot touch link holders' budget (D-189),
+  but someone holding a link can spread its per-day quota over addresses.
+- *What the tenant's browser keeps*: the page saves the first 80
+  characters of each report beside its reply secret in localStorage, puts
+  the property's title in the page title (so in browser history), and the
+  full link (with its secret) is in browser history too. Anyone with the
+  phone can see them.
+- *The page shares its origin with the sync API* (`/l/` on the same
+  server). That is safe while every other response is JSON or a file with
+  `nosniff`. Never serve the household web app (which keeps the
+  household's database and keys in the browser) from the same origin as
+  the link page: a future page bug could then reach them (SELF-HOSTING.md).
+- *The links' quota can fill while nobody checks* (review pass 2, P5). The
+  quota is shared by a household's links and counts what has not been
+  acknowledged; if no household device fetches for about a week, one
+  leaked link at its daily limit can fill it, and every other link then
+  gets "cannot take more" until a device checks. Bounded, and it no longer
+  touches sync; a per-link share of the quota would remove it.
+- *Links stay on the server they were made on* (P6, Q2). Stops and inbox
+  fetches go to the household's current sync server, compared in one form
+  (scheme and host lowercased, default port dropped, path without a
+  trailing slash), so the same server written differently still gets the
+  stop. After the household moves to another server, links made on the old
+  one cannot be stopped or read from the app: the Links screen shows them
+  as "Stopped here, not on the server" with the old address. A stop not yet
+  confirmed by the server shows as "Stopped here, not yet on the server".
+  Stop links before moving, or let them expire.
+- *Two devices confirming the same job while both offline* each record a
+  completion; both are kept and attributed (append-only). On one device a
+  second confirmation through the same link asks first (N11).
+- *A report for a link a device does not know yet* (the link record has not
+  synced to it) is left for another device; if every device fetches before
+  the record arrives, that report waits on the server until a device that
+  knows the link fetches from the start (review N5).
+- *Bodies on the household routes* (signed requests) are read before the
+  signature is checked, up to the route's limit, as for all sync routes;
+  the public submit route reads the body only after the token and the rate
+  limit.
+
 ### Known weaknesses and open questions
 
+- **Report and job links** (Phase 12): bearer capabilities; the server
+  can withhold, delay or backdate but not read or forge; the reply secret
+  sits in the sender's browser; a changed page could capture what a tenant
+  types. Details in "Phase 12: report links and job links" above.
 - **The recall feed is trusted for completeness.** A sync server that
   lies can hold recalls back or invent well-formed ones (D-158, Q-29);
   the device checks shape, size, links and damage only. It never learns

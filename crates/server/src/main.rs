@@ -40,6 +40,10 @@ struct Args {
     /// Most a household may store, in megabytes (changes and files).
     #[arg(long, env = "HW_HOUSEHOLD_QUOTA_MB", default_value_t = 2048)]
     household_quota_mb: u64,
+    /// Most a household's report and job links may hold, in megabytes
+    /// (kept apart from the sync quota, so links can never stop sync).
+    #[arg(long, env = "HW_LINK_QUOTA_MB", default_value_t = 256)]
+    link_quota_mb: u64,
     /// Most households this server will hold.
     #[arg(long, env = "HW_MAX_HOUSEHOLDS", default_value_t = 20)]
     max_households: u64,
@@ -66,6 +70,7 @@ async fn main() {
     cfg.behind_proxy = a.behind_proxy;
     cfg.max_households = a.max_households;
     cfg.quota_bytes = a.household_quota_mb.saturating_mul(1024 * 1024);
+    cfg.link_quota_bytes = a.link_quota_mb.saturating_mul(1024 * 1024);
     cfg.recalls.enabled = !a.no_recall_feed;
     cfg.recalls.every_ms = a.recall_every_minutes.max(5).saturating_mul(60_000);
     if let Some(s) = a.recall_source.filter(|s| !s.is_empty()) {

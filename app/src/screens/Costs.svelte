@@ -1,7 +1,9 @@
 <script lang="ts">
   // What maintenance cost (D-27): totals by year, by thing and by home.
   // Costs are added after Done, never required (P1).
-  import { call, type CostSummary, type CostRow } from '../lib/api';
+  import { call, type CostSummary, type CostRow, type CostReport } from '../lib/api';
+  import { saveFile } from '../lib/files';
+  import { toast } from '../lib/state.svelte';
   import { app } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { money } from '../lib/money';
@@ -15,6 +17,30 @@
       .then((x) => (s = x))
       .catch((e) => (error = errorText(e)));
   });
+
+  // A year per property, by category and contractor (Phase 12, D-183).
+  let report = $state<CostReport | null>(null);
+  let year = $state<number | null>(null);
+  let propertyId = $state('');
+  $effect(() => {
+    void app.tick;
+    call('cost_report', { year: year ?? undefined, property_id: propertyId || undefined })
+      .then((r) => {
+        report = r;
+        year ??= r.year;
+      })
+      .catch(() => (report = null));
+  });
+  const catLabel = { maintenance: 'Maintenance', repair: 'Repairs', improvement: 'Improvements' };
+
+  async function csv() {
+    if (!report) return;
+    try {
+      await saveFile('costs_csv', { year: report.year, property_id: propertyId || undefined }, report.filename, 'text/csv');
+    } catch (e) {
+      toast({ text: errorText(e) });
+    }
+  }
 </script>
 
 {#snippet table(caption: string, rows: CostRow<unknown>[], first: string)}
@@ -40,6 +66,40 @@
 <section aria-labelledby="costs-h">
   <p><a href="#/home">← Home facts</a></p>
   <h1 id="costs-h">Costs</h1>
+  {#if report}
+    <div class="card year" data-testid="cost-report">
+      <h2>A year's costs</h2>
+      <div class="row">
+        <label for="cy" class="visually-hidden">Year</label>
+        <select id="cy" bind:value={year}>
+          {#each report.years as y (y)}<option value={y}>{y}</option>{/each}
+        </select>
+        {#if (app.status?.properties.length ?? 0) > 1}
+          <label for="cp" class="visually-hidden">Property</label>
+          <select id="cp" bind:value={propertyId}>
+            <option value="">Every property</option>
+            {#each app.status?.properties ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+        {/if}
+      </div>
+      {#each report.properties as p (p.property)}
+        <h3>{p.property_name}: {money(p.total, report.currency)}</h3>
+        <ul class="small">
+          {#each p.by_category as [c, v] (c)}<li>{catLabel[c]}: {money(v, report.currency)}</li>{/each}
+        </ul>
+        {#if p.by_contractor.length}
+          <p class="small muted">Contractors: {p.by_contractor.map(([n, v]) => `${n} ${money(v, report?.currency)}`).join(', ')}</p>
+        {/if}
+      {:else}
+        <p class="muted small">Nothing recorded for {report.year}.</p>
+      {/each}
+      <p><button onclick={csv} data-testid="costs-csv">Download {report.year} as a spreadsheet (CSV)</button></p>
+      <p class="small muted">
+        Plain categories for your own records or your accountant. This is not tax advice: how a cost is treated
+        for taxes depends on your situation.
+      </p>
+    </div>
+  {/if}
   {#if error}
     <p role="alert">{error}</p>
   {:else if !s}

@@ -30,6 +30,9 @@
   // svelte-ignore state_referenced_locally
   let who = $state(completion.contractor_id ?? '');
   let newName = $state('');
+  // What the cost counts as (Phase 12, D-183): plain words, not tax advice.
+  // svelte-ignore state_referenced_locally
+  let category = $state(completion.category);
   $effect(() => {
     call('contractors')
       .then((l) => (contractors = l))
@@ -59,6 +62,7 @@
         costs: anyCost ? costs : undefined,
         values,
         contractor_id: contractorId === (completion.contractor_id ?? '') ? undefined : contractorId,
+        category: category === completion.category ? undefined : category,
       });
       toast({ text: 'Saved with the record.' }, 3000);
       onsaved(t);
@@ -143,6 +147,14 @@
     {/each}
   </div>
   <p class="muted small">In {currency}. Change the currency in Settings.</p>
+  <fieldset class="cat">
+    <legend class="small">Counts as</legend>
+    <div class="row">
+      {#each [['maintenance', 'Maintenance'], ['repair', 'A repair'], ['improvement', 'An improvement']] as [k, l] (k)}
+        <label class="check small"><input type="radio" name={`${prefix}-cat`} value={k} bind:group={category} /> {l}</label>
+      {/each}
+    </div>
+  </fieldset>
 
   <label for={`${prefix}-note`}>Note</label>
   <textarea id={`${prefix}-note`} bind:value={note} placeholder="Anything worth remembering"></textarea>
@@ -153,6 +165,11 @@
 </form>
 
 <style>
+  .cat {
+    border: 0;
+    padding: 0;
+    margin: 0.5rem 0;
+  }
   .details h3 {
     font-size: 1rem;
     margin: 1rem 0 0.3rem;

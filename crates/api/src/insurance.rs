@@ -59,11 +59,11 @@ impl Api {
                 "only the household's owner can include sensitive items".to_string(),
             ));
         }
-        let pid = a
-            .property_id
-            .as_deref()
-            .map(|p| parse_id::<PropertyId>(p, "property"))
-            .transpose()?;
+        let pid = match a.property_id.as_deref().filter(|p| !p.is_empty()) {
+            Some(p) => Some(parse_id::<PropertyId>(p, "property")?),
+            // The property in view; with all of them in view, choose.
+            None => Some(self.focus_property()?.id),
+        };
         let data = binder::gather(&self.store, pid, self.store.now())?;
         let opts = InsuranceOptions {
             include_sensitive: a.include_sensitive,

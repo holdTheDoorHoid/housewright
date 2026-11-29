@@ -416,6 +416,7 @@ fn run(cli: Cli) -> Result<()> {
                     last_frost_doy,
                     hard_freeze: None,
                 },
+                units: vec![],
             };
             store.put(&p)?;
             println!("added property '{}' {}", p.name, short(p.id));
@@ -595,6 +596,8 @@ fn run(cli: Cli) -> Result<()> {
                 paused: false,
                 not_applicable: false,
                 guidance: None,
+                contractor: None,
+                cost_category: None,
             };
             store.put(&t)?;
             println!("added task '{}' {}", t.title, short(t.id));

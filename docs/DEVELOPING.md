@@ -229,6 +229,17 @@ for. It also writes screenshots and the inventory PDF to
 turn them on in the app (Home, Recalls); the first check downloads about
 13 MB in yearly parts.
 
+`app/tests/landlord.spec.ts` (Phase 12) starts a real
+`target/debug/housewright-server` on 127.0.0.1 (build it first:
+`cargo build -p housewright-server`), opens the tenant and contractor pages
+in fresh browser contexts on a phone-sized screen, and writes screenshots,
+the tax-year CSV and the inspection PDFs to `docs/phase-12-evidence/`.
+The tenant page itself is plain files in `crates/server/page/`, compiled
+into the server; `app/src/lib/link-crypto.test.ts` checks its
+cryptography against `crates/crypto/tests/fixtures/link-vectors.json`
+(regenerate with `HW_WRITE_LINK_VECTORS=1 cargo test -p housewright-crypto
+--test link_vectors`, then run vitest).
+
 `HW_BINDER_OUT=dir cargo test -p housewright-api --test binder` writes every
 binder PDF and the insurance inventory (`insurance.pdf`,
 `insurance-sensitive.pdf`) to `dir`, to look at.

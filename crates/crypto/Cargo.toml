@@ -21,3 +21,6 @@ zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.4"
 base64 = "0.22"
 subtle = "2"
+# Report and job links (D-180): primitives the browser's Web Crypto also has.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }

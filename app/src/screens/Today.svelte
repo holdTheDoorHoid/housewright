@@ -4,6 +4,7 @@
   import { errorText } from '../lib/actions';
   import TaskRow from './TaskRow.svelte';
   import SuggestionCard from './SuggestionCard.svelte';
+  import Portfolio from './Portfolio.svelte';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
@@ -29,6 +30,7 @@
 
 <section aria-labelledby="today-h">
   <h1 id="today-h">Today</h1>
+  {#if app.status?.all_properties}<Portfolio compact />{/if}
   {#if error}
     <p role="alert">{error}</p>
   {:else if !today}

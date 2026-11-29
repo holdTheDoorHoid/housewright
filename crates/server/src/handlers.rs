@@ -838,6 +838,8 @@ fn usage(conn: &Connection, space: SpaceId) -> R<u64> {
         [space.to_string()],
         |r| r.get(0),
     )?;
+    // Links have their own quota (D-189): they never count here, so a
+    // leaked link cannot stop the household's sync.
     Ok((b + f) as u64)
 }
 

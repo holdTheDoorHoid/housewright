@@ -66,7 +66,12 @@ export interface Status {
   initialized: boolean;
   household_name: string | null;
   me: Member | null;
+  /** The property in view; null when "All properties" is chosen. */
   property: PropertyInfo | null;
+  /** Every property, in the order they were added (Phase 12). */
+  properties: PropertyInfo[];
+  /** "All properties" is in view (two or more). */
+  all_properties: boolean;
   /** ISO 4217, e.g. "USD". */
   currency: string | null;
   /** Floor plan units (D-06). */
@@ -74,6 +79,8 @@ export interface Status {
 }
 
 export interface Card {
+  /** Which property, when the household has several. */
+  property_name: string | null;
   id: string;
   title: string;
   item_id: string | null;
@@ -128,7 +135,12 @@ export interface CompletionInfo {
   /** Who did it, when a contractor did (D-28). */
   contractor_id: string | null;
   contractor_name: string | null;
+  /** "via Rivera Plumbing's link" (Phase 12). */
+  via_link: string | null;
+  category: CostCategory;
 }
+
+export type CostCategory = 'maintenance' | 'repair' | 'improvement';
 
 export type CostKind = 'parts' | 'labour' | 'contractor' | 'other';
 export type AttachmentKind = 'manual' | 'receipt' | 'warranty' | 'photo' | 'other';
@@ -281,6 +293,8 @@ export interface ShoppingLine {
 }
 
 export interface ShoppingOut {
+  /** Task id to property name, when the household has several. */
+  task_property: Record<string, string>;
   days: number;
   groups: { store: StoreType; label: string; lines: ShoppingLine[] }[];
   to_buy: number;
@@ -323,6 +337,7 @@ export interface SnoozeOption {
 }
 
 export interface ItemRow {
+  property_name: string | null;
   id: string;
   name: string;
   category: string | null;
@@ -1009,6 +1024,8 @@ export interface Commands {
       values?: Record<string, string>;
       /** A contractor's id, or "" for "not a contractor". */
       contractor_id?: string;
+      /** Maintenance, repair or improvement (Phase 12). */
+      category?: CostCategory;
     },
     TaskDetail,
   ];
@@ -1132,6 +1149,67 @@ export interface Commands {
   set_shopping_days: [{ days: number }, number];
   snooze_store_trip: [{ id: string }, Card];
   use_supplies: [{ uses?: { id: string; qty: number }[]; low?: string[] }, null];
+  properties: [None, PropertyFull[]];
+  add_property: [{ name: string; address?: string; time_zone?: string }, PropertyFull];
+  save_property: [
+    { id: string; name: string; address?: string; units?: { id?: string; name: string; room_ids: string[] }[] },
+    PropertyFull,
+  ];
+  set_current_property: [{ id: string | null }, Status];
+  portfolio: [None, Portfolio];
+  cost_report: [{ year?: number; property_id?: string }, CostReport];
+  share_links: [None, LinkInfo[]];
+  link_options: [{ property_id?: string; unit_id?: string }, LinkOptions];
+  create_report_link: [
+    {
+      property_id: string;
+      unit_id?: string;
+      label?: string;
+      title?: string;
+      areas: string[];
+      emergency: [string, string][];
+      note?: string;
+      days?: number;
+    },
+    LinkInfo,
+  ];
+  create_job_link: [
+    {
+      task_id: string;
+      contractor_id?: string;
+      include_steps?: boolean;
+      include_place?: boolean;
+      notes?: string;
+      photo_ids?: string[];
+      days?: number;
+    },
+    LinkInfo,
+  ];
+  revoke_link: [{ id: string }, LinkInfo];
+  extend_link: [{ id: string; days: number }, LinkInfo];
+  links_check: [None, LinksCheck];
+  links_status: [None, { last_error: string | null; refused: number }];
+  reports: [{ open_only?: boolean; link_id?: string }, ReportRow[]];
+  report: [{ id: string }, ReportDetail];
+  report_status: [{ id: string; status: ReportStatus; text?: string }, ReportDetail];
+  report_to_task: [
+    { id: string; title?: string; owner_id?: string; contractor_id?: string; room_id?: string; item_id?: string; message?: string },
+    ReportDetail,
+  ];
+  confirm_job: [{ id: string; message?: string; again?: boolean }, ReportDetail];
+  delete_report: [{ id: string }, null];
+  inspections: [None, InspectionRow[]];
+  new_inspection: [
+    { property_id: string; unit_id?: string; kind: InspectionKind; date?: DateStr; tenant?: string; compare_to?: string },
+    InspectionFull,
+  ];
+  inspection: [{ id: string }, InspectionFull];
+  save_inspection: [
+    { id: string; date?: DateStr; tenant?: string; notes?: string; rooms?: InspectionRoom[] },
+    InspectionFull,
+  ];
+  sign_inspection: [{ id: string; name: string; role: string; date?: DateStr }, InspectionFull];
+  delete_inspection: [{ id: string }, null];
 }
 
 // -- floor plans (Phase 8, D-25) ---------------------------------------------
@@ -1476,7 +1554,207 @@ export interface BinderPdfArgs {
   recovery_key?: string;
 }
 
-export type AboutKind = 'item' | 'completion' | 'fact' | 'contractor' | 'floor';
+export type AboutKind = 'item' | 'completion' | 'fact' | 'contractor' | 'floor' | 'inspection';
+
+// -- Phase 12: landlord depth ------------------------------------------------
+
+export interface UnitInfo {
+  id: string;
+  name: string;
+  room_ids: string[];
+}
+
+export interface PropertyFull {
+  id: string;
+  name: string;
+  address: string | null;
+  time_zone: string;
+  units: UnitInfo[];
+  rooms: Room[];
+  things: number;
+  has_profile: boolean;
+}
+
+export interface PortfolioRow {
+  id: string;
+  name: string;
+  units: number;
+  things: number;
+  due: number;
+  overdue: number;
+  due_soon: number;
+  next_due: DateStr | null;
+  open_reports: number;
+  urgent_reports: number;
+  spend_this_year: number;
+  warranties_ending: number;
+  recalls: number;
+  summary: string;
+}
+
+export interface Portfolio {
+  year: number;
+  currency: string;
+  properties: PortfolioRow[];
+}
+
+export interface PropertyYear {
+  property: string;
+  property_name: string;
+  total: number;
+  by_category: [CostCategory, number][];
+  by_contractor: [string, number][];
+  jobs: number;
+}
+
+export interface CostReport {
+  year: number;
+  years: number[];
+  currency: string;
+  properties: PropertyYear[];
+  total: number;
+  filename: string;
+}
+
+export type LinkKind = 'report' | 'job';
+export type Urgency = 'emergency' | 'soon' | 'whenever';
+export type ReportStatus = 'new' | 'seen' | 'scheduled' | 'done' | 'closed';
+
+export interface LinkInfo {
+  /** For a stopped link: whether the server has stopped it too. */
+  stop_on_server: 'done' | 'pending' | 'other_server' | null;
+  /** The sync server the link lives on. */
+  server: string;
+  id: string;
+  kind: LinkKind;
+  label: string;
+  property_id: string;
+  property_name: string;
+  unit_name: string | null;
+  task_id: string | null;
+  task_title: string | null;
+  contractor_name: string | null;
+  url: string | null;
+  qr_svg: string | null;
+  created_at: string;
+  expires: string;
+  revoked_at: string | null;
+  active: boolean;
+  reports: number;
+  open_reports: number;
+  shares: {
+    title: string;
+    areas?: string[];
+    emergency?: [string, string][];
+    note?: string | null;
+    job?: { title: string; place?: string | null; steps?: string[]; notes?: string | null; needs?: string[]; photos?: string[] } | null;
+  };
+}
+
+export interface LinkOptions {
+  property_id: string;
+  title: string;
+  areas: string[];
+  emergency: { label: string; phone: string; from: string }[];
+  sync_ready: boolean;
+  server: string | null;
+}
+
+export interface LinksCheck {
+  new_reports: number;
+  refused: number;
+  replies_sent: number;
+  error: string | null;
+}
+
+export interface ReportRow {
+  id: string;
+  kind: LinkKind;
+  link_label: string;
+  property_name: string;
+  unit_name: string | null;
+  received_at: string;
+  area: string | null;
+  urgency: Urgency;
+  text: string;
+  photos: number;
+  done: boolean;
+  status: ReportStatus;
+  status_label: string;
+  task_id: string | null;
+}
+
+export interface ReportDetail extends ReportRow {
+  name: string | null;
+  contact: string | null;
+  contact_pref: 'text' | 'call' | 'email' | 'link_only' | null;
+  photo_ids: string[];
+  replies: { at: string; by_name: string; status_label: string | null; text: string }[];
+  task_title: string | null;
+  completion_id: string | null;
+  job_task_id: string | null;
+  contractor_name: string | null;
+  link_active: boolean;
+}
+
+export type InspectionKind = 'move_in' | 'move_out' | 'routine';
+export type Condition = 'good' | 'fair' | 'poor' | 'damaged' | 'none';
+
+export interface InspectionEntry {
+  label: string;
+  condition?: Condition | null;
+  note?: string;
+  photos?: string[];
+}
+
+export interface InspectionRoom {
+  name: string;
+  room?: string | null;
+  entries: InspectionEntry[];
+}
+
+export interface InspectionRow {
+  id: string;
+  kind: InspectionKind;
+  kind_label: string;
+  property_name: string;
+  unit_name: string | null;
+  date: DateStr;
+  tenant: string | null;
+  signed: number;
+  lines: number;
+  checked: number;
+  compare_to: string | null;
+}
+
+export interface CompareRow {
+  room: string;
+  label: string;
+  before: Condition | null;
+  before_note: string;
+  after: Condition | null;
+  after_note: string;
+  worse: boolean;
+  changed: boolean;
+}
+
+export interface InspectionFull extends InspectionRow {
+  inspection: {
+    id: string;
+    property: string;
+    unit?: string | null;
+    kind: InspectionKind;
+    date: DateStr;
+    tenant?: string | null;
+    rooms: InspectionRoom[];
+    signatures?: { name: string; role: string; date: DateStr }[];
+    notes?: string | null;
+    compare_to?: string | null;
+  };
+  compare: CompareRow[];
+  before_date: DateStr | null;
+  filename: string;
+}
 
 /** Commands that send a file's bytes too: [arguments, result]. */
 export interface UploadCommands {
@@ -1505,6 +1783,10 @@ export interface DownloadCommands {
   insurance_pdf: InsuranceArgs;
   insurance_bundle: InsuranceArgs;
   insurance_csv: InsuranceArgs;
+  /** One tax year's costs as a spreadsheet (Phase 12). */
+  costs_csv: { year?: number; property_id?: string };
+  inspection_pdf: { id: string; paper?: Paper };
+  inspection_bundle: { id: string; paper?: Paper };
 }
 
 export const UPLOAD_COMMANDS: (keyof UploadCommands)[] = [
@@ -1524,6 +1806,9 @@ export const DOWNLOAD_COMMANDS: (keyof DownloadCommands)[] = [
   'insurance_pdf',
   'insurance_bundle',
   'insurance_csv',
+  'costs_csv',
+  'inspection_pdf',
+  'inspection_bundle',
 ];
 
 export type Command = keyof Commands;
@@ -1662,4 +1947,30 @@ export const COMMANDS: Command[] = [
   'set_shopping_days',
   'snooze_store_trip',
   'use_supplies',
+  'properties',
+  'add_property',
+  'save_property',
+  'set_current_property',
+  'portfolio',
+  'cost_report',
+  'share_links',
+  'link_options',
+  'create_report_link',
+  'create_job_link',
+  'revoke_link',
+  'extend_link',
+  'links_check',
+  'links_status',
+  'reports',
+  'report',
+  'report_status',
+  'report_to_task',
+  'confirm_job',
+  'delete_report',
+  'inspections',
+  'new_inspection',
+  'inspection',
+  'save_inspection',
+  'sign_inspection',
+  'delete_inspection',
 ];

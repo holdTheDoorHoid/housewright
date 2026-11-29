@@ -117,6 +117,7 @@ Every flag also reads an environment variable.
 | `--open-registration` | `HW_OPEN_REGISTRATION` | off | Anyone who can reach the server may add a household. Only on a private network. |
 | `--max-households` | `HW_MAX_HOUSEHOLDS` | 20 | A cap on households. It does not limit storage on its own. |
 | `--household-quota-mb` | `HW_HOUSEHOLD_QUOTA_MB` | 2048 | The most one household may store (changes and files). With the household cap, this bounds disk use. |
+| `--link-quota-mb` | `HW_LINK_QUOTA_MB` | 256 | The most one household's report and job links may hold (Phase 12). Separate from the quota above. |
 | `--no-recall-feed` | `HW_NO_RECALL_FEED` | off (the feed is on) | Do not download the US recall list for your households' devices; they then download it themselves (see below). |
 | `--recall-every-minutes` | `HW_RECALL_EVERY_MINUTES` | 60 | How often to download new recalls (at least 5). |
 
@@ -145,6 +146,36 @@ each downloading the list (D-154). It needs outgoing HTTPS to
   fall back to downloading from the CPSC directly, about once a day.
 - Errors are logged as one line, without household details:
   `recall list download failed: …`.
+
+## Tenant and contractor links (Phase 12)
+
+The server also serves the small page that report links and job links open
+(`/l/`, under the base path if there is one) and keeps what tenants and
+contractors send, encrypted in their browser (D-180, SECURITY.md). Nothing
+to switch on: a household device creates links through the same signed
+requests as sync. For the links to work outside your home network:
+
+- the server must be reachable from the internet at the address the
+  household's devices use (the link is `https://<that address>/l/#…`), with
+  a real HTTPS certificate (Caddy, above): Web Crypto runs only on secure
+  pages, so a link over plain `http://` works only on `localhost`;
+- keep `--behind-proxy` set when behind Caddy, so per-address limits see
+  the real addresses (10 reports, then one a minute, per address; 10 a day
+  and 300 in all per link);
+- the page sets its own strict Content Security Policy; a proxy that adds
+  headers must not loosen it.
+
+- serve the household web app from a different origin (another host name
+  or port) than the server: the link page shares the server's origin, and
+  the web app keeps the household's database and keys in the browser.
+
+Links live in the tables `links`, `link_reports` and `link_replies`. They
+have their own quota per household, `--link-quota-mb` (`HW_LINK_QUOTA_MB`,
+default 256), apart from the sync quota, so links can never stop a
+household's sync; household devices acknowledge each report they import,
+and the server then drops its contents. A stopped or expired link and
+everything sent to it is deleted 90 days later. Logs never show link ids
+or tokens.
 
 ## Backups of the server
 

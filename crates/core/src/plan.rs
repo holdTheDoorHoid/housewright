@@ -289,6 +289,7 @@ mod tests {
             address: None,
             time_zone: "America/New_York".into(),
             climate: Default::default(),
+            units: vec![],
         };
         s.put(&prop).unwrap();
         (s, prop.id)

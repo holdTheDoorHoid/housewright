@@ -19,6 +19,7 @@ pub mod hlc;
 pub mod ids;
 pub mod inventory;
 pub mod labels;
+pub mod landlord;
 pub mod model;
 pub mod onboard;
 pub mod oplog;

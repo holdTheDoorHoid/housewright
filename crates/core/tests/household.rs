@@ -49,6 +49,7 @@ fn home() -> Home {
             first_frost_doy: Some(300),
             ..Climate::default()
         },
+        units: vec![],
     };
     store.put(&property).unwrap();
     Home {

@@ -14,6 +14,7 @@ pub mod build;
 pub mod bundle;
 pub mod data;
 pub mod doc;
+pub mod inspection;
 pub mod insurance;
 pub mod plans;
 pub mod redact;

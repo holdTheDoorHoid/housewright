@@ -36,6 +36,15 @@ fn rule(bucket: &str) -> (f64, f64) {
         "pair" => (30.0, 30.0),
         "create" => (5.0, 5.0 / 60.0),
         "recovery" => (10.0, 10.0),
+        // Opening a link and reading replies; sending a report (D-180),
+        // counted only for requests with a valid link token (D-189).
+        "link" => (60.0, 30.0),
+        "link-send" => (10.0, 1.0),
+        // Requests to unknown links or with wrong tokens: their own
+        // buckets, so junk cannot spend real link holders' budget.
+        "link-bad" => (30.0, 10.0),
+        // Per link id (not per address): page loads and reply reads.
+        "link-per-link" => (120.0, 120.0),
         _ => (60.0, 60.0),
     }
 }
@@ -46,6 +55,7 @@ fn global_rule(bucket: &str) -> (f64, f64) {
         "pair" => (300.0, 300.0),
         "create" => (20.0, 20.0 / 60.0),
         "recovery" => (100.0, 100.0),
+        "link-bad" => (300.0, 100.0),
         _ => (600.0, 600.0),
     }
 }
@@ -78,6 +88,11 @@ impl Limiter {
         // spends nothing of everyone's.
         if !take(e, r, now_ms) {
             return false;
+        }
+        // Valid link holders have no server-wide ceiling: each link has its
+        // own quota, so junk elsewhere can never block them (D-189).
+        if matches!(bucket, "link" | "link-send" | "link-per-link") {
+            return true;
         }
         let g = global_rule(bucket);
         let global = self

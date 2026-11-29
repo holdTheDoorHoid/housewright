@@ -166,3 +166,21 @@ label {
     transition: opacity 0.2s;
   }
 }
+
+/* A checkbox or radio with its words (Phase 12 screens). */
+label.check {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  font-weight: 450;
+  min-height: var(--tap);
+  margin: 0.2rem 0;
+}
+label.check input {
+  width: 1.3rem;
+  min-height: 1.3rem;
+  height: 1.3rem;
+  flex: none;
+  margin: 0;
+  padding: 0;
+}

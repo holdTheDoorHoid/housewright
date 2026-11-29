@@ -50,6 +50,7 @@ fn home() -> Home {
         address: None,
         time_zone: "America/New_York".into(),
         climate: Climate::default(),
+        units: vec![],
     };
     store.put(&property).unwrap();
     Home {

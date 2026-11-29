@@ -934,6 +934,8 @@ impl Bridge {
             paused: false,
             not_applicable: false,
             guidance: None,
+            contractor: None,
+            cost_category: None,
         })?;
         store.put(&Fact {
             pin: None,

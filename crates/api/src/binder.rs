@@ -144,6 +144,7 @@ fn note_kind(s: &str) -> Result<EntityKind, ApiError> {
 fn edition_text(e: Edition) -> &'static str {
     match e {
         Edition::Insurance => "A list of the things in this home for an insurer.",
+        Edition::Inspection => "A move-in or move-out inspection, room by room.",
         Edition::Emergency => {
             "One page: shutoffs, who to call, and what to do for a leak, a gas smell, no power or a carbon monoxide alarm. Also page 1 of every binder."
         }
@@ -211,16 +212,23 @@ impl Api {
         })
     }
 
+    /// The property to print: the one asked for, else the one in view
+    /// (with "All properties" in view, the screen must choose: Phase 12).
     fn binder_property(&self, id: Option<String>) -> Result<Option<PropertyId>, ApiError> {
-        id.map(|p| parse_id::<PropertyId>(&p, "property"))
-            .transpose()
+        match id.filter(|p| !p.is_empty()) {
+            Some(p) => Ok(Some(parse_id::<PropertyId>(&p, "property")?)),
+            None => Ok(Some(self.focus_property()?.id)),
+        }
     }
 
     fn reminder_task(&self) -> Result<Option<Task>, ApiError> {
+        // One per property (Phase 12).
+        let scope = self.scope()?;
         Ok(self.store.list::<Task>()?.into_iter().find(|t| {
-            t.template
-                .as_ref()
-                .is_some_and(|r| r.template == REMINDER_TEMPLATE && r.task == REMINDER_TASK)
+            Self::in_scope(scope, t.property)
+                && t.template
+                    .as_ref()
+                    .is_some_and(|r| r.template == REMINDER_TEMPLATE && r.task == REMINDER_TASK)
         }))
     }
 
@@ -277,7 +285,7 @@ impl Api {
     }
 
     fn set_sealed_location(&mut self, text: &str) -> Result<BinderOut, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let text = text.trim();
         let existing: Option<Fact> = self
             .store
@@ -325,7 +333,7 @@ impl Api {
     }
 
     fn make_reminder_task(&mut self) -> Result<Task, ApiError> {
-        let p = self.first_property()?;
+        let p = self.focus_property()?;
         let today = self.today_in(&p.time_zone)?;
         let t = Task {
             id: TaskId::new(),
@@ -361,6 +369,8 @@ impl Api {
             paused: false,
             not_applicable: false,
             guidance: None,
+            contractor: None,
+            cost_category: None,
         };
         self.store.put(&t)?;
         Ok(t)
