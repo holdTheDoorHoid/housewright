@@ -76,11 +76,20 @@ pub struct ReminderPrefs {
     /// The weekly digest (P5): on unless set to `Some(false)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekly_digest: Option<bool>,
+    /// Home Assistant sends this person's task reminders (D-317): the app
+    /// plans none of its own, and no digest. Notices (warranties, recalls)
+    /// still come from the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_home_assistant: Option<bool>,
 }
 
 impl ReminderPrefs {
     pub fn digest_on(&self) -> bool {
-        self.weekly_digest != Some(false)
+        self.weekly_digest != Some(false) && !self.ha_reminds()
+    }
+
+    pub fn ha_reminds(&self) -> bool {
+        self.via_home_assistant == Some(true)
     }
 }
 
@@ -354,6 +363,9 @@ pub fn plan_digest(input: &PlanInput<'_>) -> Vec<PlannedDigest> {
 
 /// Work out the reminders to schedule, soonest first.
 pub fn plan(input: &PlanInput<'_>) -> Vec<PlannedReminder> {
+    if input.prefs.ha_reminds() {
+        return vec![];
+    }
     let today = crate::schedule::civil_date(input.now, input.tz);
     let Some(horizon) = add_days(today, input.horizon_days) else {
         return vec![];
@@ -562,6 +574,20 @@ mod tests {
     }
 
     #[test]
+    fn when_home_assistant_reminds_the_app_plans_no_task_reminders_or_digest() {
+        let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
+        let soon = status(TaskState::Scheduled, date(2026, 12, 10), 30, 0);
+        let late = titled("Clean the gutters", TaskState::Overdue, date(2026, 11, 1));
+        let ha = ReminderPrefs {
+            via_home_assistant: Some(true),
+            ..Default::default()
+        };
+        assert!(run(std::slice::from_ref(&soon), &ha, now).is_empty());
+        assert!(digest(&[late], &ha, now).is_empty());
+        assert!(!run(&[soon], &ReminderPrefs::default(), now).is_empty());
+    }
+
+    #[test]
     fn due_and_one_follow_up_at_nine() {
         let s = status(TaskState::Scheduled, date(2026, 12, 10), 30, 0);
         let now = local(date(2026, 11, 27), time(12, 0, 0, 0));
@@ -607,6 +633,7 @@ mod tests {
                 end: time(12, 0, 0, 0),
             }),
             weekly_digest: None,
+            via_home_assistant: None,
         };
         // 2026-12-10 is a Thursday; the next Saturday is the 12th.
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
@@ -622,6 +649,7 @@ mod tests {
             }),
             maintenance_window: None,
             weekly_digest: None,
+            via_home_assistant: None,
         };
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
         assert_eq!(at, local(date(2026, 12, 10), time(9, 30, 0, 0)));
@@ -638,6 +666,7 @@ mod tests {
                 end: time(23, 0, 0, 0),
             }),
             weekly_digest: None,
+            via_home_assistant: None,
         };
         let at = place(date(2026, 12, 10), &prefs, &ny()).unwrap();
         assert_eq!(at, local(date(2026, 12, 11), time(7, 0, 0, 0)));

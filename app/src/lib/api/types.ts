@@ -44,6 +44,8 @@ export interface ReminderPrefs {
   maintenance_window?: MaintenanceWindow | null;
   /** The weekly digest (P5); on unless false. */
   weekly_digest?: boolean | null;
+  /** Home Assistant sends this person's task reminders (D-317). */
+  via_home_assistant?: boolean | null;
 }
 
 export interface ApiError {

@@ -3237,6 +3237,23 @@ tagged releases (D-302's release path). The Home Assistant integration is
 not submitted to HACS until it has been tried on a real Home Assistant.
 Not built.
 
+## Home Assistant mode (2026-11-29)
+
+**D-317 Home Assistant can be the one that reminds (Proposed).** From the
+feature review's Home Assistant persona ("HA is the actor of record").
+(1) The integration fires `housewright_task_due` when a task becomes due or
+overdue (including one a sensor event has just switched on) and
+`housewright_task_done` when one is marked done anywhere, with the task's
+title, owner, thing, room, time and priority; nothing for what was already
+so at start-up. Home Assistant glue only (D-117). (2) A blueprint sends one
+notification per due task through a notify service, optionally for one
+person's jobs. (3) Each person can choose "Home Assistant sends my
+reminders" (`ReminderPrefs.via_home_assistant`), offered once the household
+has Home Assistant: the app then plans none of that person's task
+reminders and no weekly list; warranty and recall notices still come from
+the app. (4) The integration's README lists every entity, its attributes
+and the events.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
