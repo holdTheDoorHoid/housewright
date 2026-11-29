@@ -139,35 +139,62 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
 
 ## 9. Hetzner and Backblaze (D-202, D-219)
 
-- [ ] Backblaze B2: a private bucket `{{B2_BUCKET}}` in a US region
-  (`{{B2_REGION}}`), with **Object Lock** (or at least a lifecycle rule
-  "keep prior versions for 30 days").
-- [ ] **Backups that the server cannot destroy** (review L5 and pass 2
-  P5, D-227). restic deletes its own lock file at the end of every
-  backup, so a key without `deleteFiles` makes every backup fail or leave
-  stale locks, and restic's `--no-lock` does not apply to `backup`. So:
-  - the bucket has **Object Lock** on, with a **default retention of 6
-    days in compliance mode** (shorter than the shortest keep window
-    below, 7 daily copies);
-  - the **server's key** (in `/etc/housewright/backup.env`,
-    `{{B2_KEY_ID}}`, `{{B2_APPLICATION_KEY}}`) is limited to the bucket
-    with `listBuckets`, `listFiles`, `readFiles`, `writeFiles` and
-    `deleteFiles` (restic needs it for its locks), and **without**
-    `bypassGovernance` or `writeFileRetentions`. A delete through the S3
-    endpoint only hides the newest version; the locked versions cannot be
-    removed by anyone until their retention ends, so someone who takes
-    over the server can hide backups for a few days but not destroy them;
-  - the **pruning key**, kept only on the owner's machine, has the same
-    capabilities; pruning simply waits for retention to pass.
-  - **Verify with one real backup run before go-live**:
-    `systemctl start housewright-backup`, then `journalctl -u
-    housewright-backup` must show the snapshot saved and no lock error, and
-    `restic list locks` (with the server's key) must be empty afterwards.
-    Then, with the server's key, try `restic forget <that snapshot id>
-    --prune` on a test snapshot and check in the B2 console that the old
-    file versions are still there (locked). If either check fails, use an
-    append-only `rest-server --append-only` on another machine instead,
-    and record which in D-227.
+- [ ] **Backups, and a copy the server can never reach** (D-230; review
+  L5, pass 2 P5, pass 3 Q2). Two Backblaze accounts:
+  - **Account 1, the working bucket** `{{B2_BUCKET}}` (US region
+    `{{B2_REGION}}`). The server's key (`{{B2_KEY_ID}}`,
+    `{{B2_APPLICATION_KEY}}`, in `/etc/housewright/backup.env`) is limited
+    to this bucket with normal read, write and delete rights: restic needs
+    to delete its lock files and the server prunes old snapshots itself.
+    Someone who takes over the server can destroy *this* bucket. That is
+    expected; it is why account 2 exists.
+  - **Account 2, the owner's copy**: a separate Backblaze account, signed
+    up with a different e-mail address and its own password and
+    two-factor login, which only the owner uses. One bucket
+    `{{B2_COPY_BUCKET}}` with **Object Lock on, default retention 30 days
+    (compliance)**, and a lifecycle rule "keep all versions". **No key
+    for account 2 ever goes on the server.**
+  - **Cross-account replication** from account 1's bucket into account 2's
+    bucket, set up once in the Backblaze web console (Replication rules;
+    it asks for an account 2 application key, which stays inside
+    Backblaze). Every file restic writes is copied across within minutes.
+    Deleting a file version in account 1 does not delete anything in
+    account 2. Nothing has to run anywhere after setup, which is why this
+    is chosen over the alternatives below.
+  - Account 2 is never pruned, so it keeps every pack restic ever wrote
+    (encrypted). It grows by roughly the daily change; once a year the
+    owner can start a fresh copy bucket and delete the old one after the
+    new one has a month of history.
+  - **Alternatives** (if replication is not available or fails the check
+    below): (a) the owner's own computer runs `restic copy` from account 1
+    into account 2 every week (`restic -r <copy repo> copy --from-repo
+    <working repo>`), or (b) `rest-server --append-only` on a second
+    machine the server cannot log into, as the server's only backup
+    target. Record which in D-230.
+  - **A real run is required before go-live** (it was not possible during
+    the build):
+    1. `systemctl start housewright-backup`; `journalctl -u
+       housewright-backup` shows the snapshot saved and no lock error.
+    2. Wait until the account 2 bucket shows the same files (the
+       replication status in the console).
+    3. Act as an attacker who owns the server: with the **server's** key,
+       permanently delete file versions in account 1, including the
+       repository `config`, everything under `keys/`, and a pack file
+       uploaded **more than 30 days earlier** (older than the retention
+       window; run this check after the service has been backing up for a
+       month, or on a test repository you back-date). Use the B2 console's
+       "delete version" with the server's key, or `b2 delete-file-version`.
+       Confirm account 1's repository no longer opens.
+    4. On the owner's machine, with **account 2's** key only:
+       `restic -r s3:https://s3.{{B2_REGION}}.backblazeb2.com/{{B2_COPY_BUCKET}} snapshots`
+       and `restic restore latest --target /tmp/restore-check`, then bring
+       the restored files up on a scratch server as in step 12. This must
+       work.
+    5. Confirm in account 2's console that the deletions in step 3 did not
+       remove anything there. If replication carried "hide" markers across,
+       files show as hidden: their versions are still there and locked;
+       unhide them (show versions, restore) before step 4. Write down which
+       happened.
 - [ ] A restic repository password (long, random) as
   `secrets/restic-password`, **and a copy kept offline**: without it the
   backups cannot be read.
@@ -183,27 +210,13 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   `/etc/housewright/hosted.toml`, the secrets into
   `/etc/housewright/secrets/` (root, 0600).
 
-### Pruning backups (from the owner's machine, monthly)
+### Pruning backups
 
-The server only ever adds backups. Old snapshots are removed from the
-owner's own machine, with the pruning key and the restic password (both
-offline secrets):
-
-```sh
-export RESTIC_REPOSITORY=s3:https://s3.{{B2_REGION}}.backblazeb2.com/{{B2_BUCKET}}
-export AWS_ACCESS_KEY_ID=<pruning key id> AWS_SECRET_ACCESS_KEY=<pruning key>
-restic unlock
-restic forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune --max-unused unlimited
-```
-
-`--max-unused unlimited` stops prune from repacking: it deletes only
-pack files nothing uses any more, which belong to snapshots at least 7
-days old, past the 6-day lock. A delete that still meets a lock fails
-harmlessly and is retried next month.
-
-With that schedule the oldest copy is up to about 4 months old, so a
-deleted household's ciphertext is gone from backups within about 120 days
-(Q-48; the privacy policy says so).
+The server prunes the working bucket after each backup (7 daily, 4
+weekly, 3 monthly copies). The owner's copy in account 2 is not pruned
+(see above). A deleted household's ciphertext is gone from the working
+bucket within about 4 months; it stays in the owner's copy until that
+copy is replaced (yearly), which the privacy policy states (Q-48).
 
 ## 10. The tenant page release key (D-216, Q-51)
 
@@ -291,7 +304,7 @@ snapshot: a new one would stop every browser's push reminders.
 | Anthropic API key | `/etc/housewright/secrets/anthropic-api-key` | 8 |
 | B2 application key | `/etc/housewright/backup.env` | 9 |
 | restic repository password | `/etc/housewright/secrets/restic-password`, **and offline** (needed to restore and to prune) | 9 |
-| B2 pruning key (with `deleteFiles`) | the owner's machine only, never the server | 9 |
+| Backblaze account 2 login (with two-factor) and its keys | the owner only, never the server | 9 |
 | Tenant page release key | offline only | 10 |
 | VAPID key | made by the server in `/var/lib/housewright/vapid-key`; in backups | 11 |
 | SSH key | the owner's machine | 9 |

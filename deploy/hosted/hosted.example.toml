@@ -41,6 +41,11 @@ daily_code_mail_trial = 500
 codes_per_recipient_day = 3
 codes_per_address_day = 10
 adds_per_household_day = 10
+# Sign-in e-mails (review pass 3, Q1): to one mailbox an hour and a day,
+# and for the whole service a day (an ALERT line is logged when reached).
+signin_mail_per_mailbox_hour = 10
+signin_mail_per_mailbox_day = 30
+daily_signin_mail = 50000
 
 # What the app shows. Must say the same as the prices in Paddle.
 [prices]

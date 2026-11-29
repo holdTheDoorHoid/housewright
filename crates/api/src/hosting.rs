@@ -905,8 +905,10 @@ impl Api {
                 ok(self.page_check_now(&server)?)
             }
             "hosting_page_trust_again" => {
-                // "Trust this server's page again" (review pass 2, P6): forget
-                // the newest release seen from this server only, then check.
+                // "Trust this server's page again" (review pass 2, P6; pass
+                // 3, Q4): only for a genuine release older than one seen
+                // from this server, never below this app's own release, and
+                // only down to the release being served (not "anything").
                 let a: ServerArg = args(a)?;
                 let server = match a.server {
                     Some(s) => s,
@@ -915,7 +917,10 @@ impl Api {
                         .ok_or_else(not_hosted)?,
                 };
                 let server = housewright_sync::check_server_url(&server)?;
-                self.store.sync_remove(&format!("{PAGE_MIN}{server}"))?;
+                let current = self.page_check_now(&server)?;
+                let min = trust_again_min(&current)?;
+                self.store
+                    .sync_set(&format!("{PAGE_MIN}{server}"), &min.to_string())?;
                 ok(self.page_check_now(&server)?)
             }
             "extras_status" => ok(self.extras_status()?),
@@ -979,6 +984,23 @@ impl Api {
     }
 }
 
+/// The new minimum for "trust this server's page again" (review pass 3,
+/// Q4): the served release, which must be genuine, older than one seen,
+/// and never older than this app's own release.
+pub(crate) fn trust_again_min(c: &PageCheck) -> Result<u64, ApiError> {
+    if !c.rolled_back {
+        return Err(ApiError::invalid(
+            "There is nothing to trust again: this server's tenant page is not an older release.",
+        ));
+    }
+    if c.served_release < housewright_crypto::page::PAGE_RELEASE {
+        return Err(ApiError::invalid(
+            "This server's tenant page is older than the one this app was built with. A restore never needs that, so it cannot be trusted again.",
+        ));
+    }
+    Ok(c.served_release)
+}
+
 fn page_warning(c: &PageCheck) -> String {
     if c.rolled_back {
         return "The tenant page on this server is a genuine release, but older than one this device has already seen from it. New report and job links are paused; links you already gave out keep working. If the server was restored or its releases were renumbered on purpose, choose \"Trust this server's page again\" in Settings, Sync.".into();
@@ -1027,6 +1049,39 @@ mod tests {
         let b = banner(&p, 0).unwrap();
         assert!(b.contains("Everything is still on this device"));
         assert!(!b.to_lowercase().contains("overdue") && !b.contains('!'));
+    }
+
+    #[test]
+    fn trusting_a_page_again_never_goes_below_the_apps_own_release() {
+        use housewright_crypto::page::PAGE_RELEASE;
+        let mut c = PageCheck {
+            matches: false,
+            how: "older_than_seen".into(),
+            served_digest: String::new(),
+            app_digest: String::new(),
+            differing: vec![],
+            release: 0,
+            rolled_back: true,
+            served_release: PAGE_RELEASE,
+            seen_release: PAGE_RELEASE + 3,
+        };
+        assert_eq!(trust_again_min(&c).unwrap(), PAGE_RELEASE);
+        c.served_release = PAGE_RELEASE + 1;
+        assert_eq!(
+            trust_again_min(&c).unwrap(),
+            PAGE_RELEASE + 1,
+            "only down to what is served"
+        );
+        c.served_release = PAGE_RELEASE - 1;
+        assert!(
+            trust_again_min(&c).is_err(),
+            "never below the app's own release"
+        );
+        c.served_release = 0;
+        assert!(trust_again_min(&c).is_err(), "not a genuine release");
+        c.served_release = PAGE_RELEASE;
+        c.rolled_back = false;
+        assert!(trust_again_min(&c).is_err(), "nothing to trust again");
     }
 
     #[test]

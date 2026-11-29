@@ -46,7 +46,8 @@ const PAGE_TRIES: i64 = 3;
 /// Sign-in links that may wait, unused, for one mailbox from one source;
 /// a new start replaces that source's oldest (review pass 2, P2).
 const MAILBOX_WAITING: i64 = 3;
-/// Sign-in e-mails one source may cause to one mailbox in an hour.
+/// Sign-in e-mails one network (IPv6 /48, IPv4 /24) may cause to one
+/// mailbox in an hour.
 const MAILS_PER_SOURCE_HOUR: u32 = 4;
 
 fn hosted(s: &AppState) -> R<&Hosted> {
@@ -126,13 +127,50 @@ pub async fn signin_start(
                 )?;
             }
         }
-        let hour = now / 3_600_000;
-        let may_mail = super::plans::bump_if_under(
-            &h.db(),
-            &format!("mail:{mailbox}:{source}:{hour}"),
-            now,
-            MAILS_PER_SOURCE_HOUR,
-        )?;
+        // How much mail (review pass 3, Q1): per network (IPv6 /48, IPv4
+        // /24) and mailbox, per mailbox in all (an hour and a day), and
+        // for the whole service a day. Past any of them the sign-in is
+        // still made, without a mail, and the answer is the same; the
+        // person can use the link or code from an earlier e-mail, or try
+        // again later. The slots above stay per source, so nobody can
+        // cancel anyone else's link.
+        let may_mail = {
+            let conn = h.db();
+            let hour = now / 3_600_000;
+            let net = hash(&crate::limit::network_key(&ip.0));
+            let lim = &h.cfg.limits;
+            let checks = [
+                (format!("mail:{mailbox}:{net}:{hour}"), MAILS_PER_SOURCE_HOUR),
+                (format!("mailh:{mailbox}:{hour}"), lim.signin_mail_per_mailbox_hour),
+                (format!("maild:{mailbox}"), lim.signin_mail_per_mailbox_day),
+                ("svc:signin_mail".to_string(), lim.daily_signin_mail),
+            ];
+            let mut taken: Vec<&str> = Vec::new();
+            let mut ok = true;
+            for (key, limit) in &checks {
+                if super::plans::bump_if_under(&conn, key, now, *limit)? {
+                    taken.push(key);
+                } else {
+                    ok = false;
+                    if key.starts_with("svc:") {
+                        // The operator's alarm: once, when it is first hit
+                        // in a day.
+                        if super::plans::bump_if_under(&conn, "alert:signin_mail", now, 1)? {
+                            eprintln!(
+                                "housewright-server: ALERT: the daily sign-in e-mail ceiling ({limit}) is reached; sign-ins continue without e-mail until midnight UTC"
+                            );
+                        }
+                    }
+                    break;
+                }
+            }
+            if !ok {
+                for k in taken {
+                    super::plans::unbump(&conn, k, now)?;
+                }
+            }
+            ok
+        };
         let id = random_hex::<16>();
         let secret = random_token::<32>();
         let token = random_token::<32>();
@@ -185,7 +223,7 @@ pub async fn signin_start(
             ),
         };
         if !may_mail {
-            eprintln!("housewright-server: sign-in e-mail skipped (per-source hourly cap)");
+            eprintln!("housewright-server: sign-in e-mail skipped (a mail ceiling)");
         } else if let Err(e) = h.providers.mailer.send(&mail) {
             // Same answer either way: the app says to check the inbox, and
             // to try again if nothing arrives.

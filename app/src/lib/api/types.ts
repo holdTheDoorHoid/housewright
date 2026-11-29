@@ -2084,6 +2084,10 @@ export interface PageCheck {
   release: number;
   /** A genuine but older release than this device has seen from this server. */
   rolled_back: boolean;
+  /** The release number the server serves (0 when not a genuine release). */
+  served_release: number;
+  /** The newest release this device has accepted from this server. */
+  seen_release: number;
 }
 
 export interface HostingStatus {

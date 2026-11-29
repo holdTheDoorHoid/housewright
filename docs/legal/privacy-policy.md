@@ -94,9 +94,10 @@ the address) to stop the service being used to message strangers.
 The server is backed up every day to Backblaze B2. Backups are encrypted
 again by us, on top of the end-to-end encryption of your household's
 data. Backups include our account records (e-mail addresses and plan
-details). The server can add backups but not delete them; old ones are
-removed separately. A deleted household and account disappear from
-backups when they expire, at most about 120 days later.
+details). A second copy is kept in a separate account the server cannot
+reach, so that a break-in cannot destroy the backups. A deleted household
+and account disappear from the working backups within about 120 days, and
+from that second copy when it is replaced, at most about 13 months later.
 
 ## When you stop paying
 

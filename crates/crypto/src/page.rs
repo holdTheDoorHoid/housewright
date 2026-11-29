@@ -226,6 +226,14 @@ pub struct PageCheck {
     /// pause until the person says to trust this server's page again.
     #[serde(default)]
     pub rolled_back: bool,
+    /// The release number of what the server serves, when it is a genuine
+    /// release (this app's own, or signed by a trusted key); 0 otherwise.
+    #[serde(default)]
+    pub served_release: u64,
+    /// The newest release this device has accepted from this server (set
+    /// by the app, for the "trust again" screen; review pass 3, Q4).
+    #[serde(default)]
+    pub seen_release: u64,
 }
 
 /// Judge the served files (path under `/l/` to bytes), the served CSP
@@ -270,6 +278,11 @@ pub fn check_served(
         r.digest == served_digest && r.release > PAGE_RELEASE && r.verify(trusted).is_ok()
     });
     let mut rolled_back = false;
+    let served_release = if served_digest == app_digest {
+        PAGE_RELEASE
+    } else {
+        signed_ok.map(|r| r.release).unwrap_or(0)
+    };
     let (matches, how, accepted) = if served_digest == app_digest {
         if PAGE_RELEASE >= min_release {
             (true, "same_as_app", PAGE_RELEASE)
@@ -288,6 +301,8 @@ pub fn check_served(
         (false, "differs", 0)
     };
     PageCheck {
+        served_release,
+        seen_release: min_release,
         rolled_back,
         release: accepted,
         matches,

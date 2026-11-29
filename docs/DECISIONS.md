@@ -2305,6 +2305,44 @@ older genuine page pauses links on that server only, with a calm notice
 and a "Trust this server's page again" action after a confirmation.
 Release numbers must never go down, and a new key does not reset them.
 
+**D-230 Backups: an owner's copy the server can never reach (Proposed,
+2026-11-29; review pass 3, Q2).** Supersedes D-227 and point (5) of D-229.
+Object Lock with a default retention protects each file version only for
+its first days, while restic keeps using old packs, `config` and `keys/`
+for ever, so a key on the server that can delete can still ruin the
+repository after the lock passes. So the server keeps a normal working
+repository (it deletes lock files and prunes) in Backblaze account 1, and
+**B2 cross-account replication** copies every file into a bucket in a
+separate Backblaze account 2 that only the owner can sign in to, with
+Object Lock (30 days, compliance) and "keep all versions". No account 2
+key ever goes on the server. Chosen because it is set up once in a web
+console and nothing has to keep running; the alternatives, documented in
+GO-LIVE, are a weekly `restic copy` from the owner's computer, or
+`rest-server --append-only` on a second machine. The owner's copy is never
+pruned and is replaced yearly. Needs one real run before go-live,
+including deleting versions older than the retention window with the
+server's key and restoring from the owner's copy.
+
+**D-231 Review pass 3: sign-in mail ceilings, own address, trust again
+(Proposed, 2026-11-29).** Refines D-225, D-229 (2), (3) and (6).
+(1) Sign-in e-mails are capped per mailbox and network (IPv6 /48, IPv4
+/24; 4 an hour), per mailbox in all (10 an hour, 30 a day) and for the
+service (`daily_signin_mail`, 50,000 a day, with an ALERT log line); past
+any cap the link is still made, without mail, and the app tells the
+person to use an earlier e-mail's link or code or try later. Link slots
+stay per source (an IPv4 address or IPv6 /64), so nobody can cancel
+anyone else's link. During a flood a person may wait for the hour to turn
+for a fresh e-mail; sessions keep working, and cancelling is also possible
+in Paddle's portal or by writing to support.
+(2) The paying account's own sign-in address is exempt from the
+per-address code total, so other households cannot use it up for its
+owner; strangers' addresses can still be held for a day by several
+households (bounded by the trials' share), accepted.
+(3) "Trust this server's page again" shows the release served and the one
+seen, says that Housewright support will never ask for it, resets only
+down to the release being served, and is refused below the app's own
+release.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -2485,7 +2523,8 @@ Release numbers must never go down, and a new key does not reset them.
   rules. Offer refunds for the unused part of a yearly plan? The terms
   draft leaves `{{REFUND_POLICY}}` for this and the lawyer.
 - **Q-48** Backups keep a deleted household's ciphertext until the copy
-  that holds it expires (about 120 days with D-219's retention; D-227). Shorter
+  that holds it expires (about 120 days in the working bucket, and until the
+  yearly replacement of the owner's copy; D-230). Shorter
   (30 days, less history to restore from) or as proposed? The privacy
   draft says `{{BACKUP_RETENTION_DAYS}}`.
 - **Q-49** Texts outside the US (D-210 accepts only +1 numbers): Canada

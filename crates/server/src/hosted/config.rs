@@ -134,6 +134,13 @@ pub struct LimitsConfig {
     /// Reminder addresses one household may add in a UTC day (removed
     /// ones count too).
     pub adds_per_household_day: u32,
+    /// Sign-in e-mails to one mailbox in an hour, and in a UTC day, from
+    /// everyone together (review pass 3, Q1).
+    pub signin_mail_per_mailbox_hour: u32,
+    pub signin_mail_per_mailbox_day: u32,
+    /// Sign-in e-mails by the whole service in a UTC day; reaching it
+    /// logs an alert. High enough that a few networks cannot use it up.
+    pub daily_signin_mail: u32,
 }
 
 impl Default for LimitsConfig {
@@ -146,6 +153,9 @@ impl Default for LimitsConfig {
             codes_per_recipient_day: 3,
             codes_per_address_day: 10,
             adds_per_household_day: 10,
+            signin_mail_per_mailbox_hour: 10,
+            signin_mail_per_mailbox_day: 30,
+            daily_signin_mail: 50_000,
         }
     }
 }

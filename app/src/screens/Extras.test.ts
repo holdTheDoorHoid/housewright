@@ -165,7 +165,7 @@ describe('Hosting', () => {
 describe('Tenant page rollback', () => {
   afterEach(() => cleanup());
   it('pauses links calmly and offers to trust the server again, after a confirmation', async () => {
-    const check = { matches: false, how: 'older_than_seen', served_digest: 'a', app_digest: 'a', differing: [], release: 0, rolled_back: true };
+    const check = { matches: false, how: 'older_than_seen', served_digest: 'a', app_digest: 'a', differing: [], release: 0, rolled_back: true, served_release: 1, seen_release: 4 };
     const fake = new FakeBackend({
       hosting_status: () => ({
         available: true, hosted: true, server: 'https://hosting.example', signed_in: false, email: null,
@@ -176,13 +176,22 @@ describe('Tenant page rollback', () => {
     });
     useBackend(fake);
     const ok = window.confirm;
-    window.confirm = () => true;
+    let asked = '';
+    window.confirm = (m?: string) => {
+      asked = m ?? '';
+      return true;
+    };
     render(Hosting, { isOwner: true, syncOn: true, deviceName: 'x', onkey: () => {} });
     const note = await screen.findByTestId('page-rolled-back');
     expect(note.textContent).toContain('links you already gave out keep working');
+    expect(screen.getByTestId('page-releases').textContent).toContain('release 1');
+    expect(screen.getByTestId('page-releases').textContent).toContain('release 4');
     await fireEvent.click(within(note).getByRole('button', { name: "Trust this server's page again" }));
     expect(await screen.findByTestId('page-check')).toBeTruthy();
     expect(fake.calls.filter((c) => c.cmd === 'hosting_page_trust_again').length).toBe(1);
+    expect(asked).toContain('release 1');
+    expect(asked).toContain('release 4');
+    expect(asked).toContain('Housewright support will never ask you to do this');
     window.confirm = ok;
   });
 });

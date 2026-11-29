@@ -1952,3 +1952,149 @@ fn code_limits_are_per_household_and_trials_have_their_own_share() {
             .is_ok()
     );
 }
+
+/// Review pass 3, Q1 (the reviewer's probe q4b): 2,000 IPv6 /64s from one
+/// /48, five starts each, against one mailbox. The mail stays bounded (the
+/// /48 counts as one network, and the mailbox has its own hourly total),
+/// and the person's own link still works.
+#[test]
+fn a_network_of_sources_cannot_flood_a_mailbox() {
+    let lab = Lab::hosted("hosted-q1", |_| {});
+    lab.behind_proxy.store(true, Ordering::SeqCst);
+    lab.restart();
+    let victim = "victim@example.org";
+    let r = raw(
+        &lab,
+        "POST",
+        "/v1/account/signin",
+        &[("x-forwarded-for", "203.0.113.7")],
+        json!({"email": victim}).to_string().as_bytes(),
+    );
+    assert_eq!(r.status, 200);
+    let s: SigninStarted = serde_json::from_slice(&r.body).unwrap();
+    let t = link_token(&lab, victim);
+    let flood = |lab: &Lab, from: u32, to: u32| {
+        for n in from..to {
+            let ip = format!("2001:db8:1:{:x}::1", n + 1);
+            for _ in 0..5 {
+                let r = raw(
+                    lab,
+                    "POST",
+                    "/v1/account/signin",
+                    &[("x-forwarded-for", &ip)],
+                    json!({"email": victim}).to_string().as_bytes(),
+                );
+                assert_eq!(r.status, 200, "answered the same as always");
+            }
+            if n % 40 == 39 {
+                lab.clock.advance(60_000);
+            }
+        }
+    };
+    // Ten minutes of flood: the person's own link, from before, still works.
+    flood(&lab, 0, 400);
+    let r = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": s.match_number}),
+    );
+    assert_eq!(r.status, 200);
+    let mut d = lab.device("V");
+    assert!(
+        d.client
+            .signin_poll(URL, &s.signin, &s.poll_secret, None)
+            .unwrap()
+            .session
+            .is_some()
+    );
+    // The rest of the 2,000 sources: the mailbox gets at most 10 in the hour.
+    flood(&lab, 400, 2000);
+    let mails = emails_to(&lab, victim).len();
+    assert!(mails <= 10, "{mails} e-mails in under an hour");
+    // Once the hour turns, the person gets a fresh link again.
+    lab.clock.advance(3_600_000);
+    let r = raw(
+        &lab,
+        "POST",
+        "/v1/account/signin",
+        &[("x-forwarded-for", "203.0.113.7")],
+        json!({"email": victim}).to_string().as_bytes(),
+    );
+    let s2: SigninStarted = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(emails_to(&lab, victim).len(), mails + 1);
+    let t2 = link_token(&lab, victim);
+    assert_eq!(
+        post(
+            &lab,
+            "/v1/account/signin/confirm",
+            json!({"token": t2, "match_number": s2.match_number})
+        )
+        .status,
+        200
+    );
+    // And over a day, at most 30.
+    for h in 0..30u32 {
+        lab.clock.advance(3_600_000);
+        for n in 0..20u32 {
+            let ip = format!("2001:db8:{:x}:{:x}::1", h + 2, n + 1);
+            let _ = raw(
+                &lab,
+                "POST",
+                "/v1/account/signin",
+                &[("x-forwarded-for", &ip)],
+                json!({"email": victim}).to_string().as_bytes(),
+            );
+        }
+    }
+    let mails = emails_to(&lab, victim).len();
+    assert!(
+        mails <= 30 + 30,
+        "{mails}: at most 30 a UTC day (the run spans two)"
+    );
+}
+
+/// Review pass 3, Q3: other households cannot use up the codes for the
+/// paying account's own sign-in address.
+#[test]
+fn the_accounts_own_address_cannot_be_used_up_by_others() {
+    let lab = Lab::hosted("hosted-q3", |_| {});
+    let to = |a: &str| NewDestination {
+        channel: "email".into(),
+        address: Some(a.into()),
+        push: None,
+        include_title: false,
+    };
+    for i in 0..4 {
+        let (mut e, _) = hosted_household(&lab, &format!("E{i}"), &format!("e{i}@example.org"));
+        e.sync();
+        e.client.extra_on(&e.store, "email_reminders", 1).unwrap();
+        for _ in 0..3 {
+            if let Ok(x) = e.client.add_destination(&e.store, &to("ana@example.org")) {
+                e.client.remove_destination(&e.store, &x.id).unwrap();
+            }
+            lab.clock.advance(60_000);
+        }
+    }
+    // A stranger's address is used up for today (accepted, documented)...
+    let (mut f, _) = hosted_household(&lab, "F", "f@example.org");
+    f.sync();
+    f.client.extra_on(&f.store, "email_reminders", 1).unwrap();
+    assert_eq!(
+        f.client
+            .add_destination(&f.store, &to("ana@example.org"))
+            .unwrap_err()
+            .code(),
+        "rate_limited"
+    );
+    // ...but Ana, whose sign-in address it is, can still add it.
+    let (mut ana, _) = hosted_household(&lab, "Ana", "ana@example.org");
+    ana.sync();
+    ana.client
+        .extra_on(&ana.store, "email_reminders", 1)
+        .unwrap();
+    assert!(
+        ana.client
+            .add_destination(&ana.store, &to("ana@example.org"))
+            .is_ok()
+    );
+}

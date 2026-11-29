@@ -30,6 +30,26 @@ pub fn client_key(ip: &str) -> String {
     }
 }
 
+/// A wider key, for counting what a whole network sends (review pass 3,
+/// Q1): IPv6 by its /48 (what one site is usually given), IPv4 by its /24.
+pub fn network_key(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                let o = v4.octets();
+                return format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+            }
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            format!("{}.{}.{}.0/24", o[0], o[1], o[2])
+        }
+        Err(_) => ip.to_string(),
+    }
+}
+
 /// (capacity, tokens refilled per minute)
 fn rule(bucket: &str) -> (f64, f64) {
     match bucket {
@@ -133,6 +153,14 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_keys() {
+        assert_eq!(network_key("2001:db8:1:2::5"), "2001:db8:1::/48");
+        assert_eq!(network_key("2001:db8:1:ffff::5"), "2001:db8:1::/48");
+        assert_eq!(network_key("198.51.100.7"), "198.51.100.0/24");
+        assert_eq!(network_key("::ffff:198.51.100.7"), "198.51.100.0/24");
+    }
 
     #[test]
     fn buckets_drain_and_refill() {

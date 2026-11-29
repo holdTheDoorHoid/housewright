@@ -1230,6 +1230,9 @@ the same CSP header on every file.
 | Pass 2 P2: attackers cannot keep a person from a working link | `attackers_cannot_keep_a_person_from_getting_a_working_link`, `magic_links_are_single_use_expire_and_do_not_enumerate` |
 | Pass 2 P3: per-household code limits, refunds, trial share | `code_limits_are_per_household_and_trials_have_their_own_share` |
 | Pass 2 P6: rollback notice and "trust again" | `page::tests`, `app/src/screens/Extras.test.ts` |
+| Pass 3 Q1: sign-in mail bounded per network, mailbox and service | `a_network_of_sources_cannot_flood_a_mailbox`, `limit::tests::network_keys` |
+| Pass 3 Q3: own sign-in address exempt from the per-address total | `the_accounts_own_address_cannot_be_used_up_by_others` |
+| Pass 3 Q4: "trust again" bounded by the app's own release | `crates/api/src/hosting.rs` `trusting_a_page_again_never_goes_below_the_apps_own_release`, `Extras.test.ts` |
 | Magic links: single use, expiry, code tries, no enumeration, mailbox rate limit | `magic_links_are_single_use_expire_and_do_not_enumerate` |
 | Claims are single use; quota follows the plan and blocks | `trial_claim_quota_and_payment` |
 | Webhook forgery, tampering, replay, idempotency, order | `webhooks_refuse_forgery_and_replay_and_apply_once_in_order` |
@@ -1278,6 +1281,16 @@ by design or for later:
   can be reset by the person after a confirmation. A many-source attacker
   can still send a mailbox up to four sign-in e-mails an hour per source,
   as any sign-in-by-e-mail service can.
+- **Review pass 3 (D-230, D-231).** Sign-in mail is capped per mailbox
+  and network (/48, /24), per mailbox in all (10 an hour, 30 a day) and
+  service-wide (with an alert); during a flood a person may need an
+  earlier e-mail's link or code, or to wait for the hour to turn, while
+  their sessions keep working and cancelling stays possible through
+  Paddle's portal or support. Backups: the server's bucket is its own to
+  ruin; the owner's copy in a separate Backblaze account, filled by
+  replication and locked, is out of its reach. A household's own sign-in
+  address cannot be used up by other households' codes. "Trust again" is
+  bounded and explained.
 - **Plain-http links** from data (a manufacturer page without https) are
   no longer opened by the app (D-226).
 

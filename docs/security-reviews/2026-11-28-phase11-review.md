@@ -847,3 +847,188 @@ GO-LIVE says "Verify with one real backup run before go-live". The check is no l
 
 - `crates/crypto/src/page.rs`: `rolled_back` is set for an older genuine page, and not for a changed one.
 - `app/src/screens/Extras.test.ts`, "Tenant page rollback": the notice, the confirmation and the call.
+
+---
+
+## Verification (pass 3)
+
+I checked HEAD `9c056ec` against the "Fixes (pass 2)" section on 2026-11-29. Nothing in the worktree was changed except this section.
+
+**What I ran:**
+
+- `cargo test -p housewright-sync --test hosted`: 25 tests, all pass.
+- `cargo test -p housewright-crypto --lib page`: 5 tests, all pass.
+- Probes q3, q5 and a new q4b, in `p11/probe/tests/probe3.rs`. The build folder is removed.
+
+### Status of each item
+
+| Item | Status | Evidence |
+|---|---|---|
+| P1 | **Fixed** | Probe q3: after 95 days the household is `deleted`. A paid checkout then makes it `active`, with no cancel. The payment cannot be tied to the wrong space. The checkout record names the household's own reference, deletion cleared its `space`, and a new space is bound only through a fresh claim issued to that account's session. A deleted *account* has no row left, so its payment is still cancelled. |
+| P2 | **Fixed for lockout; new flood (Q1)** | A source's starts can no longer cancel or crowd out another source's links. In q4b the victim's own start was answered and mailed during a flood. But there is now no total cap on mail to one mailbox. |
+| P3 | **Fixed, small remainder (Q3)** | Probe q5: after Eve used her trial's three codes on Ana's address, Ana can still add it. Counters are given back on refusal and on send failure. |
+| P4 | **Fixed** | `crates/api/build.rs` reads `HW_HOSTING_URL` or `VITE_HOSTING_URL`, stops the build if they differ, and feeds `env!("HOUSEWRIGHT_HOSTING_URL")`. GO-LIVE names the setting. |
+| P5 | **Not fixed: the design does not do what it claims (Q2)** | See Q2. |
+| P6 | **Fixed, small remainder (Q4)** | The minimum is kept per server, with the same normalisation on read, write and reset. The reset is offered only when the served page is a *genuine* release (the app's own page, or one signed by a trusted key) older than one already seen. |
+
+### New findings
+
+**Q1 (Medium). Mail to one mailbox is now bounded only by how many sources an attacker has.**
+
+Where: `accounts.rs:124-135`. The limit is `MAILS_PER_SOURCE_HOUR = 4` per (mailbox, source). There is no per-mailbox total and no service-wide sign-in ceiling; the global ceiling was removed in pass 1 (M5).
+
+What goes wrong:
+
+- One IPv6 /64 is one source. A /48 holds 65,536 of them, and the per-address limiter allows 30 starts an hour from each.
+- So one /48 can send about 260,000 sign-in e-mails an hour to one victim.
+- It also burns the Postmark sender reputation that every customer's sign-in depends on.
+
+Probe q4b sent 2,000 /64s from one /48, 5 starts each, over about 50 simulated minutes. All 10,000 starts were accepted, and 8,000 e-mails went to `victim@example.org`.
+
+The victim's own sign-in still worked. That is the point of P2's design, but it now costs the victim's inbox.
+
+Fix: keep per-source slots, which prevent lockout, and add mail ceilings:
+
+- Group IPv6 sources at /48 (not /64) for the mailbox mail counter, and IPv4 at /24.
+- Add a total per mailbox, for example 10 e-mails an hour and 30 a day. Past it, make links without mail.
+- Restore a service-wide sign-in mail ceiling with an operator alert.
+
+This trades a little lockout risk back in. During such a flood a person may not get a fresh e-mail until the hour turns. Their existing 90-day sessions keep working, and cancelling is also possible in Paddle's portal or by writing to support. Say so in SECURITY.md.
+
+**Q2 (Medium). Object Lock with a 6-day default retention does not stop a compromised server from destroying the backups.**
+
+Where:
+
+- `docs/GO-LIVE.md` §9
+- `deploy/hosted/backup.env.example`
+- `deploy/hosted/housewright-backup.service`
+- D-227
+
+What is wrong:
+
+- B2's default retention locks each file *version* for 6 days from its upload, and never extends it. Only a key with `writeFileRetentions` can extend it, and the design deliberately withholds that.
+- restic never rewrites a file it has stored. The repository `config` and `keys/` are written once, when the repository is created. Pack files are deduplicated: a snapshot taken today still points at packs uploaded at the first backup.
+- After day 6, every one of those older versions is unlocked.
+- The server's key has `deleteFiles`. With it, the B2 native API (`b2_delete_file_version`) or an S3 `DeleteObject` with a `versionId` permanently removes any unlocked version. That is a real delete, not a hide.
+- So someone who takes over the server can delete `config`, `keys/` and every pack older than 6 days. That leaves *every* snapshot, including the ones still locked, unreadable: the locked recent packs depend on the deleted old ones, and without `keys/` the repository cannot be opened at all.
+- "Nothing can be destroyed from the server inside the lock" is true only for the newest 6 days of uploads, and those are useless alone.
+- On compliance versus governance: in compliance mode, `bypassGovernance` makes no difference; nobody can delete a version *during* its retention. The flaw is what happens *after* the retention ends, not during it.
+- The GO-LIVE "verify" step runs `forget --prune` on a fresh snapshot. All its files are still inside their 6 days, so the check will pass and give false assurance.
+- On restic itself, the docs' starting point is right. `backup` takes a non-exclusive lock and deletes it at the end, so a key without delete rights leaves stale locks. I did not check this against a real bucket.
+
+Status: confirmed by reasoning from how B2 retention and restic's storage layout work. No real bucket was used.
+
+Fix (pick one):
+
+1. **`rest-server --append-only`** on a machine the server cannot log into. It refuses deletes except for lock files, which is exactly restic's need. This is the documented fallback; make it the primary design.
+2. **A second, owner-controlled copy.** B2 bucket replication, or an owner-run `restic copy`, into a bucket whose keys never touch the server.
+3. **Keep Object Lock, but extend retention regularly from the owner's machine** (`writeFileRetentions` on the owner's key only). Extend every object still referenced by a kept snapshot (all packs plus `config` and `keys/`) beyond the next extension run. This is fiddly and easy to get wrong.
+
+Whichever you pick, change the GO-LIVE check. Try deleting a version *older than the retention period* using the server's key, and confirm the repository still opens.
+
+**Q3 (Low). One address can still be locked out for everyone by four households.**
+
+Where: `extras.rs`.
+
+What goes wrong: `rcptall:` allows 10 codes a day to one address, and each household may send 3. Four throwaway trial households (12 codes) use up a stranger's or a customer's daily total. The victim then cannot add their own address until the next UTC day. The trial share (`daily_code_mail_trial = 500`) caps how widely this can be done, at about 160 addresses a day.
+
+Fix: exempt the address of the household's own account e-mail from `rcptall`, or count `rcptall` only for households older than a day. Alternatively, accept and document it.
+
+**Q4 (Low). "Trust this server's page again" is offered for any genuine older release, with a generic confirmation.**
+
+Where: `Hosting.svelte:186-205`, `hosting_page_trust_again`.
+
+What goes wrong:
+
+- The party that benefits from a rollback is the operator, the very party the check is meant to watch.
+- Only genuine releases can be re-trusted: the app's own page, or one signed by a trusted key. A modified page stays refused. So the worst case is rolling back to an old, signed page with a known flaw.
+- The confirmation does not say which release the server serves, which one was seen before, or that support will never ask for this.
+
+A support e-mail saying "please click Trust again after our restore" would work on most people.
+
+Fix:
+
+- Show both release numbers in the confirmation, and add "Housewright support will never ask you to do this".
+- Refuse a reset to a release older than the app's own `PAGE_RELEASE`. A restore should never need it.
+- Optionally, require the reset on each device separately, which it already is, and record it in the activity log.
+
+Also noted: `confirm()` in the Tauri Android webview needs the webview's JavaScript dialog support. Other screens already use it, so this is not new, but it is untested here.
+
+### Verdict (pass 3)
+
+**Ship after fixes.**
+
+Fixed: P1, P3 and P4. P6 is fixed apart from Q4. P2 is fixed for lockout but has a new mail flood (Q1).
+
+Before go-live:
+
+- **Q1:** add mailbox and wider-prefix mail ceilings.
+- **Q2:** the backup design must change. Use append-only rest-server, or an owner-controlled copy. The current Object Lock setup gives a compromised server a way to destroy every backup after 6 days.
+
+Q3 and Q4 are small.
+
+## Fixes (pass 3)
+
+The decisions are D-230 and D-231 in `docs/DECISIONS.md`. Tests named without a path are in `crates/sync/tests/hosted.rs`.
+
+### Q1. Sign-in mail ceilings
+
+**Fix.** Sign-in e-mails now have four caps:
+
+- **Per network and mailbox:** each network may send at most 4 e-mails an hour to one mailbox. A network is an IPv6 /48 or an IPv4 /24 (`limit::network_key`).
+- **Per mailbox, from everyone together:** 10 an hour and 30 a UTC day.
+- **Service-wide:** `daily_signin_mail`, 50,000 a day. Reaching it logs one `ALERT` line a day.
+
+Past any cap, the link is still made without mail, and the answer looks the same. The app says to use an earlier e-mail's link or code, or to try again in an hour.
+
+Link slots stay per source (an IPv4 address or an IPv6 /64), so nobody can cancel anyone else's link. SECURITY.md describes the remaining trade-off: during a flood a person waits for the hour to turn, while their sessions keep working and cancelling stays possible through Paddle's portal or support.
+
+**Test.** `a_network_of_sources_cannot_flood_a_mailbox`, the reviewer's q4b scenario: 2,000 /64s in one /48, 5 starts each.
+
+- Every start gets the same answer.
+- The person's link from before the flood still works during it.
+- The mailbox gets at most 10 e-mails in the hour and at most 30 in a day.
+- After the hour turns, the person gets a fresh link and signs in.
+
+`limit::tests::network_keys` covers the network keys.
+
+### Q2. Backups out of the server's reach
+
+**Fix.** Replaced by D-230. The server keeps a normal working repository in Backblaze account 1, and prunes it itself. **B2 cross-account replication** copies every file into a bucket in a separate account 2 that only the owner can sign in to.
+
+- Account 2 has Object Lock (30 days, compliance) and keeps all versions.
+- No account-2 key ever goes on the server.
+
+This was chosen as the simplest for a non-programmer owner: it is set up once in the web console, and nothing has to keep running. GO-LIVE documents two alternatives: a weekly `restic copy` from the owner's computer, or `rest-server --append-only` on a second machine.
+
+GO-LIVE step 9 now has the real check, marked as required before go-live:
+
+1. Using the server's key, permanently delete `config`, `keys/`, and a pack version older than the 30-day retention.
+2. Confirm the working repository no longer opens.
+3. Restore from account 2 using only account 2's key.
+4. Note whether hide markers were replicated.
+
+The backup unit and `backup.env.example` are updated, and the privacy draft now mentions the second copy.
+
+**Test.** None in code: this is a deployment design, and no external services were allowed.
+
+### Q3. The account's own address
+
+**Fix.** The paying account's own sign-in address is exempt from the per-address total (`rcptall`), so other households cannot use it up for its owner. A stranger's address can still be held for a day by several households. That is bounded by the trial share, and is accepted and documented (D-231).
+
+**Test.** `the_accounts_own_address_cannot_be_used_up_by_others`.
+
+### Q4. "Trust again"
+
+**Fix.**
+
+- `PageCheck` now carries `served_release` and `seen_release`.
+- The notice and the confirmation show both numbers, and say "Housewright support will never ask you to do this".
+- `hosting_page_trust_again` sets this server's minimum only down to the release being served.
+- It refuses when the page is not rolled back, and it refuses anything below the app's own `PAGE_RELEASE` (`trust_again_min`).
+- It still needs doing per device. It is not recorded in the activity log.
+
+**Tests.**
+
+- `crates/api/src/hosting.rs`: `trusting_a_page_again_never_goes_below_the_apps_own_release`.
+- `app/src/screens/Extras.test.ts`, "Tenant page rollback": the numbers and the warning in the confirmation.

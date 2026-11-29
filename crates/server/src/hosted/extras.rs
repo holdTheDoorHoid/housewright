@@ -403,9 +403,21 @@ pub async fn add_destination(
                 let checks: Vec<(String, u32, &'static str)> = {
                     let mut v = vec![
                         (format!("rcpt:{addr}:{}", p.r#ref), lim.codes_per_recipient_day, "That address has been sent as many codes from this household as it can get today. Try again tomorrow."),
-                        (format!("rcptall:{addr}"), lim.codes_per_address_day, "That address has been sent as many codes as it can get today. Try again tomorrow."),
                         (format!("adds:{}", p.r#ref), lim.adds_per_household_day, "This household has added as many reminder addresses as it can today. Try again tomorrow."),
                     ];
+                    // The address-wide total, except for the paying
+                    // account's own sign-in address: other households
+                    // cannot use it up for its owner (review pass 3, Q3).
+                    let own: Option<String> = conn
+                        .query_row(
+                            "SELECT a.email FROM accounts a JOIN households hh ON hh.account = a.id WHERE hh.ref = ?1",
+                            [&p.r#ref],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if !(req.channel == "email" && own.as_deref() == Some(a.as_str())) {
+                        v.push((format!("rcptall:{addr}"), lim.codes_per_address_day, "That address has been sent as many codes as it can get today. Try again tomorrow."));
+                    }
                     if req.channel == "email" {
                         if !paid(&p) {
                             v.push(("svc:code_mail_trial".into(), lim.daily_code_mail_trial, "Housewright hosting has sent as many codes as it can today. Please try again tomorrow."));

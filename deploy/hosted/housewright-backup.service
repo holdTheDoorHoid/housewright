@@ -2,12 +2,11 @@
 # of the databases (taken while the server runs) and the encrypted files,
 # encrypted again by restic.
 #
-# Nothing here can destroy a backup (review L5, pass 2 P5): this unit
-# never runs `forget` or `prune`, and the bucket's Object Lock keeps every
-# version for 6 days whatever this machine's key does (it can delete only
-# restic's lock files and hide, not remove, versions). Old snapshots are
-# pruned from the owner's own machine (docs/GO-LIVE.md, "Pruning
-# backups"). Verify with one real backup run before go-live.
+# This machine can destroy its own working bucket; it cannot reach the
+# owner's copy at all (D-230; review pass 3, Q2): B2 cross-account
+# replication copies every file into a second Backblaze account whose keys
+# never come here. Verify with a real run before go-live (docs/GO-LIVE.md,
+# step 9).
 [Unit]
 Description=Housewright hosting backup to Backblaze B2
 After=network-online.target
@@ -23,6 +22,7 @@ LoadCredential=restic-password:/etc/housewright/secrets/restic-password
 ExecStartPre=/usr/bin/rm -rf /var/backups/housewright/snapshot
 ExecStartPre=/usr/local/bin/housewright-server snapshot --data-dir /var/lib/housewright --out /var/backups/housewright/snapshot
 ExecStart=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password backup --tag housewright /var/backups/housewright/snapshot /var/lib/housewright/blobs
+ExecStartPost=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
 ExecStartPost=/usr/bin/rm -rf /var/backups/housewright/snapshot
 Nice=10
 IOSchedulingClass=idle

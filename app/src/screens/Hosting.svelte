@@ -187,9 +187,13 @@
   // Review pass 2, P6: an older genuine page pauses links on this server
   // only; the person can trust it again, after a confirmation.
   async function trustAgain() {
+    const pc = hs?.page_check;
     if (
+      !pc ||
       !confirm(
-        "Trust this server's tenant page again? Only do this if you know the server was restored or its releases were renumbered. The page is still checked against a genuine release.",
+        `This server now serves tenant page release ${pc.served_release}, but this device has already seen release ${pc.seen_release} from it. ` +
+          'Trusting it again lets new links use the older page. Housewright support will never ask you to do this. ' +
+          'Only continue if you restored this server yourself, or know its releases were renumbered.',
       )
     )
       return;
@@ -239,7 +243,10 @@
           The tenant page on this server is a genuine release, but older than one this device has already seen
           from it. New report and job links are paused; links you already gave out keep working.
         </p>
-        <p class="small muted">If the server was restored from a backup, or its releases were renumbered on purpose, you can trust its page again.</p>
+        <p class="small muted" data-testid="page-releases">
+          This server serves release {hs.page_check.served_release}; this device has seen release {hs.page_check.seen_release}.
+          If you restored this server yourself, you can trust its page again. Housewright support will never ask you to do this.
+        </p>
         <button onclick={trustAgain} disabled={busy}>Trust this server's page again</button>
       </div>
     {:else if hs.page_check}
@@ -330,7 +337,8 @@
   {:else if matchNumber}
     <p>We sent a sign-in link to <strong>{email}</strong>. Open it on any device, and type this number on the page it opens:</p>
     <p class="match" data-testid="match-number">{matchNumber}</p>
-    <p class="small muted">The number is only here, never in the e-mail: typing it proves the sign-in is yours. Or type the code from the e-mail:</p>
+    <p class="small muted">The number is only here, never in the e-mail: typing it proves the sign-in is yours. Or type the code from the e-mail.</p>
+    <p class="small muted">If no new e-mail arrives, use the link or code from an earlier one from us (each works for 15 minutes), or try again in an hour.</p>
     <form onsubmit={(e) => { e.preventDefault(); check(code); }}>
       <label for="code">Code from the e-mail</label>
       <input id="code" bind:value={code} autocomplete="one-time-code" />
