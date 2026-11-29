@@ -15,6 +15,7 @@
   import Today from './screens/Today.svelte';
   import TaskDetail from './screens/TaskDetail.svelte';
   import Things from './screens/Things.svelte';
+  import ImportHistory from './screens/ImportHistory.svelte';
   import Thing from './screens/Thing.svelte';
   import AddThing from './screens/AddThing.svelte';
   import History from './screens/History.svelte';
@@ -136,7 +137,7 @@
         ? 'things'
         : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping', 'portfolio', 'properties', 'links', 'joblink', 'reports', 'report', 'inspections', 'inspection'].includes(app.route.name)
           ? 'home'
-          : app.route.name === 'sync' || app.route.name === 'extras' || app.route.name === 'home-assistant'
+          : app.route.name === 'sync' || app.route.name === 'extras' || app.route.name === 'home-assistant' || app.route.name === 'import-history'
             ? 'settings'
             : app.route.name,
   );
@@ -172,6 +173,7 @@
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />
     {:else if app.route.name === 'settings'}<Settings />
+    {:else if app.route.name === 'import-history'}<ImportHistory />
     {:else if app.route.name === 'sync'}<Sync />
     {:else if app.route.name === 'extras'}<Extras />
     {:else if app.route.name === 'home-assistant'}<HomeAssistant />

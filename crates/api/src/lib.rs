@@ -13,6 +13,7 @@ mod alerts;
 mod binder;
 mod contractors;
 mod dto;
+mod history;
 mod hosting;
 mod insurance;
 mod inventory;
@@ -94,6 +95,8 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "history_import_preview",
+    "history_import",
     "attachments",
     "delete_attachment",
     "update_item",
@@ -492,6 +495,7 @@ impl Api {
                 let a: AnswerArgs = args(a)?;
                 ok(self.answer_suggestion(a)?)
             }
+            "history_import_preview" | "history_import" => self.history_call(cmd, a),
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,
                 None => match self.binder_call(other, a.clone()) {

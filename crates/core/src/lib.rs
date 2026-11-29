@@ -15,6 +15,7 @@ pub mod error;
 pub mod export;
 pub mod facts;
 pub mod fields;
+pub mod history_import;
 pub mod hlc;
 pub mod ids;
 pub mod inventory;

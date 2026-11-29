@@ -3158,6 +3158,23 @@ only (0600), does not replace an existing file without `--force`, never
 follows a symbolic link, and says the file holds sensitive values in plain
 text.
 
+## Bringing old records in (2026-11-29)
+
+**D-318 Old records from a spreadsheet (Proposed).** From the feature
+review (the DIY veteran's notebook, the inspector's "back-fill past work",
+the self-hoster's spreadsheet). A CSV with a header row naming at least a
+date column and a what column (Thing, Cost and any other column optional;
+the other columns go into the note as "Header: value"). Dates as people
+write them (2026-03-14, 3/14/2026 in US order, 2009-06, March 2009, 1998).
+Each row becomes a completion of a matching task on that date (title
+matched without case or small words, the named thing's tasks first), with
+its cost; otherwise a note dated that day on the thing, or on the house.
+The person sees every row's outcome first; nothing is written until they
+say so, in one batch. The same file imported again records nothing twice
+(same task and day, or the same note text). At most 5,000 rows and 2 MB.
+A completion dated in the past counts like any other (D-54): it becomes
+the last time done only if it is later than what is recorded.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
