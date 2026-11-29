@@ -525,3 +525,109 @@ fn co9_far_future_completion_does_not_count() {
     let soon = now + jiff::SignedDuration::from_hours(1);
     assert!(input(&[soon]).last_done.is_some());
 }
+
+/// CO-12: plan records from another device with points far out of range
+/// (which the editor never writes) are held to the editor's limits when
+/// the plan is read, so drawing it, finding rooms and adding up areas
+/// work instead of overflowing.
+#[test]
+fn co12_out_of_range_plan_records_are_dropped_or_clamped_when_read() {
+    use housewright_core::ids::*;
+    let (mut s, _) = household_store();
+    let property = PropertyId::new();
+    let floor = Floor {
+        id: FloorId::new(),
+        property,
+        name: "Ground".into(),
+        level: 0,
+        background: None,
+    };
+    s.put(&floor).unwrap();
+    let fid = floor.id.to_string();
+    let wall = Wall {
+        id: WallId::new(),
+        floor: floor.id,
+        a: Point::new(0, 0),
+        b: Point::new(4000, 0),
+        thickness: None,
+    };
+    s.put(&wall).unwrap();
+    let far = json!({"x": i64::MAX, "y": i64::MIN});
+    let bad_wall = uuid::Uuid::now_v7().to_string();
+    let room = uuid::Uuid::now_v7().to_string();
+    let pin = uuid::Uuid::now_v7().to_string();
+    let label = uuid::Uuid::now_v7().to_string();
+    let opening = uuid::Uuid::now_v7().to_string();
+    let mut ops = vec![
+        remote(
+            EntityKind::Floor,
+            &fid,
+            "background",
+            json!({
+            "attachment": uuid::Uuid::now_v7().to_string(), "at": far, "width": i64::MAX, "opacity": 250}),
+        ),
+        remote(
+            EntityKind::Wall,
+            &wall.id.to_string(),
+            "thickness",
+            json!(i64::MAX),
+        ),
+    ];
+    for (k, v) in [
+        ("id", json!(bad_wall)),
+        ("floor", json!(fid)),
+        ("a", far.clone()),
+        ("b", json!({"x": 0, "y": 0})),
+    ] {
+        ops.push(remote(EntityKind::Wall, &bad_wall, k, v));
+    }
+    for (k, v) in [
+        ("id", json!(room)),
+        ("property", json!(property)),
+        ("floor", json!(fid)),
+        ("name", json!("Huge")),
+        ("outline", json!([{"x": 0, "y": 0}, far, {"x": 0, "y": 5}])),
+    ] {
+        ops.push(remote(EntityKind::Room, &room, k, v));
+    }
+    for (k, v) in [
+        ("id", json!(pin)),
+        ("floor", json!(fid)),
+        ("at", far.clone()),
+    ] {
+        ops.push(remote(EntityKind::PlanPin, &pin, k, v));
+    }
+    for (k, v) in [
+        ("id", json!(label)),
+        ("floor", json!(fid)),
+        ("at", far.clone()),
+        ("text", json!("x")),
+    ] {
+        ops.push(remote(EntityKind::PlanLabel, &label, k, v));
+    }
+    for (k, v) in [
+        ("id", json!(opening)),
+        ("floor", json!(fid)),
+        ("wall", json!(wall.id)),
+        ("kind", json!("door")),
+        ("offset", json!(i64::MIN)),
+        ("width", json!(i64::MAX)),
+    ] {
+        ops.push(remote(EntityKind::Opening, &opening, k, v));
+    }
+    let r = s.apply_synced_ops(&ops, NOW_MS).unwrap();
+    assert_eq!(r.rejected, 0);
+
+    let plan = s.floor_plan(floor.id).unwrap();
+    assert_eq!(plan.walls.len(), 1);
+    assert_eq!(plan.walls[0].thickness(), 2000);
+    assert!(plan.floor.background.is_none());
+    assert_eq!(plan.rooms.len(), 1);
+    assert!(plan.rooms[0].outline.is_none());
+    assert!(plan.pins.is_empty() && plan.labels.is_empty());
+    assert_eq!(plan.openings.len(), 1);
+    assert_eq!((plan.openings[0].offset, plan.openings[0].width), (0, 4000));
+    assert!(plan.unnamed_spaces().is_empty());
+    assert_eq!(plan.total_area_mm2(), 0.0);
+    let _ = plan.corners();
+}

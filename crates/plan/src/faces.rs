@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::geom::{Point, on_segment, orient, twice_signed_area};
+use crate::geom::{Point, in_range, on_segment, orient, twice_signed_area};
 
 /// The most walls [`faces`] looks at: a large house has a few hundred.
 /// At this many, splitting takes a few million cheap checks.
@@ -28,6 +28,13 @@ pub fn faces(walls: &[(Point, Point)]) -> Vec<Vec<Point>> {
     if walls.len() > MAX_FACE_WALLS {
         return Vec::new();
     }
+    // Walls out of range (which the editor never writes) are left out:
+    // the arithmetic below assumes points within a kilometre (CO-12).
+    let walls: Vec<(Point, Point)> = walls
+        .iter()
+        .copied()
+        .filter(|(a, b)| a != b && in_range(*a) && in_range(*b))
+        .collect();
     // 1. Segments, split where another wall's end lies on them (T joints).
     let ends: BTreeSet<Point> = walls
         .iter()
