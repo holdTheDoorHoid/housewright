@@ -84,8 +84,8 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
   await expect(due).toHaveCount(before - 1);
 
   // Add a thing from a template still works, with start small.
-  await page.getByRole('link', { name: 'Things', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Things', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'House', level: 1 })).toBeVisible();
   await page.getByRole('link', { name: 'Add a thing' }).first().click();
   await page.getByLabel('What is it?').fill('refrig');
   await page.getByRole('button', { name: /Refrigerator/i }).click();
@@ -96,7 +96,7 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
   await expect(page.getByRole('status')).toContainText(/Switched on \d+ tasks/);
 
   // Task detail shows why and steps.
-  await page.getByRole('link', { name: 'Things', exact: true }).click();
+  await page.getByRole('link', { name: 'House', exact: true }).click();
   await page.getByRole('link', { name: /^Smoke alarms/ }).click();
   await expect(page.getByRole('heading', { name: 'Smoke alarms', level: 1 })).toBeVisible();
   await page.getByRole('link', { name: /^Test the smoke alarm/ }).first().click();
@@ -104,11 +104,13 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
   await expect(page.getByRole('heading', { name: 'Steps' })).toBeVisible();
 
   // History records the Done.
-  await page.getByRole('link', { name: 'History', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: /^Activity/ }).click();
   await expect(page.getByTestId('history')).toContainText(`marked '${title}' done`);
 
   // Redo the home questions only adds.
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: 'Reminders, calendar and settings' }).click();
   await page.getByRole('link', { name: 'Redo the home questions' }).click();
   await expect(page.getByRole('button', { name: 'A house', exact: true })).toHaveAttribute('aria-pressed', 'true');
   for (let i = 1; i <= 6; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
@@ -129,9 +131,11 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
 
   // Data survives a reload (OPFS).
   await page.reload();
-  await page.getByRole('link', { name: 'History', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: /^Activity/ }).click();
   await expect(page.getByTestId('history')).toContainText(`marked '${title}' done`);
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name: 'Reminders, calendar and settings' }).click();
   await expect(page.getByText('in this browser only, in its private storage', { exact: false })).toBeVisible();
 
   expect(errors).toEqual([]);

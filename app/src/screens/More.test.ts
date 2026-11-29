@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/svelte';
-import HomeLinks from './HomeLinks.svelte';
+import More from './More.svelte';
 import { useBackend } from '../lib/api';
 import { FakeBackend } from '../lib/api/fake';
 import { app } from '../lib/state.svelte';
@@ -8,7 +8,7 @@ import { app } from '../lib/state.svelte';
 const one = { id: 'p1', name: 'Home', time_zone: 'America/New_York' };
 const full = (units: number) => [{ ...one, address: null, units: Array.from({ length: units }, (_, i) => ({ id: `u${i}` })), rooms: [], things: 0, has_profile: true }];
 
-describe('Home shortcuts: start small with features (P3)', () => {
+describe('More: start small with features (P3)', () => {
   beforeEach(() => {
     cleanup();
     try {
@@ -21,7 +21,7 @@ describe('Home shortcuts: start small with features (P3)', () => {
 
   it('keeps tenant tools out of the way for one home with no units, one tap away', async () => {
     useBackend(new FakeBackend({ properties: () => full(0), share_links: () => [], inspections: () => [] }));
-    render(HomeLinks);
+    render(More);
     expect(await screen.findByTestId('show-rentals')).toBeTruthy();
     expect(screen.queryByText('Problem reports')).toBeNull();
     await fireEvent.click(screen.getByTestId('show-rentals'));
@@ -30,7 +30,7 @@ describe('Home shortcuts: start small with features (P3)', () => {
 
   it('shows them once there is a unit to rent out', async () => {
     useBackend(new FakeBackend({ properties: () => full(2), share_links: () => [], inspections: () => [] }));
-    render(HomeLinks);
+    render(More);
     await waitFor(() => expect(screen.getByText('Problem reports')).toBeTruthy());
     expect(screen.queryByTestId('show-rentals')).toBeNull();
   });
