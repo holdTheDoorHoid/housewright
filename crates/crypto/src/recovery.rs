@@ -47,6 +47,11 @@ fn checksum(key: &[u8; KEY_LEN]) -> String {
 pub struct Anchor {
     /// Hash of the genesis roster (hex).
     pub genesis: String,
+    /// The id of the household record a restoring device adopts (review
+    /// finding CO-1). Absent in anchors sealed before it was added; the
+    /// restoring device then falls back to choosing by merge order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub household: Option<String>,
 }
 
 impl RecoveryKey {
@@ -176,6 +181,7 @@ mod tests {
         let s = SpaceId::random().unwrap();
         let a = Anchor {
             genesis: "ab".repeat(32),
+            household: Some("0195c0de-0000-7000-8000-000000000001".into()),
         };
         let sealed = k.seal_anchor(s, &a).unwrap();
         assert_eq!(again.open_anchor(s, &sealed).unwrap(), a);
@@ -186,5 +192,27 @@ mod tests {
                 .open_anchor(s, &sealed)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_anchor_sealed_before_the_household_id_still_opens() {
+        let k = RecoveryKey::generate().unwrap();
+        let s = SpaceId::random().unwrap();
+        let old = serde_json::to_vec(&serde_json::json!({"genesis": "cd".repeat(32)})).unwrap();
+        let sealed = seal(
+            &k.anchor_key(),
+            &old,
+            &transcript("housewright/v1/anchor", &[&s.0]),
+        )
+        .unwrap();
+        let a = k.open_anchor(s, &sealed).unwrap();
+        assert_eq!(a.genesis, "cd".repeat(32));
+        assert_eq!(a.household, None);
+        // And an anchor without one is written exactly as before.
+        let plain = Anchor {
+            genesis: "cd".repeat(32),
+            household: None,
+        };
+        assert_eq!(serde_json::to_vec(&plain).unwrap(), old);
     }
 }

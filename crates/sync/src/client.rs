@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use housewright_core::blobs::{BlobStore, is_hash, referenced};
-use housewright_core::ids::MemberId;
+use housewright_core::ids::{HouseholdId, MemberId};
 use housewright_core::model::{Attachment, Member, Role};
 use housewright_core::oplog::{Op, RECORD_FIELD};
 use housewright_core::store::{MAX_CLOCK_AHEAD_MS, Store};
@@ -469,6 +469,7 @@ impl SyncClient {
             space,
             &Anchor {
                 genesis: roster.hash(),
+                household: store.meta("household_id")?,
             },
         )?;
         let req = CreateSpace {
@@ -617,7 +618,14 @@ impl SyncClient {
                 .member
                 .parse()
                 .map_err(|_| SyncError::Invalid("bad member id".into()))?;
-            store.adopt_household(member)?;
+            // The household the invitation (or the recovery key's anchor)
+            // named, when there was one: a second household record
+            // planted by a member cannot steer this device (CO-1).
+            let prefer = store
+                .sync_get(ADOPT_KEY)?
+                .and_then(|h| h.parse::<HouseholdId>().ok());
+            store.adopt_household_preferring(member, prefer)?;
+            store.sync_remove(ADOPT_KEY)?;
         }
         if st.config.role != DeviceRole::Recovery {
             self.push(store, st, report)?;
@@ -2234,7 +2242,13 @@ impl SyncClient {
         next.epoch += 1;
         next.sort();
         let genesis = st.rosters[0].hash();
-        let anchor = recovery.seal_anchor(latest.space, &Anchor { genesis })?;
+        let anchor = recovery.seal_anchor(
+            latest.space,
+            &Anchor {
+                genesis,
+                household: store.meta("household_id")?,
+            },
+        )?;
         self.publish_roster(
             store,
             &mut st,
@@ -2369,9 +2383,17 @@ impl SyncClient {
             },
         };
         st.save(store)?;
+        if let Some(h) = &anchor.household {
+            store.sync_set(ADOPT_KEY, h)?;
+        }
         self.sync(store, blobs)
     }
 }
+
+/// Sync-state key: the household id a joining or restoring device was
+/// told to adopt (from the sealed invitation, or the anchor sealed with the
+/// recovery key), until its first complete pull adopts it.
+pub(crate) const ADOPT_KEY: &str = "adopt_household";
 
 /// A chain head the server reports for this device must not be ahead of
 /// what this device ever numbered (review SY-10).

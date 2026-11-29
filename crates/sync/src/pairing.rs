@@ -159,6 +159,7 @@ impl SyncClient {
             commit: hex(&commitment(&r)),
             household_name: store.household()?.name,
             expires_ms,
+            household: store.meta("household_id")?,
         };
         let sealed = code.seal(
             Part::Offer,
@@ -669,6 +670,12 @@ impl SyncClient {
             },
         };
         st.save(store)?;
+        // The household the inviting device named, for the first sync to
+        // adopt (review finding CO-1). An offer from an older build has
+        // none; the first sync then chooses by merge order, as before.
+        if let Some(h) = &j.offer.household {
+            store.sync_set(crate::client::ADOPT_KEY, h)?;
+        }
         let _ = unhex_array::<16>;
         let _ = &j.label;
         self.sync(store, blobs)
