@@ -104,6 +104,36 @@ marked private, nothing "running low". The bridge's own routes are
 If the to-do entity does not exist (the Shopping list integration is not
 set up), nothing is added and nothing fails.
 
+## What Home Assistant sees
+
+| Entity | State | Attributes |
+|---|---|---|
+| `sensor.<task title>`, one per switched-on task | `ok`, `due_soon`, `due`, `overdue`, `snoozed` or `paused` | `task_id`, `due`, `earliest`, `overdue_after`, `days_until`, `last_done`, `item`, `room`, `owner`, `priority`, `schedule`, `minutes` |
+| `sensor.<household> tasks ready to do` | how many tasks are due or overdue | a count per state, `switched_on`, `next_task`, `next_due` |
+| `button.<task title> mark done` | | press it to mark the task done |
+| `todo.<household> maintenance` | the tasks as a to-do list | checking one off marks it done |
+| `calendar.<household> maintenance` | each task's due window | |
+
+### Events for automations
+
+The integration fires two events on Home Assistant's event bus (D-317), so
+an automation can notify a phone through the companion app, flash a light,
+or anything else:
+
+| Event | When | Data |
+|---|---|---|
+| `housewright_task_due` | a task becomes due or overdue (including one a sensor event has just switched on) | `task_id`, `title`, `state`, `due`, `last_done`, `owner_id`, `owner_name`, `item_name`, `room_name`, `minutes`, `priority` |
+| `housewright_task_done` | a task is marked done, here, in the app or on any other device | the same |
+
+Nothing fires for what was already so when Home Assistant starts. Events
+arrive with the integration's next poll (every minute by default).
+
+The blueprint **Housewright - tell me when one of my house jobs comes due**
+(`blueprints/automation/housewright/notify_when_due.yaml`) sends one
+notification per due task, optionally only for one person's jobs. With it,
+switch on **Home Assistant sends my reminders** in the app's Settings, so
+the app does not remind you as well.
+
 ## Events and meters
 
 | What | How |
