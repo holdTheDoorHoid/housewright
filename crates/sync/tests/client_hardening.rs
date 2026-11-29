@@ -615,3 +615,43 @@ fn a_chain_head_beyond_this_devices_numbers_is_refused() {
     hook(&lab, &mut b, huge_chain_head);
     assert_eq!(b.try_sync().unwrap_err().code(), "invalid");
 }
+
+// -- SY-12: "stop syncing" keeps hosting's security state -------------------
+
+#[test]
+fn stop_syncing_keeps_the_page_floor_and_the_hosted_flag() {
+    let lab = Lab::new("sy12-forget");
+    let mut a = lab.device("ana");
+    a.init("Ana");
+    a.setup();
+    let s = &a.store;
+    s.sync_set("hosting:page_min_release:https://h.example", "7")
+        .unwrap();
+    s.sync_set("hosting:hosted:https://h.example", "1").unwrap();
+    s.sync_set("hosting:consent:dest:abc", "{}").unwrap();
+    s.sync_set("hosting:consent:extra:email_reminders", "1")
+        .unwrap();
+    a.client.forget(&a.store).unwrap();
+    let s = &a.store;
+    assert_eq!(
+        s.sync_get("hosting:page_min_release:https://h.example")
+            .unwrap()
+            .as_deref(),
+        Some("7")
+    );
+    assert_eq!(
+        s.sync_get("hosting:hosted:https://h.example")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    assert!(
+        s.sync_keys("hosting:consent:").unwrap().is_empty(),
+        "consent goes"
+    );
+    assert!(s.sync_get("config").unwrap().is_none(), "sync is off");
+    assert!(
+        s.sync_get("device_secret").unwrap().is_none(),
+        "keys are gone"
+    );
+}

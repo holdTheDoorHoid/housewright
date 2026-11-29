@@ -92,6 +92,9 @@ struct Run {
     held_fetches: u32,
 }
 
+/// Sync-state keys that "stop syncing" keeps (review SY-12).
+const KEPT_THROUGH_FORGET: &[&str] = &["hosting:page_min_release:", "hosting:hosted:"];
+
 /// What one sync did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SyncReport {
@@ -323,10 +326,26 @@ impl SyncClient {
 
     /// "Stop syncing on this device": forget the keys and settings here.
     /// The household's data stays on the device.
+    ///
+    /// Security state about hosting servers survives it (review SY-12):
+    /// the newest tenant page release accepted from each server (so a
+    /// server cannot roll its page back by waiting for "stop syncing"),
+    /// and which servers said they are hosted (sticky, review L1).
+    /// Everything else goes, the reminder consents included.
     pub fn forget(&mut self, store: &Store) -> Result<()> {
         self.invite = None;
         self.join = None;
+        let mut keep = Vec::new();
+        for prefix in KEPT_THROUGH_FORGET {
+            for k in store.sync_keys(prefix)? {
+                if let Some(v) = store.sync_get(&k)? {
+                    keep.push((k, v));
+                }
+            }
+        }
         store.sync_forget()?;
+        let pairs: Vec<(&str, &str)> = keep.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        store.sync_set_many(&pairs)?;
         Ok(())
     }
 
