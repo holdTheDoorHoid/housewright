@@ -181,6 +181,14 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              due_ms INTEGER NOT NULL, title TEXT, sent_ms INTEGER, attempts INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS reminders_due ON reminders(sent_ms, due_ms);
          CREATE INDEX IF NOT EXISTS reminders_destination ON reminders(destination);",
+    )?;
+    // Lookups made on every claim, webhook and checkout (review SV-2 hand-off,
+    // HO-1, HO-4): without them each is a scan of every household.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS households_claim ON households(claim_hash);
+         CREATE INDEX IF NOT EXISTS households_subscription ON households(subscription);
+         CREATE INDEX IF NOT EXISTS households_customer ON households(customer);
+         CREATE INDEX IF NOT EXISTS checkouts_household ON checkouts(household, created_ms);",
     )
 }
 

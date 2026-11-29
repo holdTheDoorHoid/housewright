@@ -494,3 +494,105 @@ fn ho3_daily_send_caps_hold() {
         .unwrap();
     assert_eq!(waiting, 1, "waiting, not marked sent");
 }
+
+// -- HO-4 ----------------------------------------------------------------------
+
+fn customer_of(lab: &Lab, email: &str) -> Option<String> {
+    accounts_db(lab)
+        .query_row(
+            "SELECT h.customer FROM households h JOIN accounts a ON a.id = h.account WHERE a.email = ?1",
+            [email],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Someone pays from their own trial but types a victim's address at the
+/// checkout, and the payment service files it under the victim's
+/// customer: the payer's household keeps its own customer, and its
+/// billing page is never the victim's.
+#[test]
+fn ho4_an_event_cannot_hand_a_household_someone_elses_customer() {
+    let lab = Lab::hosted("ho4", |_| {});
+    let (mut a, sa) = hosted_household(&lab, "Vic", "vic@example.org");
+    let txn_a = checkout_ref(&lab, &mut a, &sa, "month");
+    let ca = customer_of(&lab, "vic@example.org").expect("made at the first checkout");
+    let e = sub_event(
+        "evt_ho4_a",
+        "subscription.created",
+        sub_data(
+            "sub_vic",
+            Some(&txn_a),
+            &ca,
+            "active",
+            "2027-01-15T10:00:00Z",
+        ),
+        "2027-01-15T10:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    let (mut b, sb) = hosted_household(&lab, "Mal", "mal@example.org");
+    let txn_b = checkout_ref(&lab, &mut b, &sb, "month");
+    let cb = customer_of(&lab, "mal@example.org").unwrap();
+    assert_ne!(ca, cb);
+    // Every checkout named the household's own customer.
+    let e = sub_event(
+        "evt_ho4_b",
+        "subscription.created",
+        sub_data(
+            "sub_mal",
+            Some(&txn_b),
+            &ca,
+            "active",
+            "2027-01-15T11:00:00Z",
+        ),
+        "2027-01-15T11:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(plan_state(&lab, "mal@example.org"), "active");
+    assert_eq!(
+        customer_of(&lab, "mal@example.org").as_deref(),
+        Some(cb.as_str())
+    );
+    let flags: i64 = accounts_db(&lab)
+        .query_row(
+            "SELECT COUNT(*) FROM billing_flags WHERE subscription = 'sub_mal'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(flags >= 1);
+    // "Manage billing": the household's own customer and subscription.
+    b.client.billing_portal(URL, &sb).unwrap();
+    let p = lab
+        .outbox()
+        .items()
+        .into_iter()
+        .rev()
+        .find(|i| i.kind == "billing" && i.subject == "portal")
+        .unwrap();
+    assert_eq!(p.to, cb);
+    assert_eq!(p.text, "sub_mal");
+    // A household with no customer yet is never given another's.
+    let (_c, _) = hosted_household(&lab, "Cy", "cy@example.org");
+    let cref = household_ref(&lab, "cy@example.org");
+    accounts_db(&lab)
+        .execute(
+            "INSERT INTO checkouts (id, household, what, created_ms) VALUES ('txn_cy', ?1, 'month', 0)",
+            [&cref],
+        )
+        .unwrap();
+    let e = sub_event(
+        "evt_ho4_c",
+        "subscription.created",
+        sub_data(
+            "sub_cy",
+            Some("txn_cy"),
+            &ca,
+            "active",
+            "2027-01-15T12:00:00Z",
+        ),
+        "2027-01-15T12:00:00Z",
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(customer_of(&lab, "cy@example.org"), None);
+}

@@ -655,13 +655,36 @@ pub async fn checkout(
             "texts" | "labels" => {}
             _ => return Err(ApiErr::bad("unknown plan")),
         }
+        // The household's customer at the payment service is made by the
+        // server, from the account's verified address, and named on every
+        // checkout (review HO-4): the payer never types an address there
+        // that could be matched to someone else's customer.
+        let customer = match &p.customer {
+            Some(c) => c.clone(),
+            None => {
+                let c = h.providers.billing.customer(&a.email).map_err(provider_err)?;
+                let conn = h.db();
+                conn.execute(
+                    "UPDATE households SET customer = ?2 WHERE ref = ?1 AND customer IS NULL",
+                    params![p.r#ref, c],
+                )?;
+                // Whatever is stored now (a concurrent checkout may have
+                // stored it first).
+                conn.query_row(
+                    "SELECT customer FROM households WHERE ref = ?1",
+                    [&p.r#ref],
+                    |r| r.get::<_, Option<String>>(0),
+                )?
+                .unwrap_or(c)
+            }
+        };
         let c = h
             .providers
             .billing
             .checkout(&CheckoutParams {
                 household: &p.r#ref,
                 what: &req.plan,
-                customer: p.customer.as_deref(),
+                customer: Some(&customer),
                 email: &a.email,
             })
             .map_err(provider_err)?;
@@ -715,13 +738,15 @@ pub async fn portal(State(s): State<AppState>, headers: HeaderMap) -> R<Json<Ope
         let h = hosted(&s)?;
         let a = account_of(&s, &headers)?;
         let p = need_plan(h, &a)?;
-        let customer = p.customer.ok_or_else(|| {
-            ApiErr::conflict("There is nothing to manage yet: no payment has been made.")
-        })?;
+        let (Some(customer), Some(sub)) = (p.customer, p.subscription) else {
+            return Err(ApiErr::conflict(
+                "There is nothing to manage yet: no plan has been paid for.",
+            ));
+        };
         let url = h
             .providers
             .billing
-            .portal(&customer, p.subscription.as_deref())
+            .portal(&customer, &sub)
             .map_err(provider_err)?;
         Ok(Json(OpenUrl { url }))
     })
@@ -1044,8 +1069,10 @@ pub(crate) fn apply_event(
                     (Some(p), Some(period)) => {
                         if ev.occurred_ms >= p.last_event_ms {
                             let household = &p.r#ref;
+                            let customer =
+                                customer_to_keep(&tx, now, &p, customer.as_deref(), subscription)?;
                             tx.execute(
-                                "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
+                                "UPDATE households SET subscription = ?2, customer = COALESCE(customer, ?3),
                                      period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
                                  WHERE ref = ?1",
                                 params![
@@ -1127,6 +1154,52 @@ pub(crate) fn apply_event(
         eprintln!("housewright-server: warning e-mail failed: {e}");
     }
     Ok(())
+}
+
+/// The customer an event may record for a household (review HO-4): a
+/// household keeps the customer the server made for it; an event naming
+/// another is flagged and never replaces it, and a customer another
+/// household already has is never given to this one.
+fn customer_to_keep(
+    tx: &rusqlite::Connection,
+    now: u64,
+    p: &Plan,
+    named: Option<&str>,
+    subscription: &String,
+) -> rusqlite::Result<Option<String>> {
+    let Some(named) = named else {
+        return Ok(None);
+    };
+    match &p.customer {
+        Some(c) if c == named => Ok(None),
+        Some(_) => {
+            flag(
+                tx,
+                now,
+                Some(subscription),
+                "the payment service names another customer for this household's subscription; the household's own customer was kept (someone may have typed another person's address at the checkout)",
+            )?;
+            Ok(None)
+        }
+        None => {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM households WHERE customer = ?1 AND ref != ?2)",
+                params![named, p.r#ref],
+                |r| r.get(0),
+            )?;
+            if taken {
+                flag(
+                    tx,
+                    now,
+                    Some(subscription),
+                    "the payment service names another household's customer; not recorded",
+                )?;
+                Ok(None)
+            } else {
+                Ok(Some(named.to_string()))
+            }
+        }
+    }
 }
 
 /// Checkouts for a plan that are this young are checked once a day (review

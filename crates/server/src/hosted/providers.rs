@@ -140,8 +140,15 @@ pub trait Billing: Send + Sync {
     /// (`active`, `past_due`, `canceled`, `paused`, ...), for when the
     /// server's record may be stale (review L3).
     fn subscription_status(&self, subscription: &str) -> Result<String, String>;
-    /// An address for the customer's own billing page (cards, invoices).
-    fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String>;
+    /// The payment service's customer for this account's verified e-mail
+    /// address, made if there is none (review HO-4). Every checkout names
+    /// it, so the person paying never types an address the payment
+    /// service could match to someone else's customer.
+    fn customer(&self, email: &str) -> Result<String, String>;
+    /// An address for the household's own subscription at the payment
+    /// service (its payment method; review HO-4: never the customer's
+    /// whole account page).
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String>;
     /// Cancel at the end of the period, or now (account deletion).
     fn cancel(&self, subscription: &str, now: bool) -> Result<(), String>;
     /// Take back a scheduled cancellation.
@@ -317,6 +324,8 @@ impl Labels for FakeLabels {
 pub struct FakeBook {
     /// Subscription id to (Paddle's `data` object, transaction ids).
     subscriptions: Arc<Mutex<std::collections::HashMap<String, (Value, Vec<String>)>>>,
+    /// E-mail address to customer id.
+    customers: Arc<Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl FakeBook {
@@ -336,6 +345,16 @@ impl FakeBook {
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
+    }
+
+    /// The customer for an address, made on first use (as Paddle would).
+    pub fn customer_for(&self, email: &str) -> String {
+        self.customers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(email.to_string())
+            .or_insert_with(|| format!("ctm_test_{}", super::random_hex::<8>()))
+            .clone()
     }
 
     fn of_transaction(&self, txn: &str) -> Option<String> {
@@ -374,6 +393,9 @@ pub struct FakeBilling {
 
 impl Billing for FakeBilling {
     fn checkout(&self, p: &CheckoutParams<'_>) -> Result<Checkout, String> {
+        if p.customer.is_none() {
+            return Err("no customer for this checkout".into());
+        }
         let reference = format!("txn_test_{}", super::random_hex::<12>());
         let mut it = item("billing", p.household, "checkout", p.what, &[]);
         it.reference = reference.clone();
@@ -396,9 +418,14 @@ impl Billing for FakeBilling {
             "active".into()
         })
     }
-    fn portal(&self, customer: &str, _s: Option<&str>) -> Result<String, String> {
+    fn customer(&self, email: &str) -> Result<String, String> {
+        let c = self.book.customer_for(email);
+        self.outbox.push(item("billing", &c, "customer", "", &[]));
+        Ok(c)
+    }
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String> {
         self.outbox
-            .push(item("billing", customer, "portal", "", &[]));
+            .push(item("billing", customer, "portal", subscription, &[]));
         Ok(format!(
             "{}/a/test-checkout#portal",
             self.public_url.trim_end_matches('/')
@@ -771,10 +798,13 @@ impl Billing for Paddle {
             "custom_data": {"household": p.household},
             "collection_mode": "automatic",
         });
-        if let Some(c) = p.customer {
-            body["customer_id"] = json!(c);
+        // Always the household's own customer, made by the server from
+        // the account's verified address (review HO-4).
+        match p.customer {
+            Some(c) => body["customer_id"] = json!(c),
+            None => return Err("no customer for this checkout".into()),
         }
-        let _ = p.email; // Paddle's checkout asks for the e-mail itself.
+        let _ = p.email; // The customer already carries it.
         let v = self.call("POST", "/transactions", body)?;
         let url = v["data"]["checkout"]["url"]
             .as_str()
@@ -806,20 +836,37 @@ impl Billing for Paddle {
             .map(str::to_string)
             .ok_or_else(|| "Paddle gave no status".into())
     }
-    fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String> {
-        let body = match subscription {
-            Some(s) => json!({"subscription_ids": [s]}),
-            None => json!({}),
-        };
+    /// Written from Paddle Billing's API reference; never run yet.
+    fn customer(&self, email: &str) -> Result<String, String> {
+        if let Some(v) = self.get(&format!("/customers?email={}", pct(email)))?
+            && let Some(id) = v["data"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|c| c["id"].as_str())
+        {
+            return Ok(id.to_string());
+        }
+        let v = self.call("POST", "/customers", json!({"email": email}))?;
+        v["data"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Paddle gave no customer id".into())
+    }
+    fn portal(&self, customer: &str, subscription: &str) -> Result<String, String> {
         let v = self.call(
             "POST",
             &format!("/customers/{customer}/portal-sessions"),
-            body,
+            json!({"subscription_ids": [subscription]}),
         )?;
-        v["data"]["urls"]["general"]["overview"]
-            .as_str()
+        // The subscription's own page (its payment method), never
+        // `urls.general.overview`, which is the customer's whole account
+        // (review HO-4).
+        v["data"]["urls"]["subscriptions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["id"].as_str() == Some(subscription)))
+            .and_then(|x| x["update_subscription_payment_method"].as_str())
             .map(str::to_string)
-            .ok_or_else(|| "Paddle gave no portal address".into())
+            .ok_or_else(|| "Paddle gave no portal address for this subscription".into())
     }
     fn cancel(&self, subscription: &str, now: bool) -> Result<(), String> {
         self.call(
