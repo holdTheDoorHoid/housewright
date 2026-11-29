@@ -57,13 +57,15 @@ screenshot names are in the Phase 10 notes of [ROADMAP.md](ROADMAP.md).
    Enrolling as an individual instead would put the owner's personal name
    on the store page, which D-203 rules out.
 2. **The team id.** After enrolment, the 10-character team id goes into
-   the repository secret `APPLE_DEVELOPMENT_TEAM` (or
+   the `release` environment's secret `APPLE_DEVELOPMENT_TEAM` (see "Where the
+   signing secrets live" below; or
    `bundle.iOS.developmentTeam` in `tauri.conf.json`; docs call it
    `{{APPLE_TEAM_ID}}`). Nothing is committed until then.
 3. **Signing certificates and provisioning** (one of the routes in "Signing
    and shipping from CI" below).
 4. **An App Store Connect API key** for CI (App Store Connect, Users and
-   Access, Integrations), stored as repository secrets.
+   Access, Integrations), with the lowest role that can upload builds,
+   stored as secrets of the `release` environment (not repository secrets).
 5. **APNs keys**, only if Q-59 says push is wanted. Not needed for
    reminders.
 6. **TestFlight**: an internal testing group with the owner's Apple ID;
@@ -88,6 +90,30 @@ screenshot names are in the Phase 10 notes of [ROADMAP.md](ROADMAP.md).
 Everything below runs on GitHub's macOS runner. The owner needs only a web
 browser for Apple's sites. Draft; nothing is set up.
 
+### Where the signing secrets live (security review CI-5, 2026-11-29)
+
+An earlier version of this draft put the signing secrets in the repository's
+ordinary secrets and let any tag or branch release. That would let anyone who
+can change a workflow, or move a tag, sign and upload a build as the business.
+Instead (D-302, Proposed; the owner's yes is Q-65):
+
+- Make a GitHub **environment** named `release` (Settings, Environments, New
+  environment). Tick "Required reviewers" and add yourself (if "Prevent
+  self-review" is on, turn it off while you are the only maintainer). Under
+  "Deployment branches and tags" choose "Selected branches and tags" and add the
+  tag pattern `v*`. Put every Apple secret below in **this environment**, not in
+  "Repository secrets". A job can read them only by naming
+  `environment: release`, and then waits for your approval click.
+- Protect the `v*` tags too (a tag ruleset that restricts updates and
+  deletions, GO-LIVE.md step 13b), so only a tag nobody can move may release.
+  Releases are made only from protected `v*` tags.
+- The App Store Connect API key gets the lowest role that can upload builds
+  (App Manager, as in step 4 below, or lower if Apple allows), and prefer route
+  A (cloud-managed signing) so no certificate is stored at all.
+- The release job uses only actions pinned to a full commit (as `ci.yml`
+  does), no cache restore, exact tool versions, publishes the SHA-256 of each
+  artifact and adds a build provenance attestation.
+
 ### Once
 
 1. Enrol (above). Accept the agreements in App Store Connect, including
@@ -105,8 +131,9 @@ browser for Apple's sites. Draft; nothing is set up.
    to upload builds and use cloud-managed signing; **Admin** only if the
    cloud signing below refuses App Manager). Download the `.p8` once (it
    cannot be downloaded again); note the Key ID and the Issuer ID.
-5. **Repository secrets** (GitHub, Settings, Secrets and variables,
-   Actions; the owner adds them):
+5. **Secrets of the `release` environment** (GitHub, Settings, Environments,
+   `release`, Environment secrets; the owner adds them; approval required for
+   every job that reads them):
    - `APPLE_API_ISSUER`: the Issuer ID
    - `APPLE_API_KEY`: the Key ID
    - `APPLE_API_KEY_P8`: the `.p8` file's contents, base64
@@ -152,14 +179,15 @@ permissions:
 jobs:
   testflight:
     runs-on: macos-latest
-    environment: app-store   # a protected environment: the owner approves each run
+    environment: release     # the protected environment: the owner approves each run
     steps:
+      # In the real file every `uses:` is pinned to a full commit, as in ci.yml.
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable   # pin to the exact Rust version ci.yml uses
         with:
           targets: aarch64-apple-ios
           components: llvm-tools
-      - run: cargo install tauri-cli --version "~2.12" --locked
+      - run: cargo install tauri-cli --version "=2.12.6" --locked
       - run: brew install xcodegen libimobiledevice
       - uses: actions/setup-node@v4
         with:
@@ -191,6 +219,26 @@ jobs:
             --file app/src-tauri/gen/apple/build/arm64/Housewright.ipa \
             --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
 ```
+
+### Checks before the first store release (SH-11, SH-12)
+
+- `gen/apple/ExportOptions.plist`: the method must be `app-store` (it is
+  `debugging` today).
+- Declare `ITSAppUsesNonExemptEncryption` in `Info.ios.plist`. The app uses
+  standard HTTPS and its own end-to-end encryption; the export answer is the
+  owner's, with the lawyer (Q-60).
+- Fill `PrivacyInfo.xcprivacy` (see the draft below).
+- On the finished release build, Safari's Develop menu must **not** list the
+  app's web view (web inspection off, `isInspectable` false).
+- Smoke test on a real iPhone: open a binder PDF in Quick Look, share a backup,
+  open a contractor's website; the recovery-key screen must show a plain cover
+  in the app switcher (iOS cannot block a screenshot); with "Hide reminder
+  details on the lock screen" on, reminders say only "A reminder is due"
+  (everywhere, because iOS cannot hide text on the lock screen only); and the
+  phone-backup question (Q-57) is answered.
+- None of the Swift added by the security review (the shared-folder checks,
+  the cover view, the hidden-details text) has been compiled yet. CI's `swift
+  test` and iOS build are the first run.
 
 Then, in App Store Connect: the build appears under TestFlight after
 processing (minutes to an hour); add it to the internal group; when ready,
