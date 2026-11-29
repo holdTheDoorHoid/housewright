@@ -15,7 +15,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit as _, Mac};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{CryptoError, Result};
 
@@ -54,8 +54,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// HKDF-SHA256 extract-and-expand to one 32-byte key.
+///
+/// The pseudorandom key from the extract step is wiped here; the HMAC
+/// state that holds it inside `hk` wipes itself when dropped (the `zeroize`
+/// features of `sha2` and `hmac`).
 pub fn derive_key(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
+    let (mut prk, hk) = Hkdf::<Sha256>::extract(Some(salt), ikm);
+    prk[..].zeroize();
     let mut okm = Zeroizing::new([0u8; 32]);
     hk.expand(info, okm.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 output length");
@@ -193,6 +198,19 @@ mod tests {
         assert_eq!(pad(&[0u8; 252], 256).len(), 256);
         assert_eq!(pad(&[0u8; 253], 256).len(), 512);
         assert!(unpad(&[0, 0, 0, 9, 1]).is_err());
+    }
+
+    /// CR-7: the HMAC state inside HKDF holds the pseudorandom key, as two
+    /// SHA-256 states and a block buffer; those must wipe themselves when
+    /// dropped. This only compiles if they do (`hmac::Hmac` has no marker
+    /// of its own; it is wiped field by field).
+    #[test]
+    fn hkdf_state_wipes_itself() {
+        use hmac::digest::block_api::{Buffer, CoreProxy};
+        fn wipes<T: zeroize::ZeroizeOnDrop>() {}
+        wipes::<<Sha256 as CoreProxy>::Core>();
+        wipes::<Buffer<<Sha256 as CoreProxy>::Core>>();
+        wipes::<Sha256>();
     }
 
     #[test]

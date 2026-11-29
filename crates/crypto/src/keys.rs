@@ -44,10 +44,10 @@ macro_rules! id_type {
         impl FromStr for $name {
             type Err = CryptoError;
             fn from_str(s: &str) -> Result<Self> {
-                if s.len() != $len * 2 || s.bytes().any(|b| b.is_ascii_uppercase()) {
-                    return Err(CryptoError::Malformed(format!("bad {}", $what)));
-                }
-                Ok(Self(unhex_array(s)?))
+                // Lowercase hex only (CR-5), so an id has one spelling.
+                unhex_array(s)
+                    .map(Self)
+                    .map_err(|_| CryptoError::Malformed(format!("bad {}", $what)))
             }
         }
         impl Serialize for $name {
@@ -278,8 +278,17 @@ impl DeviceSecret {
 }
 
 /// One epoch's household key.
-#[derive(Clone, Zeroize, ZeroizeOnDrop, PartialEq, Eq)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct HouseholdKey([u8; 32]);
+
+/// Compared in constant time, so no comparison (of key chains, say) can
+/// reveal how much of a key matched.
+impl PartialEq for HouseholdKey {
+    fn eq(&self, other: &Self) -> bool {
+        subtle::ConstantTimeEq::ct_eq(&self.0[..], &other.0[..]).into()
+    }
+}
+impl Eq for HouseholdKey {}
 
 /// Every household key so far; index = epoch.
 #[derive(Clone, PartialEq, Eq)]
@@ -329,7 +338,10 @@ impl KeyChain {
 
     /// The chain with one more, fresh, key (a new epoch).
     pub fn rotated(&self) -> Result<Self> {
-        let mut keys = self.keys.clone();
+        // One allocation of the final size: growing a clone with `push`
+        // would move the keys and free the old buffer without wiping it.
+        let mut keys = Vec::with_capacity(self.keys.len() + 1);
+        keys.extend(self.keys.iter().cloned());
         keys.push(HouseholdKey(*random_secret::<32>()?));
         Ok(Self { keys })
     }
@@ -394,6 +406,34 @@ impl KeyChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR-7: rotating builds the new list in one allocation, so no copy
+    /// of the old keys is left behind in a freed, unwiped buffer.
+    #[test]
+    fn rotating_does_not_reallocate() {
+        let mut c = KeyChain::generate().unwrap();
+        for _ in 0..5 {
+            let next = c.rotated().unwrap();
+            assert_eq!(next.keys.capacity(), next.keys.len());
+            assert!(c.is_prefix_of(&next));
+            assert!(!next.is_prefix_of(&c));
+            c = next;
+        }
+        let other = KeyChain::generate().unwrap();
+        assert!(!other.is_prefix_of(&c));
+        assert!(c == KeyChain::from_bytes(&c.to_bytes()).unwrap());
+    }
+
+    /// CR-5: ids have exactly one spelling.
+    #[test]
+    fn ids_are_strict_lowercase_hex() {
+        let id = DeviceSecret::generate().unwrap().id();
+        let s = id.to_string();
+        assert_eq!(s.parse::<DeviceId>().unwrap(), id);
+        assert!("+0+1".repeat(8).parse::<DeviceId>().is_err());
+        assert!(format!("+{}", &s[1..]).parse::<DeviceId>().is_err());
+        assert!("0A".repeat(16).parse::<SpaceId>().is_err());
+    }
 
     #[test]
     fn device_round_trip() {
