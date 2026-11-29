@@ -32,7 +32,7 @@ use housewright_crypto::roster::DeviceRole;
 use housewright_sync::native::UreqTransport;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp};
+use jiff::Span;
 use serde_json::{Value, json};
 
 pub use dto::*;
@@ -51,6 +51,11 @@ pub const EVENT_DEDUPE: Duration = Duration::from_secs(10 * 60);
 /// Requests to the sync server give up after this long, so Home
 /// Assistant is not kept waiting by an unreachable server.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How far back a completion may be dated from Home Assistant. An
+/// automation may report something done a little late (a sensor that was
+/// offline over a weekend); rewriting months of history from it may not.
+pub const BACKDATE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn not_found(what: &str) -> ApiError {
     ApiError {
@@ -490,9 +495,18 @@ impl Bridge {
             Some(m) => Some(self.find_member(m)?.id),
             None => None,
         };
+        let now = self.store().now();
         let at = match a.at {
-            Some(at) if at > self.store().now() => {
+            Some(at) if at > now => {
                 return Err(ApiError::invalid("That time is in the future."));
+            }
+            Some(at)
+                if now.as_millisecond() - at.as_millisecond()
+                    > BACKDATE_LIMIT.as_millis() as i64 =>
+            {
+                return Err(ApiError::invalid(
+                    "That time is more than a week ago. Record older work in the Housewright app.",
+                ));
             }
             other => other,
         };
@@ -1015,16 +1029,5 @@ fn sentence(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
-    }
-}
-
-/// Make sure `at` (when given) is not used to rewrite history far back.
-pub fn parse_at(s: Option<&str>) -> Result<Option<Timestamp>, ApiError> {
-    match s.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(None),
-        Some(s) => s
-            .parse::<Timestamp>()
-            .map(Some)
-            .map_err(|e| ApiError::invalid(format!("'{s}' is not a time: {e}"))),
     }
 }

@@ -721,3 +721,30 @@ async fn device_matching_does_not_reveal_a_sensitive_thing() {
     let skipped = out["skipped"].to_string();
     assert!(!skipped.contains("already recorded"), "{out}");
 }
+
+/// A completion may be dated a little in the past, never far back and
+/// never in the future (security review BR-6).
+#[tokio::test]
+async fn completion_time_is_at_most_a_week_back() {
+    let (s, _) = demo();
+    // The demo's clock: 2026-11-28 12:00 UTC.
+    for (at, want) in [
+        ("2026-10-29T12:00:00Z", StatusCode::BAD_REQUEST), // 30 days
+        ("2026-11-21T11:00:00Z", StatusCode::BAD_REQUEST), // a week and an hour
+        ("2026-11-29T12:00:00Z", StatusCode::BAD_REQUEST), // tomorrow
+        ("2026-11-26T12:00:00Z", StatusCode::OK),          // two days
+    ] {
+        let (st, v) = send(
+            &s,
+            "POST",
+            "/api/v1/complete",
+            Some(TOKEN),
+            json!({"task": "Test the smoke alarm", "at": at}),
+        )
+        .await;
+        assert_eq!(st, want, "{at}: {v}");
+    }
+    let mut b = s.bridge.lock().unwrap();
+    let cs: Vec<Completion> = b.api().store().list().unwrap();
+    assert_eq!(cs.len(), 1, "only the two-day-old one was recorded");
+}
