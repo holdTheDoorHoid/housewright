@@ -3,7 +3,7 @@
   // are shrunk on the device before they are kept; PDFs are kept as they
   // are and open in the phone's own viewer.
   import { upload, call, type AttachmentInfo, type AboutKind, type AttachmentKind } from '../lib/api';
-  import { attachmentUrl, openFile, readFile, sizeText } from '../lib/files';
+  import { attachmentUrl, isShowableImage, openFile, readFile, sizeText } from '../lib/files';
   import { toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
 
@@ -69,7 +69,7 @@
 
   async function show(a: AttachmentInfo) {
     try {
-      if (a.media_type.startsWith('image/')) {
+      if (isShowableImage(a.media_type)) {
         viewing = { a, url: await attachmentUrl(a.id, a.media_type) };
       } else {
         await openFile('attachment_file', { id: a.id }, a.name, a.media_type);

@@ -5,7 +5,7 @@
   import { call, type ContractorInfo, type LinkInfo, type TaskDetail, type AttachmentInfo } from '../lib/api';
   import { toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
-  import { attachmentUrl } from '../lib/files';
+  import { attachmentUrl, isShowableImage } from '../lib/files';
 
   let { taskId }: { taskId: string } = $props();
   let t = $state<TaskDetail | null>(null);
@@ -37,7 +37,7 @@
           return;
         }
         const all = await call('attachments', { about_kind: 'item', about_id: d.card.item_id });
-        photos = all.filter((a) => a.media_type.startsWith('image/') && !a.sensitive);
+        photos = all.filter((a) => isShowableImage(a.media_type) && !a.sensitive);
         for (const a of photos) attachmentUrl(a.id, a.media_type, true).then((u) => (thumbs[a.id] = u)).catch(() => {});
       }
     });
