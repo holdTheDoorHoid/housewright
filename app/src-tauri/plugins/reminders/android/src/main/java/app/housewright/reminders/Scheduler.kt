@@ -43,6 +43,10 @@ object Scheduler {
             .putExtra("kind", r.optString("kind"))
             .putExtra("test", r.optBoolean("test", false))
             .putExtra("open", r.optString("open", ""))
+            // Set when this device hides reminder details on the lock
+            // screen (the core decides; absent means show in full).
+            .putExtra("publicTitle", r.optJSONObject("public")?.optString("title").orEmpty())
+            .putExtra("publicBody", r.optJSONObject("public")?.optString("body").orEmpty())
 
     fun schedule(ctx: Context, r: JSONObject, code: Int) {
         val pi = PendingIntent.getBroadcast(

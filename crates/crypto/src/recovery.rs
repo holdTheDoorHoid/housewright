@@ -18,7 +18,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::encoding::{base32, group, unbase32};
+use crate::encoding::{base32, group, is_code_separator, unbase32};
 use crate::primitives::{derive_key, open, random_secret, seal, sha256, transcript};
 use crate::{CryptoError, DeviceSecret, Result, SpaceId};
 
@@ -47,6 +47,11 @@ fn checksum(key: &[u8; KEY_LEN]) -> String {
 pub struct Anchor {
     /// Hash of the genesis roster (hex).
     pub genesis: String,
+    /// The id of the household record a restoring device adopts (review
+    /// finding CO-1). Absent in anchors sealed before it was added; the
+    /// restoring device then falls back to choosing by merge order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub household: Option<String>,
 }
 
 impl RecoveryKey {
@@ -65,11 +70,15 @@ impl RecoveryKey {
 
     /// Read a typed key. Case, spaces and dashes do not matter.
     pub fn parse(text: &str) -> Result<Self> {
-        let clean: Zeroizing<String> = Zeroizing::new(
-            text.chars()
-                .filter(|c| !c.is_whitespace() && *c != '-')
-                .collect(),
-        );
+        let clean: Zeroizing<String> =
+            Zeroizing::new(text.chars().filter(|c| !is_code_separator(*c)).collect());
+        // Only ASCII is ever part of a key; checking first also means the
+        // split below always falls between characters.
+        if !clean.is_ascii() {
+            return Err(CryptoError::Malformed(
+                "a recovery key has only letters and digits".into(),
+            ));
+        }
         if clean.len() != 36 {
             return Err(CryptoError::Malformed(
                 "a recovery key has 36 letters and digits".into(),
@@ -144,6 +153,26 @@ mod tests {
         assert!(RecoveryKey::parse("ABCD").is_err());
     }
 
+    /// CR-6: odd characters are refused, never a crash, and the dashes a
+    /// phone or word processor substitutes for '-' are read as dashes.
+    #[test]
+    fn non_ascii_input_is_refused_or_read_as_a_dash() {
+        // 30 + 3 (an en dash) + 3 = 36 bytes, with byte 32 inside the dash.
+        let odd = format!("{}\u{2013}BBB", "A".repeat(30));
+        assert_eq!(odd.len(), 36);
+        assert!(RecoveryKey::parse(&odd).is_err());
+        assert!(RecoveryKey::parse(&format!("{}é", "A".repeat(34))).is_err());
+        assert!(RecoveryKey::parse(&"ä".repeat(18)).is_err());
+        let k = RecoveryKey::generate().unwrap();
+        let shown = k.display();
+        for dash in [
+            '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+        ] {
+            let typed = shown.replace('-', &dash.to_string());
+            assert_eq!(RecoveryKey::parse(&typed).unwrap(), k, "dash {dash:?}");
+        }
+    }
+
     #[test]
     fn identity_is_stable_and_anchor_binds_space() {
         let k = RecoveryKey::generate().unwrap();
@@ -152,6 +181,7 @@ mod tests {
         let s = SpaceId::random().unwrap();
         let a = Anchor {
             genesis: "ab".repeat(32),
+            household: Some("0195c0de-0000-7000-8000-000000000001".into()),
         };
         let sealed = k.seal_anchor(s, &a).unwrap();
         assert_eq!(again.open_anchor(s, &sealed).unwrap(), a);
@@ -162,5 +192,27 @@ mod tests {
                 .open_anchor(s, &sealed)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_anchor_sealed_before_the_household_id_still_opens() {
+        let k = RecoveryKey::generate().unwrap();
+        let s = SpaceId::random().unwrap();
+        let old = serde_json::to_vec(&serde_json::json!({"genesis": "cd".repeat(32)})).unwrap();
+        let sealed = seal(
+            &k.anchor_key(),
+            &old,
+            &transcript("housewright/v1/anchor", &[&s.0]),
+        )
+        .unwrap();
+        let a = k.open_anchor(s, &sealed).unwrap();
+        assert_eq!(a.genesis, "cd".repeat(32));
+        assert_eq!(a.household, None);
+        // And an anchor without one is written exactly as before.
+        let plain = Anchor {
+            genesis: "cd".repeat(32),
+            household: None,
+        };
+        assert_eq!(serde_json::to_vec(&plain).unwrap(), old);
     }
 }

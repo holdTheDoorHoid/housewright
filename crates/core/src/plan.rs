@@ -142,11 +142,49 @@ pub fn fit_opening(o: &Opening, len: i64) -> Option<Opening> {
 
 impl Store {
     /// The plan of one floor.
+    ///
+    /// Plan points are checked when they are written here, but another
+    /// device can send anything, and the geometry's arithmetic assumes
+    /// points within a kilometre. So what is read is held to the same
+    /// limits (review finding CO-12): a wall with an end out of range (or
+    /// both ends the same) is left out, an out-of-range room outline is
+    /// dropped (the room stays), an out-of-range pin or label is left out,
+    /// a wall's thickness and the background's size and opacity are
+    /// clamped, and openings are clamped onto their walls as before.
     pub fn floor_plan(&self, floor: FloorId) -> Result<FloorPlan> {
-        let f: Floor = self.fetch(&floor.to_string())?;
+        let mut f: Floor = self.fetch(&floor.to_string())?;
+        if let Some(bg) = f.background.take()
+            && geo::in_range(bg.at)
+        {
+            f.background = Some(PlanBackground {
+                width: bg.width.clamp(500, 200_000),
+                opacity: bg.opacity.min(100),
+                ..bg
+            });
+        }
         let id = floor.to_string();
-        let rooms = self.list_by::<Room>("floor", &id)?;
-        let walls = self.list_by::<Wall>("floor", &id)?;
+        let rooms = self
+            .list_by::<Room>("floor", &id)?
+            .into_iter()
+            .map(|mut r| {
+                if r.outline
+                    .as_ref()
+                    .is_some_and(|o| o.iter().any(|p| !geo::in_range(*p)))
+                {
+                    r.outline = None;
+                }
+                r
+            })
+            .collect();
+        let walls: Vec<Wall> = self
+            .list_by::<Wall>("floor", &id)?
+            .into_iter()
+            .filter(|w| geo::in_range(w.a) && geo::in_range(w.b) && w.a != w.b)
+            .map(|mut w| {
+                w.thickness = w.thickness.map(|t| t.clamp(10, 2000));
+                w
+            })
+            .collect();
         let lens: BTreeMap<WallId, i64> = walls.iter().map(|w| (w.id, w.length())).collect();
         let openings = self
             .list_by::<Opening>("floor", &id)?
@@ -158,8 +196,16 @@ impl Store {
             rooms,
             walls,
             openings,
-            pins: self.list_by::<PlanPin>("floor", &id)?,
-            labels: self.list_by::<PlanLabel>("floor", &id)?,
+            pins: self
+                .list_by::<PlanPin>("floor", &id)?
+                .into_iter()
+                .filter(|p| geo::in_range(p.at))
+                .collect(),
+            labels: self
+                .list_by::<PlanLabel>("floor", &id)?
+                .into_iter()
+                .filter(|l| geo::in_range(l.at))
+                .collect(),
         })
     }
 

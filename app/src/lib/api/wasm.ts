@@ -1,6 +1,8 @@
 import type { Backend } from './backend';
 import { ApiFailure, unwrap } from './backend';
 import type { FromWorker } from './protocol';
+import { signalStopped } from './stopped';
+import { STOPPED_TEXT } from './worker-guard';
 
 /** Web backend: the core as WebAssembly in a worker, SQLite on OPFS. */
 export class WasmBackend implements Backend {
@@ -17,6 +19,15 @@ export class WasmBackend implements Backend {
         const r = this.pending.get(m.id);
         this.pending.delete(m.id);
         r?.(m.type === 'result' ? { text: m.text } : { bytes: m.bytes });
+      } else if (m.type === 'stopped') {
+        // The core trapped: nothing already waiting will be answered, so
+        // answer all of it now, and tell the page to ask for a reload.
+        const text = JSON.stringify({ error: { code: 'stopped', message: STOPPED_TEXT } });
+        for (const [id, r] of [...this.pending]) {
+          this.pending.delete(id);
+          r({ text });
+        }
+        signalStopped();
       }
     });
   }

@@ -1,7 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The Housewright window: the core API command and reminders.",
+  "description": "The Housewright window: the app's five core commands and the reminders plugin. No core:default: the interface imports only `invoke` from @tauri-apps/api/core (security review SH-14). The devtools toggle is kept for debug builds.",
   "windows": ["main"],
-  "permissions": ["core:default", "reminders:default"]
+  "permissions": [
+    "allow-api",
+    "allow-api-upload",
+    "allow-api-download",
+    "allow-save-for-viewer",
+    "allow-save-manual",
+    "core:webview:allow-internal-toggle-devtools",
+    "reminders:default"
+  ]
 }

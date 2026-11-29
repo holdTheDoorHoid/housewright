@@ -3,6 +3,7 @@
 //! invitations, creating a household and recovery lookups.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 #[derive(Default)]
 pub struct Limiter {
@@ -56,6 +57,14 @@ fn rule(bucket: &str) -> (f64, f64) {
         "pair" => (30.0, 30.0),
         "create" => (5.0, 5.0 / 60.0),
         "recovery" => (10.0, 10.0),
+        // Pairing and recovery requests that name no invitation or carry
+        // no valid signature (review SV-4): their own buckets, as links'
+        // junk has (D-189), so junk cannot use up real pairings' budget.
+        "pair-bad" => (30.0, 10.0),
+        "recovery-bad" => (10.0, 5.0),
+        // Per invitation (not per address): one pairing is a dozen
+        // requests, polls included; this bounds hammering one code.
+        "pair-per-invitation" => (120.0, 120.0),
         // Opening a link and reading replies; sending a report (D-180),
         // counted only for requests with a valid link token (D-189).
         "link" => (60.0, 30.0),
@@ -74,10 +83,19 @@ fn rule(bucket: &str) -> (f64, f64) {
         "create-bad" => (5.0, 5.0 / 60.0),
         "signin-link" => (20.0, 10.0),
         "signin-poll" => (120.0, 60.0),
-        "webhook" => (300.0, 300.0),
+        // Billing webhooks whose signature does not verify (review HO-1).
+        // A signed one spends nothing: the signature is checked first, so
+        // junk from anywhere can never block the payment service.
+        "webhook-bad" => (30.0, 10.0),
+        // Replacing one destination's reminder schedule, keyed by the
+        // destination (review HO-3); signed requests only.
+        "reminders-put" => (20.0, 2.0),
         "destination" => (10.0, 1.0),
         "labels" => (10.0, 2.0),
+        // Archive tickets, per household (signed requests; review HO-8).
         "archive" => (5.0, 1.0),
+        // Downloads with a wrong or expired ticket, per address (HO-8).
+        "archive-bad" => (30.0, 10.0),
         _ => (60.0, 60.0),
     }
 }
@@ -85,10 +103,11 @@ fn rule(bucket: &str) -> (f64, f64) {
 /// Everyone together, per purpose: what a flood from many addresses gets.
 fn global_rule(bucket: &str) -> (f64, f64) {
     match bucket {
-        "pair" => (300.0, 300.0),
         "create" => (20.0, 20.0 / 60.0),
-        "recovery" => (100.0, 100.0),
         "link-bad" => (300.0, 100.0),
+        "archive-bad" => (300.0, 100.0),
+        "pair-bad" => (300.0, 100.0),
+        "recovery-bad" => (100.0, 50.0),
         "create-bad" => (20.0, 20.0 / 60.0),
         _ => (600.0, 600.0),
     }
@@ -127,9 +146,28 @@ impl Limiter {
         // own quota, so junk elsewhere can never block them (D-189).
         // Sign-in has none either (review M5): a few addresses must not
         // lock everyone out; the per-mailbox limit bounds e-mail volume.
+        // Pairing with a real invitation and recovery with a valid
+        // signature have none either (review SV-4), as D-189 did for links.
         if matches!(
             bucket,
-            "link" | "link-send" | "link-per-link" | "signin" | "signin-link" | "signin-poll"
+            "link"
+                | "link-send"
+                | "link-per-link"
+                | "signin"
+                | "signin-link"
+                | "signin-poll"
+                | "pair"
+                | "pair-per-invitation"
+                | "recovery"
+                // Per address only (review HO-1): a server-wide junk
+                // bucket is not needed, as signed webhooks never spend.
+                | "webhook-bad"
+                // Keyed by a household's own destination: nobody else's.
+                | "reminders-put"
+                // Per household, after the signature (review HO-8).
+                | "archive"
+                | "destination"
+                | "labels"
         ) {
             return true;
         }
@@ -141,6 +179,20 @@ impl Limiter {
         take(global, g, now_ms)
     }
 
+    /// Whether this address still has a token in `bucket`, spending
+    /// nothing (its own bucket only; the server-wide one is not looked at,
+    /// so junk elsewhere cannot make this refuse anyone).
+    pub fn peek(&self, bucket: &'static str, ip: &str, now_ms: u64) -> bool {
+        let r = rule(bucket);
+        match self.buckets.get(&(bucket, client_key(ip))) {
+            None => true,
+            Some(&(tokens, at)) => {
+                let elapsed = now_ms.saturating_sub(at) as f64 / 60_000.0;
+                (tokens + elapsed * r.1).min(r.0) >= 1.0
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.buckets.len()
     }
@@ -148,6 +200,93 @@ impl Limiter {
     pub fn is_empty(&self) -> bool {
         self.buckets.is_empty()
     }
+}
+
+/// An address range, `192.168.1.0/24` or `fd00::/8` (or one address),
+/// for `--trusted-proxy` (review SV-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cidr {
+    addr: IpAddr,
+    bits: u8,
+}
+
+impl std::str::FromStr for Cidr {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("{s:?} is not an address or an address range like 10.0.0.0/8");
+        let (a, bits) = match s.trim().split_once('/') {
+            Some((a, b)) => (a, Some(b.parse::<u8>().map_err(|_| bad())?)),
+            None => (s.trim(), None),
+        };
+        let addr: IpAddr = a.parse().map_err(|_| bad())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        if bits > max {
+            return Err(bad());
+        }
+        Ok(Cidr { addr, bits })
+    }
+}
+
+impl Cidr {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = canonical(ip);
+        match (canonical(self.addr), ip) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => {
+                let m = u32::MAX.checked_shl(32 - self.bits as u32).unwrap_or(0);
+                u32::from(n) & m == u32::from(a) & m
+            }
+            (IpAddr::V6(n), IpAddr::V6(a)) => {
+                let m = u128::MAX.checked_shl(128 - self.bits as u32).unwrap_or(0);
+                u128::from(n) & m == u128::from(a) & m
+            }
+            _ => false,
+        }
+    }
+}
+
+/// An IPv4 address written as IPv6 (`::ffff:a.b.c.d`) as plain IPv4.
+pub fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+/// The client's address (review SV-5). The socket's peer, unless the
+/// server runs behind a proxy (`behind_proxy`) and this request came from
+/// that proxy (this machine, or an address in `trusted`): then the
+/// address the proxy put at the end of `X-Forwarded-For`. Proxies append,
+/// so the last entry of the last header line is the one the nearest proxy
+/// wrote; anything a client sent itself comes before it. A value that is
+/// not an address is never used: the peer's address is. `peer` is `None`
+/// only for a request handed to the router in-process (tests), which has
+/// no socket to check, and is then treated as coming from this machine.
+pub fn client_ip<'a>(
+    peer: Option<IpAddr>,
+    forwarded: impl Iterator<Item = &'a [u8]>,
+    behind_proxy: bool,
+    trusted: &[Cidr],
+) -> IpAddr {
+    let fallback = peer
+        .map(canonical)
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let from_proxy = match peer {
+        None => true,
+        Some(p) => {
+            p.is_loopback() || canonical(p).is_loopback() || trusted.iter().any(|c| c.contains(p))
+        }
+    };
+    if !behind_proxy || !from_proxy {
+        return fallback;
+    }
+    forwarded
+        .last()
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(|line| line.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+        .map(canonical)
+        .unwrap_or(fallback)
 }
 
 #[cfg(test)]
@@ -160,6 +299,85 @@ mod tests {
         assert_eq!(network_key("2001:db8:1:ffff::5"), "2001:db8:1::/48");
         assert_eq!(network_key("198.51.100.7"), "198.51.100.0/24");
         assert_eq!(network_key("::ffff:198.51.100.7"), "198.51.100.0/24");
+    }
+
+    #[test]
+    fn client_address_is_believed_only_from_a_trusted_proxy() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let lo = Some(ip("127.0.0.1"));
+        let none: &[Cidr] = &[];
+        let xff = |lines: &'static [&'static str]| lines.iter().map(|l| l.as_bytes());
+        // Two header lines: the forged first line loses; the proxy's last
+        // entry of the last line wins.
+        assert_eq!(
+            client_ip(lo, xff(&["6.6.6.6", "1.1.1.1, 203.0.113.7"]), true, none),
+            ip("203.0.113.7")
+        );
+        // Not an address: the peer's address, never the string.
+        assert_eq!(
+            client_ip(lo, xff(&["not-an-ip"]), true, none),
+            ip("127.0.0.1")
+        );
+        let peer = Some(ip("198.51.100.4"));
+        // A peer that is not this machine nor a trusted proxy: ignored.
+        assert_eq!(
+            client_ip(peer, xff(&["203.0.113.7"]), true, none),
+            ip("198.51.100.4")
+        );
+        let trusted: Vec<Cidr> = vec!["198.51.100.0/24".parse().unwrap()];
+        assert_eq!(
+            client_ip(peer, xff(&["203.0.113.7"]), true, &trusted),
+            ip("203.0.113.7")
+        );
+        // Not behind a proxy: never believed, even from this machine.
+        assert_eq!(
+            client_ip(lo, xff(&["203.0.113.7"]), false, none),
+            ip("127.0.0.1")
+        );
+        // IPv4 as IPv6 counts as IPv4.
+        assert_eq!(
+            client_ip(
+                Some(ip("::ffff:127.0.0.1")),
+                xff(&["2001:db8::1"]),
+                true,
+                none
+            ),
+            ip("2001:db8::1")
+        );
+    }
+
+    #[test]
+    fn ranges() {
+        let c: Cidr = "10.1.0.0/16".parse().unwrap();
+        assert!(c.contains("10.1.200.3".parse().unwrap()));
+        assert!(c.contains("::ffff:10.1.0.9".parse().unwrap()));
+        assert!(!c.contains("10.2.0.1".parse().unwrap()));
+        let c: Cidr = "fd00::/8".parse().unwrap();
+        assert!(c.contains("fd12::1".parse().unwrap()));
+        assert!(!c.contains("fe80::1".parse().unwrap()));
+        let one: Cidr = "192.0.2.1".parse().unwrap();
+        assert!(one.contains("192.0.2.1".parse().unwrap()));
+        assert!(!one.contains("192.0.2.2".parse().unwrap()));
+        assert!(
+            "0.0.0.0/0"
+                .parse::<Cidr>()
+                .unwrap()
+                .contains("8.8.8.8".parse().unwrap())
+        );
+        assert!("10.0.0.0/33".parse::<Cidr>().is_err());
+        assert!("proxy".parse::<Cidr>().is_err());
+    }
+
+    #[test]
+    fn peeking_spends_nothing() {
+        let mut l = Limiter::default();
+        for _ in 0..5 {
+            assert!(l.peek("create-bad", "1.2.3.4", 0));
+            assert!(l.allow("create-bad", "1.2.3.4", 0));
+        }
+        assert!(!l.peek("create-bad", "1.2.3.4", 0));
+        assert!(l.peek("create-bad", "1.2.3.5", 0), "per address");
+        assert!(l.peek("create-bad", "1.2.3.4", 13 * 60_000), "refills");
     }
 
     #[test]
@@ -188,12 +406,17 @@ mod tests {
             );
         }
         assert!(l.len() <= MAX_KEYS + 2);
-        // The global bucket stops a flood from many addresses.
+        // The global bucket stops a flood of junk from many addresses.
         let mut l = Limiter::default();
+        let ok = (0..1000)
+            .filter(|i| l.allow("pair-bad", &format!("10.0.{}.{}", i / 250, i % 250), 0))
+            .count();
+        assert_eq!(ok, 300);
+        // Real pairings have no server-wide ceiling (SV-4).
         let ok = (0..1000)
             .filter(|i| l.allow("pair", &format!("10.0.{}.{}", i / 250, i % 250), 0))
             .count();
-        assert_eq!(ok, 300);
+        assert_eq!(ok, 1000);
         // N4: one address hammering does not use up everyone's allowance.
         let mut l = Limiter::default();
         for _ in 0..10_000 {

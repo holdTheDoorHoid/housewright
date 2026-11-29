@@ -104,6 +104,26 @@
     }
   }
 
+  // Hide reminder details on the lock screen: this device only, off by
+  // default (owner decision 2026-11-29). Offered only on phones.
+  const lockHelp = reminders().lockScreenHelp();
+  let lockHidden = $state(false);
+  if (lockHelp)
+    call('lock_screen_hidden')
+      .then((h) => (lockHidden = h))
+      .catch(() => {});
+  async function setLockHidden(e: Event) {
+    const want = (e.currentTarget as HTMLInputElement).checked;
+    try {
+      lockHidden = await call('set_lock_screen_hidden', { hidden: want });
+      // Reminders already planned pick it up now.
+      resync();
+    } catch (err) {
+      lockHidden = !want;
+      toast({ text: errorText(err) });
+    }
+  }
+
   async function allow() {
     permission = await reminders().request();
     if (permission === 'granted') planned = await reminders().sync();
@@ -169,6 +189,14 @@
   {#if permission !== 'unsupported'}
     <p><button onclick={tryOne}>Try a reminder now</button></p>
   {/if}
+  {#if lockHelp}
+    <div class="card">
+      <label class="check"
+        ><input type="checkbox" checked={lockHidden} onchange={setLockHidden} /> Hide reminder details on the lock screen</label
+      >
+      <p class="muted small">{lockHelp}</p>
+    </div>
+  {/if}
 
   <form onsubmit={savePrefs} class="card">
     <label class="check"><input type="checkbox" bind:checked={quietOn} /> Quiet hours</label>
@@ -203,12 +231,15 @@
   {:else if sync?.enabled}
     <p class="small">
       {#if sync.removed}This device was removed from the household and no longer syncs.
+      {:else if sync.key_waiting}<span class="pill attention">Paused</span> until this phone has been unlocked.
       {:else if sync.last_error}<span class="pill attention">Not synced</span> {sync.last_error}
       {:else if sync.last_sync}On. Last synced {when(sync.last_sync)}.
       {:else}On.{/if}
     </p>
     {#if sync.clock_warning}<p class="pill attention">{sync.clock_warning}</p>{/if}
     {#if sync.notices.length > 0}<p class="pill attention">Your household's devices changed: see Sync and devices.</p>{/if}
+  {:else if sync?.moved_copy}
+    <p class="pill attention">{sync.moved_copy.text}</p>
   {:else}
     <p class="muted small">Off. Everything stays on this device. Turn sync on to use Housewright on more than one device or with other people.</p>
   {/if}
@@ -260,7 +291,7 @@
     </label>
     <p class="muted small">
       A check downloads the public library file from GitHub. Nothing about your home is sent: the request is the
-      same for everyone. A new version is used only if it passes every check.
+      same for everyone. A new version is used only if it is signed by the library’s publisher and passes every check.
     </p>
     <p class="row">
       <button onclick={checkLib} disabled={libBusy} data-testid="library-check">{libBusy ? 'Checking…' : 'Check now'}</button>

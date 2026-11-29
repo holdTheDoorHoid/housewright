@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use housewright_bridge::http::{Shared, router, stored_token, sync_loop};
+use housewright_bridge::http::{
+    Limits, Shared, router, serve as serve_api, stored_token, sync_loop,
+};
 use housewright_bridge::{Bridge, PairIn};
 
 /// Housewright bridge for Home Assistant: a household device with a small
@@ -143,7 +145,14 @@ fn join(dir: &std::path::Path, server: String, code: String, name: String) {
 async fn serve(dir: &std::path::Path, listen: SocketAddr, token: Option<String>, every: u64) {
     let token = match token.filter(|t| !t.trim().is_empty()) {
         Some(t) if t.trim().len() < 24 => fail("the token must be at least 24 characters"),
-        Some(t) => t.trim().to_string(),
+        Some(t) => {
+            if std::env::var_os("HW_BRIDGE_TOKEN").is_none() {
+                eprintln!(
+                    "housewright-bridge: warning: a token given with --token can be seen by every user of this computer (in the list of running programs). Leave it out to use the token kept in the data folder, or set HW_BRIDGE_TOKEN instead."
+                );
+            }
+            t.trim().to_string()
+        }
         None => stored_token(dir).unwrap_or_else(|e| fail(e)),
     };
     let bridge = Bridge::open(dir).unwrap_or_else(|e| fail(e));
@@ -170,23 +179,21 @@ async fn serve(dir: &std::path::Path, listen: SocketAddr, token: Option<String>,
     let l = tokio::net::TcpListener::bind(listen)
         .await
         .unwrap_or_else(|e| fail(format!("listening on {listen}: {e}")));
-    axum::serve(l, router(shared))
-        .with_graceful_shutdown(async {
-            let ctrl_c = async {
-                let _ = tokio::signal::ctrl_c().await;
-            };
-            #[cfg(unix)]
-            let term = async {
-                if let Ok(mut s) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    s.recv().await;
-                }
-            };
-            #[cfg(not(unix))]
-            let term = std::future::pending::<()>();
-            tokio::select! { _ = ctrl_c => {}, _ = term => {} }
-        })
-        .await
-        .unwrap_or_else(|e| fail(e));
+    serve_api(l, router(shared), Limits::default(), async {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let term = async {
+            if let Ok(mut s) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                s.recv().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    })
+    .await;
 }

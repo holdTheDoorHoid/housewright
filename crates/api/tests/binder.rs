@@ -11,7 +11,7 @@ use std::io::Cursor;
 
 use housewright_api::Api;
 use housewright_binder::{self as binder, Edition, Options, Paper};
-use housewright_core::blobs::SqliteBlobs;
+use housewright_core::blobs::{BlobStore, SqliteBlobs};
 use housewright_core::ids::*;
 use housewright_core::model::*;
 use housewright_core::store::{ManualClock, Store};
@@ -88,7 +88,11 @@ fn fact(api: &mut Api, group: &str, label: &str, value: &str, key: Option<&str>)
 
 fn demo() -> Demo {
     let store = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
-    let mut api = Api::with_blobs(store, Box::new(SqliteBlobs::in_memory().unwrap())).unwrap();
+    demo_with(store, Box::new(SqliteBlobs::in_memory().unwrap()))
+}
+
+fn demo_with(store: Store, blobs: Box<dyn BlobStore>) -> Demo {
+    let mut api = Api::with_blobs(store, blobs).unwrap();
     call(
         &mut api,
         "init",
@@ -1163,4 +1167,95 @@ fn the_insurance_bundle_renders_like_the_native_pdf() {
     let r = binder::render::render_bundle(&zip).unwrap();
     assert!(r.pages >= 3);
     assert!(r.page_text.join(" ").contains("Totals and receipts"));
+}
+
+// -- photos that cannot be printed (CO-7, CO-8) -------------------------------
+
+/// CO-7, CO-8: a photo whose record names something that is not a file
+/// (stored before records were checked), whose file is missing, or whose
+/// file is not a photo Housewright stores (a PNG, or a JPEG larger than any
+/// stored photo, from another device) is left out of the binder and the
+/// insurance inventory, which still print and say so, instead of failing
+/// as a whole.
+#[test]
+fn co7_co8_bad_or_missing_photos_never_stop_a_document() {
+    let path = std::env::temp_dir().join(format!(
+        "hw-binder-co7-{}-{}.db",
+        std::process::id(),
+        line!()
+    ));
+    // SQLite blobs, as on a device: asking them for a name that is not a
+    // hash is an error, which used to stop the whole document.
+    let mut blobs = SqliteBlobs::in_memory().unwrap();
+    let png_hash = blobs.put(&photo(10)).unwrap();
+    let wide = {
+        let img = image::RgbImage::from_pixel(2049, 8, image::Rgb([1, 2, 3]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    };
+    let wide_hash = blobs.put(&wide).unwrap();
+    let store = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let mut d = demo_with(store, Box::new(blobs));
+    let furnace = item_id(&mut d.api, "furnace");
+    let att = d
+        .api
+        .call_upload(
+            "attach",
+            json!({"about_kind": "item", "about_id": furnace, "name": "furnace.png"}),
+            &photo(20),
+        )
+        .unwrap();
+    let id = att["id"].as_str().unwrap().to_string();
+    let missing = "ab".repeat(32);
+    // The furnace's photo record rewritten as an older version (or another
+    // device) could have stored it, one way after another. It is the
+    // furnace's only photo, so the binder and the inventory print it.
+    for sha in ["x", missing.as_str(), png_hash.as_str(), wide_hash.as_str()] {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "UPDATE attachment SET data = json_set(data, '$.sha256', ?1) WHERE id = ?2",
+            [sha, id.as_str()],
+        )
+        .unwrap();
+        drop(c);
+        let zip = d
+            .api
+            .call_download("binder_bundle", json!({"edition": "full", "record": false}))
+            .unwrap_or_else(|e| panic!("binder with {sha}: {e}"));
+        let b = binder::bundle::Bundle::from_zip(&zip).unwrap();
+        assert!(
+            b.source
+                .contains("1 photo in this section could not be printed"),
+            "no note in the binder with {sha}"
+        );
+        assert!(!b.files.is_empty(), "the other photos are still printed");
+        assert!(!b.files.keys().any(|f| f.contains(sha)), "{sha}");
+        assert!(!b.source.contains(&format!("img/{sha}.jpg")), "{sha}");
+
+        let zip = d
+            .api
+            .call_download("insurance_bundle", json!({}))
+            .unwrap_or_else(|e| panic!("inventory with {sha}: {e}"));
+        let b = binder::bundle::Bundle::from_zip(&zip).unwrap();
+        assert!(
+            b.source
+                .contains("1 photo in this section could not be printed"),
+            "no note in the inventory with {sha}"
+        );
+        assert!(d.api.call_download("insurance_csv", json!({})).is_ok());
+    }
+    // And they typeset.
+    let pdf = d
+        .api
+        .call_download("binder_pdf", json!({"edition": "full", "record": false}))
+        .unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    assert!(d.api.call_download("insurance_pdf", json!({})).is_ok());
+    drop(d);
+    for ext in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(ext);
+        let _ = std::fs::remove_file(p);
+    }
 }

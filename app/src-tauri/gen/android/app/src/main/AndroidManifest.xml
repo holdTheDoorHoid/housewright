@@ -5,14 +5,22 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- Backups (security review SH-1): the database stays in backups as
+         before (owner question Q-57); the wrapped device-local key, the
+         WebView's storage and the caches are excluded. -->
     <application
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.housewright_app"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- taskAffinity="" (security review SH-10): no other app can put its
+             activity into Housewright's task and pose as it (task hijacking). -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
             android:exported="true">

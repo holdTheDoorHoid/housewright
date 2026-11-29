@@ -16,6 +16,7 @@ use housewright_core::model::*;
 use housewright_core::priority::PriorityClass;
 use housewright_core::records::NewFile;
 use housewright_core::template::TemplateTask;
+use housewright_crypto::library as signing;
 use housewright_media::photo;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,7 +36,14 @@ pub const MAX_MANUAL_BYTES: usize = housewright_core::records::MAX_DOCUMENT_BYTE
 /// Redirects followed when downloading a manual, each checked.
 pub const MAX_MANUAL_REDIRECTS: usize = 5;
 
-const META_UPDATE: &str = "library_update";
+/// Where builds before signed releases (TL-1) kept a downloaded update
+/// (its JSON, with no release note). Never read now; cleared on reset.
+const META_UPDATE_UNSIGNED: &str = "library_update";
+/// A downloaded update as downloaded (base64 of the `.json.gz` file) ...
+const META_UPDATE_GZ: &str = "library_update_gz";
+/// ... and the signed release note it was verified against (TL-1). Both
+/// are checked again every time the app starts.
+const META_UPDATE_NOTE: &str = "library_update_note";
 const META_AUTO: &str = "library_auto";
 const META_CHECKED: &str = "library_checked_at";
 
@@ -50,6 +58,43 @@ pub(crate) struct Appliances {
 pub fn shipped_library(templates: &housewright_core::template::Library) -> Result<Library, String> {
     let b = Bundle::from_gz(crate::templates::LIBRARY_GZ)?;
     Library::load(&b, templates, false)
+}
+
+/// What "Check now" says while this version of the app trusts no library
+/// signing key (TL-1): a plain fact, not a fault.
+pub const UPDATES_NOT_AVAILABLE: &str = "Library updates are not available in this version of the app yet. The library that came with the app is in use.";
+
+/// The release note's signature: made by a key in `keys` over exactly
+/// these fields (TL-1).
+fn signature_problem(m: &Manifest, keys: &[&str]) -> Option<signing::SignatureProblem> {
+    signing::verify(&signed_fields(m), m.sig.as_deref(), m.key.as_deref(), keys).err()
+}
+
+/// The fields of a note that its signature covers.
+pub fn signed_fields(m: &Manifest) -> signing::ReleaseFields<'_> {
+    signing::ReleaseFields {
+        library_format: m.library_format,
+        version: &m.version,
+        commit: &m.commit,
+        published: &m.published,
+        bundle: &m.bundle,
+        sha256: &m.sha256,
+        size: m.size,
+        not_after: &m.not_after,
+    }
+}
+
+/// Why a release note may not be used today, if it may not (TL-1), in
+/// plain words: not signed by one of `keys` (pass
+/// `housewright_crypto::library::accepted_keys()`), or dated in the
+/// future, expired, or valid for too long. Pure: `now_ms` is the device's
+/// clock, passed in. Checked before the library file is downloaded and
+/// again before it is used.
+pub fn release_note_problem(m: &Manifest, keys: &[&str], now_ms: u64) -> Option<String> {
+    if let Some(p) = signature_problem(m, keys) {
+        return Some(p.message().into());
+    }
+    bundle::note_dates_problem(&m.published, &m.not_after, now_ms)
 }
 
 // -- output -----------------------------------------------------------------
@@ -224,6 +269,10 @@ pub struct LibraryStatus {
     pub manifest_url: String,
     /// Files in the shipped snapshot that failed a check (should be 0).
     pub problems: usize,
+    /// False when this version of the app trusts no library signing key
+    /// yet (TL-1): no update can be accepted, so the interface does not
+    /// look for one and says so.
+    pub updates_available: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -382,14 +431,23 @@ impl Api {
                 panic!("the shipped appliance library does not load: {e}")
             });
             let meta = shipped.meta.clone();
+            // TL-1: a kept update is used only with its signed release
+            // note, checked again (signature and key, but not the note's
+            // last day of use: a library that was valid when it was taken
+            // stays in use). Updates kept by earlier builds (no note), or
+            // signed by a key a later app release no longer trusts, are
+            // ignored and the shipped library is used.
             let update = self
-                .store
-                .meta(META_UPDATE)
-                .ok()
-                .flatten()
-                .and_then(|text| Bundle::from_json(text.as_bytes()).ok())
-                .and_then(|b| Library::load(&b, &self.library, true).ok())
-                .filter(|l| bundle::is_newer(&l.meta.version, &meta.version));
+                .kept_update(&shipped)
+                .filter(|l| bundle::is_newer(&l.meta.version, &meta.version))
+                // TL-2: an update kept before these rules (or before the
+                // clock was put right) whose version is not a real recent
+                // date is ignored, so the shipped library is used and a
+                // real release can replace it. Nothing for the person to do.
+                .filter(|l| {
+                    bundle::version_problem(&l.meta.version, &meta.version, self.clock_ms())
+                        .is_none()
+                });
             match update {
                 Some(lib) => Appliances {
                     lib,
@@ -417,7 +475,9 @@ impl Api {
                 args::<ManifestArgs>(a).and_then(|a| ok(self.library_check(&a.manifest)?))
             }
             "library_reset" => (|| {
-                self.store.set_meta(META_UPDATE, "")?;
+                self.store.set_meta(META_UPDATE_UNSIGNED, "")?;
+                self.store.set_meta(META_UPDATE_GZ, "")?;
+                self.store.set_meta(META_UPDATE_NOTE, "")?;
                 self.appliances = std::cell::OnceCell::new();
                 ok(self.library_status())
             })(),
@@ -440,6 +500,45 @@ impl Api {
         })
     }
 
+    /// The update kept on this device, if it still checks out: its signed
+    /// note (signature and key), the file against the note, every library
+    /// rule, the version and commit the note names, and nothing that only
+    /// an app release may change.
+    fn kept_update(&self, shipped: &Library) -> Option<Library> {
+        use base64::Engine as _;
+        let note = self.store.meta(META_UPDATE_NOTE).ok().flatten()?;
+        let m = Manifest::parse(&note).ok()?;
+        signature_problem(&m, signing::accepted_keys())
+            .is_none()
+            .then_some(())?;
+        let gz = self.store.meta(META_UPDATE_GZ).ok().flatten()?;
+        let gz = base64::engine::general_purpose::STANDARD.decode(gz).ok()?;
+        m.verify(&gz).ok()?;
+        let b = Bundle::from_gz(&gz).ok()?;
+        let lib = Library::load(&b, &self.library, true).ok()?;
+        (lib.meta.version == m.version && lib.meta.commit == m.commit).then_some(())?;
+        shipped.app_release_changes(&lib).is_empty().then_some(lib)
+    }
+
+    /// The device's clock, for the library version rules (TL-2).
+    fn clock_ms(&self) -> u64 {
+        u64::try_from(self.store.now().as_millisecond()).unwrap_or(0)
+    }
+
+    /// What to tell the person when a release note is refused (TL-1).
+    fn note_refusal(&self, m: &Manifest) -> Option<String> {
+        if signing::accepted_keys().is_empty() {
+            return Some(UPDATES_NOT_AVAILABLE.into());
+        }
+        release_note_problem(m, signing::accepted_keys(), self.clock_ms())
+            .map(|p| format!("The published library was not used: {p}."))
+    }
+
+    /// Why a library version may not be used on this device (TL-2).
+    fn version_problem(&self, version: &str) -> Option<String> {
+        bundle::version_problem(version, &self.appliances().shipped.version, self.clock_ms())
+    }
+
     fn library_status(&self) -> LibraryStatus {
         let app = self.appliances();
         let m = &app.lib.meta;
@@ -458,6 +557,7 @@ impl Api {
             checked_at: self.store.meta(META_CHECKED).ok().flatten(),
             manifest_url: format!("{UPDATE_BASE}latest.json"),
             problems: app.lib.skipped.len(),
+            updates_available: !signing::accepted_keys().is_empty(),
         }
     }
 
@@ -465,8 +565,29 @@ impl Api {
         let m = Manifest::parse(manifest).map_err(ApiError::invalid)?;
         self.store
             .set_meta(META_CHECKED, &self.store.now().to_string())?;
+        // TL-1: the note's signature, key and dates are checked before
+        // the interface is given a file to download.
+        if let Some(message) = self.note_refusal(&m) {
+            return Ok(UpdateCheck {
+                newer: false,
+                version: m.version.clone(),
+                size: m.size,
+                bundle_url: None,
+                message,
+            });
+        }
         let current = self.appliances().lib.meta.version.clone();
-        let newer = bundle::is_newer(&m.version, &current);
+        let problem = self.version_problem(&m.version);
+        let newer = problem.is_none() && bundle::is_newer(&m.version, &current);
+        if let Some(p) = problem {
+            return Ok(UpdateCheck {
+                newer,
+                version: m.version.clone(),
+                size: m.size,
+                bundle_url: None,
+                message: format!("The published library was not used: {p}."),
+            });
+        }
         Ok(UpdateCheck {
             newer,
             version: m.version.clone(),
@@ -489,6 +610,13 @@ impl Api {
     pub(crate) fn library_import(&mut self, a: Value, bytes: &[u8]) -> Result<Value, ApiError> {
         let a: ManifestArgs = args(a)?;
         let m = Manifest::parse(&a.manifest).map_err(ApiError::invalid)?;
+        // TL-1: the signed note first; then its size and SHA-256 bind the
+        // file to it.
+        if let Some(p) = release_note_problem(&m, signing::accepted_keys(), self.clock_ms()) {
+            return Err(ApiError::invalid(format!(
+                "the downloaded library was not used: {p}"
+            )));
+        }
         m.verify(bytes).map_err(ApiError::invalid)?;
         let b = Bundle::from_gz(bytes).map_err(ApiError::invalid)?;
         let lib = Library::load(&b, &self.library, true).map_err(|e| {
@@ -501,6 +629,11 @@ impl Api {
                 "the downloaded library is not the version its release note names; not used",
             ));
         }
+        if let Some(p) = self.version_problem(&lib.meta.version) {
+            return Err(ApiError::invalid(format!(
+                "the downloaded library was not used: {p}"
+            )));
+        }
         let current = self.appliances().lib.meta.version.clone();
         if !bundle::is_newer(&lib.meta.version, &current) {
             return Err(ApiError::invalid(format!(
@@ -508,7 +641,29 @@ impl Api {
                 lib.meta.version
             )));
         }
-        self.store.set_meta(META_UPDATE, &b.to_json())?;
+        // TL-1, the defence that survives a stolen signing key: shipped
+        // brands' domains and phone numbers change only with the app.
+        let shipped_lib = shipped_library(&self.library).map_err(ApiError::invalid)?;
+        let changes = shipped_lib.app_release_changes(&lib);
+        if let Some(first) = changes.first() {
+            return Err(ApiError::invalid(format!(
+                "the downloaded library was not used: {first}{}",
+                if changes.len() > 1 {
+                    format!(" (and {} more such changes)", changes.len() - 1)
+                } else {
+                    String::new()
+                }
+            )));
+        }
+        {
+            use base64::Engine as _;
+            self.store.set_meta(
+                META_UPDATE_GZ,
+                &base64::engine::general_purpose::STANDARD.encode(bytes),
+            )?;
+        }
+        self.store.set_meta(META_UPDATE_NOTE, &a.manifest)?;
+        self.store.set_meta(META_UPDATE_UNSIGNED, "")?;
         let shipped = self.appliances().shipped.clone();
         self.appliances = std::cell::OnceCell::new();
         let _ = self.appliances.set(Appliances {

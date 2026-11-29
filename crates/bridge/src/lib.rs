@@ -30,9 +30,9 @@ use housewright_core::schedule::{Schedule, TaskState, civil_date, valid_event_na
 use housewright_core::store::{Store, SystemClock, WallClock};
 use housewright_crypto::roster::DeviceRole;
 use housewright_sync::native::UreqTransport;
+use jiff::Span;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp};
 use serde_json::{Value, json};
 
 pub use dto::*;
@@ -52,6 +52,96 @@ pub const EVENT_DEDUPE: Duration = Duration::from_secs(10 * 60);
 /// Assistant is not kept waiting by an unreachable server.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How far back a completion may be dated from Home Assistant. An
+/// automation may report something done a little late (a sensor that was
+/// offline over a weekend); rewriting months of history from it may not.
+pub const BACKDATE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+// Limits on what Home Assistant can write (security review BR-2). Every
+// stored change syncs to every device in the household and is kept for
+// good, so a misbehaving automation (or anyone holding the bridge's token)
+// must not be able to fill everyone's phones. The numbers are far above
+// what a normal home needs; docs/security-reviews/2026-11-29-fixes/
+// ha-bridge.md explains each one.
+
+/// At most one stored reading per meter this often, even without
+/// `throttle`. No appliance finishes a cycle faster.
+pub const READING_FLOOR: Duration = Duration::from_secs(5 * 60);
+
+/// At most this many stored readings (events included) per meter in any
+/// 24 hours. A sensor pushing with `throttle` stores at most 48; one
+/// reporting hourly, 24.
+pub const READINGS_PER_DAY: usize = 100;
+
+/// At most this many meters (counters and event counters) on one thing.
+/// The kinds in the library have one or two.
+pub const METERS_PER_ITEM: usize = 16;
+
+/// At most this many changes from Home Assistant per clock hour: marked
+/// done, snoozed, readings and events stored, bought. Device imports have
+/// their own budget.
+pub const WRITES_PER_HOUR: u32 = 300;
+
+/// At most this many devices added as things per day (UTC).
+pub const IMPORTS_PER_DAY: u32 = 250;
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 86_400_000;
+
+/// Where the last refusal is kept (time and message), for the status.
+const LIMIT_HIT_KEY: &str = "bridge_limit_hit";
+
+/// The two budgets. Each is counted in a fixed window (the clock hour,
+/// the UTC day) in the bridge's own database, which is not synced, so a
+/// restart does not reset it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Budget {
+    Writes,
+    Imports,
+}
+
+impl Budget {
+    fn key(self) -> &'static str {
+        match self {
+            Budget::Writes => "bridge_budget_writes",
+            Budget::Imports => "bridge_budget_imports",
+        }
+    }
+
+    fn window_ms(self) -> i64 {
+        match self {
+            Budget::Writes => HOUR_MS,
+            Budget::Imports => DAY_MS,
+        }
+    }
+
+    fn limit(self) -> u32 {
+        match self {
+            Budget::Writes => WRITES_PER_HOUR,
+            Budget::Imports => IMPORTS_PER_DAY,
+        }
+    }
+
+    fn refusal(self) -> String {
+        match self {
+            Budget::Writes => format!(
+                "Home Assistant has sent {WRITES_PER_HOUR} changes this hour, the most the bridge accepts, so nothing more is recorded until the hour is over. An automation may be firing far too often."
+            ),
+            Budget::Imports => format!(
+                "{IMPORTS_PER_DAY} devices have been added as things today, the most the bridge adds in a day. Add the rest tomorrow."
+            ),
+        }
+    }
+}
+
+/// A refusal because a limit was reached (HTTP 429).
+fn too_many(message: impl Into<String>) -> ApiError {
+    ApiError {
+        code: "too_many".into(),
+        message: message.into(),
+    }
+}
+
 fn not_found(what: &str) -> ApiError {
     ApiError {
         code: "not_found".into(),
@@ -69,24 +159,32 @@ fn not_paired() -> ApiError {
 /// A headless household device.
 pub struct Bridge {
     api: Api,
+    /// The bundled kinds of things, loaded the first time an event needs
+    /// them.
+    library: Option<housewright_core::template::Library>,
 }
 
 impl Bridge {
     /// Open (or create) the bridge's database and files in `dir`, with a
     /// network transport for sync.
     pub fn open(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("data folder {}: {e}", dir.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The database holds the household's keys (D-95).
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        Self::open_with_clock(dir, None)
+    }
+
+    /// As [`Bridge::open`], with a clock (tests). `None`: the system clock.
+    pub fn open_with_clock(dir: &Path, clock: Option<Box<dyn WallClock>>) -> Result<Self, String> {
+        // The database holds the household's keys (D-95).
+        http::private_dir(dir)?;
+        let path = dir.join("bridge.db");
+        let store = match clock {
+            Some(c) => Store::open_with_clock(path, c),
+            None => Store::open(path),
         }
-        let store = Store::open(dir.join("bridge.db")).map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
         let blobs = DirBlobs::open(dir.join("files")).map_err(|e| e.to_string())?;
         let mut api = Api::with_blobs(store, Box::new(blobs)).map_err(|e| e.to_string())?;
         api.set_transport(Box::new(UreqTransport::with_timeout(SYNC_TIMEOUT)));
-        Ok(Self { api })
+        Ok(Self { api, library: None })
     }
 
     /// In memory (tests). `clock` defaults to the system clock.
@@ -94,7 +192,7 @@ impl Bridge {
         let store = Store::open_in_memory(clock.unwrap_or_else(|| Box::new(SystemClock)))?;
         let mut api = Api::new(store)?;
         api.set_transport(Box::new(UreqTransport::with_timeout(SYNC_TIMEOUT)));
-        Ok(Self { api })
+        Ok(Self { api, library: None })
     }
 
     pub fn api(&mut self) -> &mut Api {
@@ -129,6 +227,116 @@ impl Bridge {
         }
     }
 
+    // -- limits (security review BR-2) -------------------------------------
+
+    /// Remember a refusal, so the status can say what happened.
+    fn limit_hit(&self, message: &str) {
+        let now = self.store().now().as_millisecond();
+        let _ = self
+            .store()
+            .set_meta(LIMIT_HIT_KEY, &format!("{now}|{message}"));
+    }
+
+    /// What is left of `b` in the current window.
+    fn budget_left(&self, b: Budget) -> Result<u32, ApiError> {
+        let window = self
+            .store()
+            .now()
+            .as_millisecond()
+            .div_euclid(b.window_ms());
+        let used = self
+            .store()
+            .meta(b.key())?
+            .and_then(|v| {
+                let (w, n) = v.split_once(':')?;
+                (w.parse::<i64>().ok()? == window).then(|| n.parse::<u32>().ok())?
+            })
+            .unwrap_or(0);
+        Ok(b.limit().saturating_sub(used))
+    }
+
+    /// Refuse (429) when `b` is used up.
+    fn need_budget(&self, b: Budget) -> Result<u32, ApiError> {
+        match self.budget_left(b)? {
+            0 => {
+                let m = b.refusal();
+                self.limit_hit(&m);
+                Err(too_many(m))
+            }
+            n => Ok(n),
+        }
+    }
+
+    /// Count `n` changes against `b`.
+    fn spend(&self, b: Budget, n: u32) -> Result<(), ApiError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let window = self
+            .store()
+            .now()
+            .as_millisecond()
+            .div_euclid(b.window_ms());
+        let used = b.limit() - self.budget_left(b)?.min(b.limit());
+        self.store()
+            .set_meta(b.key(), &format!("{window}:{}", used.saturating_add(n)))?;
+        Ok(())
+    }
+
+    /// Whether a reading (or event) may be stored on `meter` now: at most
+    /// one every [`READING_FLOOR`] and [`READINGS_PER_DAY`] in 24 hours.
+    fn meter_room(&self, meter: &Meter, label: &str) -> Result<(), ApiError> {
+        let now = self.store().now().as_millisecond();
+        let readings = self.store().readings(meter.id)?;
+        let day = readings
+            .iter()
+            .filter(|r| now - r.at.as_millisecond() < DAY_MS)
+            .count();
+        if day >= READINGS_PER_DAY {
+            let m = format!(
+                "{label} already has {READINGS_PER_DAY} readings from the last 24 hours, the most the bridge keeps, so this one was not recorded. An automation may be sending it far too often."
+            );
+            self.limit_hit(&m);
+            return Err(too_many(m));
+        }
+        let floor = READING_FLOOR.as_millis() as i64;
+        if readings.iter().any(|r| {
+            let age = now - r.at.as_millisecond();
+            (0..floor).contains(&age)
+        }) {
+            return Err(too_many(format!(
+                "{label} got a reading less than {} minutes ago. Send at most one every {} minutes.",
+                floor / 60_000,
+                floor / 60_000
+            )));
+        }
+        Ok(())
+    }
+
+    /// The events tasks on `item` follow, and those its kind's tasks follow
+    /// (so an event still counts after its suggested task was removed).
+    fn followed_events(&mut self, item: &Item) -> Result<Vec<String>, ApiError> {
+        let mut out: Vec<String> = Vec::new();
+        for t in self.store().list_by::<Task>("item", &item.id.to_string())? {
+            if let Schedule::Triggered { event } = t.schedule {
+                out.push(event);
+            }
+        }
+        if let Some(id) = item.template.as_deref() {
+            if self.library.is_none() {
+                self.library = Some(housewright_api::bundled_library()?);
+            }
+            if let Some(t) = self.library.as_ref().and_then(|l| l.resolve(id).ok()) {
+                for k in t.tasks {
+                    if let Schedule::Triggered { event } = k.schedule {
+                        out.push(event);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     // -- reading ----------------------------------------------------------
 
     pub fn status(&mut self) -> Result<StatusOut, ApiError> {
@@ -158,6 +366,22 @@ impl Bridge {
         }
         if let Some(w) = sync["warnings"].as_array() {
             warnings.extend(w.iter().filter_map(|x| x.as_str().map(String::from)));
+        }
+        // A limit reached in the last 24 hours (security review BR-2).
+        if let Some((at, m)) = self
+            .store()
+            .meta(LIMIT_HIT_KEY)?
+            .as_deref()
+            .and_then(|v| v.split_once('|'))
+            .and_then(|(at, m)| Some((at.parse::<i64>().ok()?, m.to_string())))
+            && self.store().now().as_millisecond() - at < DAY_MS
+        {
+            let when = jiff::Timestamp::from_millisecond(at)
+                .map(|t| t.strftime("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_default();
+            warnings.push(format!(
+                "Some changes from Home Assistant were refused ({when}): {m}"
+            ));
         }
         Ok(StatusOut {
             service: "housewright-bridge".into(),
@@ -393,7 +617,9 @@ impl Bridge {
         if let Some(q) = a.qty {
             args["qty"] = json!(q);
         }
+        self.need_budget(Budget::Writes)?;
         let out = self.api.call("shopping_bought", args)?;
+        self.spend(Budget::Writes, 1)?;
         Ok(BoughtOut {
             key,
             name: out["supply"]["name"]
@@ -490,15 +716,26 @@ impl Bridge {
             Some(m) => Some(self.find_member(m)?.id),
             None => None,
         };
+        let now = self.store().now();
         let at = match a.at {
-            Some(at) if at > self.store().now() => {
+            Some(at) if at > now => {
                 return Err(ApiError::invalid("That time is in the future."));
+            }
+            Some(at)
+                if now.as_millisecond() - at.as_millisecond()
+                    > BACKDATE_LIMIT.as_millis() as i64 =>
+            {
+                return Err(ApiError::invalid(
+                    "That time is more than a week ago. Record older work in the Housewright app.",
+                ));
             }
             other => other,
         };
+        self.need_budget(Budget::Writes)?;
         self.api
             .store_mut()
             .complete_task_for(t.id, at, None, done_by)?;
+        self.spend(Budget::Writes, 1)?;
         let t: Task = self.store().fetch(&t.id.to_string())?;
         self.task_out(&v, &t)
     }
@@ -522,10 +759,12 @@ impl Bridge {
         if days_between(v.today, until) > 366 {
             return Err(ApiError::invalid("Snooze for at most a year."));
         }
+        self.need_budget(Budget::Writes)?;
         self.api.call(
             "snooze",
             json!({"id": t.id.to_string(), "until": until.to_string()}),
         )?;
+        self.spend(Budget::Writes, 1)?;
         self.task_out(&v, &t)
     }
 
@@ -587,7 +826,11 @@ impl Bridge {
                 return Ok(skip("too soon"));
             }
         }
+        let label = format!("The meter '{}' on {}", meter.name, item.name);
+        self.meter_room(&meter, &label)?;
+        self.need_budget(Budget::Writes)?;
         self.api.store_mut().record_reading(meter.id, value, None)?;
+        self.spend(Budget::Writes, 1)?;
         let tasks = self.item_tasks(
             &v,
             item.id,
@@ -630,8 +873,47 @@ impl Bridge {
         }
         let v = self.view()?;
         let item = self.find_item(&v, &a.item)?;
+        // Only events a task on the thing (or its kind) follows: each new
+        // name would otherwise make a meter that syncs everywhere for good.
+        if !self.followed_events(&item)?.contains(&event) {
+            return Err(ApiError::invalid(format!(
+                "No task on {} follows a {} alert, so nothing was recorded. Add a task that follows it in the Housewright app first.",
+                item.name,
+                event.replace('_', " ")
+            )));
+        }
         let meters: Vec<Meter> = self.store().list_by("item", &item.id.to_string())?;
-        let meter = match meters.into_iter().find(|m| m.key == event) {
+        let count = meters.len();
+        let found = meters.into_iter().find(|m| m.key == event);
+        let now = self.store().now();
+        let recent_on = |b: &Self, m: &Meter| -> Result<bool, ApiError> {
+            Ok(b.store().readings(m.id)?.iter().any(|l| {
+                let age = now.as_millisecond() - l.at.as_millisecond();
+                age >= 0 && (age as u128) < EVENT_DEDUPE.as_millis()
+            }))
+        };
+        // A repeat within the dedupe time changes nothing and is answered
+        // as before; anything else counts against the limits.
+        let repeat = match &found {
+            Some(m) => recent_on(self, m)?,
+            None => false,
+        };
+        if !repeat {
+            if found.is_none() && count >= METERS_PER_ITEM {
+                return Err(ApiError::invalid(format!(
+                    "{} already has {METERS_PER_ITEM} meters and alerts, the most the bridge adds to one thing.",
+                    item.name
+                )));
+            }
+            if let Some(m) = &found {
+                self.meter_room(
+                    m,
+                    &format!("The {} alerts on {}", event.replace('_', " "), item.name),
+                )?;
+            }
+            self.need_budget(Budget::Writes)?;
+        }
+        let meter = match found {
             Some(m) => m,
             None => {
                 let m = Meter {
@@ -659,6 +941,7 @@ impl Bridge {
         if !recent {
             let n = last.map(|l| l.value).unwrap_or(0.0) + 1.0;
             self.api.store_mut().record_reading(meter.id, n, None)?;
+            self.spend(Budget::Writes, 1)?;
         }
         let mine: Vec<Task> = self
             .store()
@@ -714,11 +997,16 @@ impl Bridge {
             .unwrap_or_default())
     }
 
+    /// The thing a device is already recorded as. Only things the API may
+    /// show count: matching a sensitive one would tell Home Assistant it
+    /// exists, and its id (D-41). A device named like one is added as a
+    /// new, ordinary thing instead.
     fn existing(&self, v: &View, d: &DeviceIn) -> Option<String> {
         v.items
             .values()
             .find(|i| {
-                i.name.eq_ignore_ascii_case(d.name.trim())
+                i.sensitivity == Sensitivity::Normal
+                    && i.name.eq_ignore_ascii_case(d.name.trim())
                     && i.make.as_deref().unwrap_or("") == d.manufacturer.as_deref().unwrap_or("")
                     && i.model.as_deref().unwrap_or("") == d.model.as_deref().unwrap_or("")
             })
@@ -756,6 +1044,7 @@ impl Bridge {
         if devices.len() > 200 {
             return Err(ApiError::invalid("Import at most 200 devices at a time."));
         }
+        let mut left = self.need_budget(Budget::Imports)?;
         let names = self.template_names()?;
         let mut out = ImportOut::default();
         for d in devices {
@@ -786,6 +1075,15 @@ impl Bridge {
                 });
                 continue;
             };
+            if left == 0 {
+                out.skipped.push(Skipped {
+                    id: d.id,
+                    reason: format!(
+                        "{IMPORTS_PER_DAY} devices were added today, the most in a day; add it tomorrow"
+                    ),
+                });
+                continue;
+            }
             let added = self.api.call(
                 "add_from_template",
                 json!({
@@ -804,6 +1102,15 @@ impl Bridge {
                 template,
                 suggested_tasks: added["tasks"].as_array().map_or(0, |a| a.len()),
             });
+            self.spend(Budget::Imports, 1)?;
+            left -= 1;
+        }
+        if out
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("most in a day"))
+        {
+            self.limit_hit(&Budget::Imports.refusal());
         }
         Ok(out)
     }
@@ -1010,16 +1317,5 @@ fn sentence(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
-    }
-}
-
-/// Make sure `at` (when given) is not used to rewrite history far back.
-pub fn parse_at(s: Option<&str>) -> Result<Option<Timestamp>, ApiError> {
-    match s.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(None),
-        Some(s) => s
-            .parse::<Timestamp>()
-            .map(Some)
-            .map_err(|e| ApiError::invalid(format!("'{s}' is not a time: {e}"))),
     }
 }

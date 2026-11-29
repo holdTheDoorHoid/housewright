@@ -5,13 +5,31 @@
 //! ```text
 //! library-sync copy --from ../housewright-library [--version 2026.11.28]
 //!     copy a local checkout (must be clean); the commit is recorded
-//! library-sync fetch --tag v2026.11.28 [--version ...]
-//!     download that tag's tarball from GitHub and copy it
+//! library-sync fetch --tag v2026.11.28 [--version ...] [--expect-commit SHA]
+//!     download that tag's tarball from GitHub and copy it; with
+//!     --expect-commit (the full 40-character commit, which a tag, being
+//!     movable, is not) it stops if the tarball is a different commit
 //! library-sync check
 //!     check library/ against templates/ (what the tests also do)
 //! library-sync bundle --out DIR
 //!     write DIR/latest.json and DIR/library-<version>.json.gz from library/,
 //!     the two files the app's "Get appliance library updates" reads
+//!     (the note is unsigned: the app takes it only once signed)
+//!
+//! The owner's release signing (TL-1; the procedure is in
+//! docs/security-reviews/2026-11-29-fixes/library-signing.md):
+//! library-sync keygen --out FILE
+//!     make a signing key: FILE is private (owner-only permissions, never
+//!     overwritten); prints only the public key line for the app
+//! library-sync diff --old A --new B
+//!     what changed between two versions, in plain words; A and B are each
+//!     a .json.gz library file, a folder holding latest.json and its file,
+//!     or a library folder like library/
+//! library-sync sign --key FILE --dir DIR [--days 90]
+//!     sign DIR/latest.json in place, valid for 90 days from today, after
+//!     checking the library file beside it matches its size and SHA-256
+//! library-sync verify --dir DIR [--trust PUBLIC_KEY]
+//!     what the app will make of DIR/latest.json today
 //! ```
 //!
 //! Run from the repository root. It only ever writes inside `library/` (and
@@ -25,6 +43,9 @@ use std::process::{Command, ExitCode};
 use housewright_core::appliances::bundle::{self, Bundle, MANIFEST_FORMAT, Manifest};
 use housewright_core::appliances::{Library, SnapshotMeta};
 use housewright_core::template::Library as Templates;
+
+mod diff;
+mod signing;
 
 const REPO: &str = "https://github.com/holdTheDoorHoid/housewright-library";
 const OUT: &str = "library";
@@ -44,7 +65,7 @@ fn main() -> ExitCode {
             None => Err("copy needs --from <library checkout>".into()),
         },
         Some("fetch") => match flag("--tag") {
-            Some(tag) => fetch_tag(&tag, flag("--version")),
+            Some(tag) => fetch_tag(&tag, flag("--version"), flag("--expect-commit")),
             None => Err("fetch needs --tag <tag>".into()),
         },
         Some("check") => check().map(|l| {
@@ -61,8 +82,66 @@ fn main() -> ExitCode {
             Some(out) => write_release(Path::new(&out)),
             None => Err("bundle needs --out <dir>".into()),
         },
+        Some("keygen") => match flag("--out") {
+            Some(out) => signing::keygen(Path::new(&out)).map(|public| {
+                println!("Private key written to {out} (readable only by you).");
+                println!("Keep it offline (a USB stick, plus a second copy kept elsewhere).");
+                println!("Never put it in GitHub, CI, email or a cloud drive.");
+                println!();
+                println!("Public key: {public}");
+                println!("Paste this line into TRUSTED_LIBRARY_KEYS in crates/crypto/src/library.rs:");
+                println!("    \"{public}\",");
+            }),
+            None => Err("keygen needs --out <file for the private key>".into()),
+        },
+        Some("sign") => match (flag("--key"), flag("--dir")) {
+            (Some(key), Some(dir)) => (|| {
+                let days = match flag("--days") {
+                    Some(d) => d.parse().map_err(|_| format!("'{d}' is not a number of days"))?,
+                    None => signing::DEFAULT_DAYS,
+                };
+                let seed = signing::read_key(Path::new(&key))?;
+                let s = signing::sign(Path::new(&dir), &seed, days, today())?;
+                println!(
+                    "Signed library {} (latest.json in {dir}); devices will take it until {}.",
+                    s.version, s.not_after
+                );
+                println!("Signing key: {}", s.key);
+                if !s.trusted_by_this_app {
+                    println!(
+                        "WARNING: this key is not in TRUSTED_LIBRARY_KEYS in this checkout, so the app here would refuse it."
+                    );
+                }
+                Ok(())
+            })(),
+            _ => Err("sign needs --key <private key file> --dir <folder with latest.json>".into()),
+        },
+        Some("verify") => match flag("--dir") {
+            Some(dir) => {
+                let trust = flag("--trust");
+                let keys: Vec<&str> = match &trust {
+                    Some(k) => vec![k.as_str()],
+                    None => housewright_crypto::library::TRUSTED_LIBRARY_KEYS.to_vec(),
+                };
+                signing::verify(Path::new(&dir), &keys, today()).map(|s| println!("{s}"))
+            }
+            None => Err("verify needs --dir <folder with latest.json>".into()),
+        },
+        Some("diff") => match (flag("--old"), flag("--new")) {
+            (Some(old), Some(new)) => (|| {
+                let t = templates()?;
+                let old = load_any(Path::new(&old), &t)?;
+                let new = load_any(Path::new(&new), &t)?;
+                let shipped = check().ok();
+                for line in diff::diff(&old, &new, shipped.as_ref()) {
+                    println!("{line}");
+                }
+                Ok(())
+            })(),
+            _ => Err("diff needs --old <previous release> --new <new release>".into()),
+        },
         _ => Err(
-            "usage: library-sync copy --from DIR | fetch --tag TAG | check | bundle --out DIR"
+            "usage: library-sync copy --from DIR | fetch --tag TAG [--expect-commit SHA] | check | bundle --out DIR | keygen --out FILE | diff --old A --new B | sign --key FILE --dir DIR [--days N] | verify --dir DIR [--trust KEY]"
                 .into(),
         ),
     };
@@ -73,6 +152,48 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Today's date (UTC), from this computer's clock.
+fn today() -> jiff::civil::Date {
+    housewright_core::schedule::civil_date(jiff::Timestamp::now(), &jiff::tz::TimeZone::UTC)
+}
+
+/// The fields of a note its signature covers.
+pub(crate) fn fields(m: &Manifest) -> housewright_crypto::library::ReleaseFields<'_> {
+    housewright_crypto::library::ReleaseFields {
+        library_format: m.library_format,
+        version: &m.version,
+        commit: &m.commit,
+        published: &m.published,
+        bundle: &m.bundle,
+        sha256: &m.sha256,
+        size: m.size,
+        not_after: &m.not_after,
+    }
+}
+
+/// A library from a `.json.gz` file, a folder holding `latest.json` and
+/// the file it names, or a library folder (with `SNAPSHOT.toml`). Loaded
+/// leniently, so a diff still shows a version with problems.
+fn load_any(p: &Path, t: &Templates) -> Result<Library, String> {
+    let b = if p.is_file() {
+        Bundle::from_gz(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?
+    } else if p.join("latest.json").is_file() {
+        let m = Manifest::parse(
+            &std::fs::read_to_string(p.join("latest.json")).map_err(|e| e.to_string())?,
+        )?;
+        let gz = std::fs::read(p.join(&m.bundle)).map_err(|e| format!("{}: {e}", m.bundle))?;
+        m.verify(&gz)?;
+        Bundle::from_gz(&gz)?
+    } else {
+        let (mut files, _) = read_tree(p)?;
+        let snap = std::fs::read_to_string(p.join("SNAPSHOT.toml"))
+            .map_err(|e| format!("{}: {e}", p.join("SNAPSHOT.toml").display()))?;
+        files.insert("SNAPSHOT.toml".into(), snap);
+        Bundle::new(files)
+    };
+    Library::load(&b, t, false)
 }
 
 fn templates() -> Result<Templates, String> {
@@ -88,7 +209,17 @@ fn read_tree(root: &Path) -> Result<(BTreeMap<String, String>, String), String> 
             .collect();
         entries.sort();
         for p in entries {
-            if p.is_dir() {
+            // Never follow a link: a symlink in the tree could point at any
+            // file the person running this can read (TL-4).
+            let meta =
+                std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing a symbolic link in the library: {}",
+                    p.display()
+                ));
+            }
+            if meta.is_dir() {
                 walk(root, &p, out)?;
                 continue;
             }
@@ -107,14 +238,55 @@ fn read_tree(root: &Path) -> Result<(BTreeMap<String, String>, String), String> 
     }
     let mut files = BTreeMap::new();
     for d in DATA_DIRS {
+        refuse_symlink(&root.join(d))?;
         walk(root, &root.join(d), &mut files)?;
     }
+    refuse_symlink(&root.join("LICENSE"))?;
     let licence =
         std::fs::read_to_string(root.join("LICENSE")).map_err(|e| format!("LICENSE: {e}"))?;
     if !licence.contains("Attribution 4.0 International") {
         return Err("the library's LICENSE is not CC BY 4.0; stopping".into());
     }
     Ok((files, licence))
+}
+
+/// Fail if `p` is a symbolic link (a missing path is left for the caller's
+/// own error).
+fn refuse_symlink(p: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "refusing a symbolic link in the library: {}",
+            p.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `--expect-commit` must be a full commit hash (lowercased here).
+fn parse_expected_commit(expected: Option<&str>) -> Result<Option<String>, String> {
+    let Some(want) = expected else {
+        return Ok(None);
+    };
+    let want = want.trim().to_ascii_lowercase();
+    if want.len() != 40 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("--expect-commit needs the full 40-character commit hash".into());
+    }
+    Ok(Some(want))
+}
+
+/// The fetched archive must name exactly the expected commit (a tag can be
+/// moved after you reviewed it).
+fn check_expected_commit(actual: &str, expected: Option<&str>) -> Result<(), String> {
+    let Some(want) = parse_expected_commit(expected)? else {
+        return Ok(());
+    };
+    if actual.trim().to_ascii_lowercase() != want {
+        return Err(format!(
+            "the downloaded archive is commit {}, not the expected {want}; the tag may have been moved. Nothing was written",
+            actual.trim()
+        ));
+    }
+    Ok(())
 }
 
 fn snapshot_toml(version: &str, commit: &str, published: &str) -> String {
@@ -208,7 +380,13 @@ fn copy_checkout(from: &Path, version: Option<String>) -> Result<(), String> {
     install(files, licence, &commit, &published, version)
 }
 
-fn fetch_tag(tag: &str, version: Option<String>) -> Result<(), String> {
+fn fetch_tag(
+    tag: &str,
+    version: Option<String>,
+    expect_commit: Option<String>,
+) -> Result<(), String> {
+    // Reject a malformed hash before any download.
+    parse_expected_commit(expect_commit.as_deref())?;
     if !tag
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -234,6 +412,7 @@ fn fetch_tag(tag: &str, version: Option<String>) -> Result<(), String> {
         .map_err(|e| format!("not a gzip tarball: {e}"))?;
     let (entries, commit) = untar(&tar)?;
     let commit = commit.ok_or("the tarball does not say which commit it is")?;
+    check_expected_commit(&commit, expect_commit.as_deref())?;
     let mut files = BTreeMap::new();
     let mut licence = None;
     for (path, bytes) in entries {
@@ -350,6 +529,11 @@ fn write_release(out: &Path) -> Result<(), String> {
         bundle: name.clone(),
         sha256: bundle::sha256_hex(&gz),
         size: gz.len() as u64,
+        // Unsigned: the owner signs it offline (`sign`), which sets the
+        // last day of use too.
+        not_after: String::new(),
+        sig: None,
+        key: None,
     };
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join(&name), &gz).map_err(|e| e.to_string())?;
@@ -363,4 +547,84 @@ fn write_release(out: &Path) -> Result<(), String> {
         gz.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    pub(crate) fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hw-library-sync-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn empty_tree(root: &Path) {
+        for d in DATA_DIRS {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("LICENSE"), "Attribution 4.0 International\n").unwrap();
+    }
+
+    #[test]
+    fn expected_commit_must_match() {
+        assert!(check_expected_commit(SHA, None).is_ok());
+        assert!(check_expected_commit(SHA, Some(SHA)).is_ok());
+        assert!(check_expected_commit(SHA, Some(&SHA.to_uppercase())).is_ok());
+        let other = "f".repeat(40);
+        let e = check_expected_commit(SHA, Some(&other)).unwrap_err();
+        assert!(e.contains("not the expected"), "{e}");
+    }
+
+    #[test]
+    fn expected_commit_must_be_a_full_hash() {
+        for bad in ["", "abc1234", "zzzz", &"a".repeat(41)] {
+            let e = check_expected_commit(SHA, Some(bad)).unwrap_err();
+            assert!(e.starts_with("--expect-commit"), "{bad}: {e}");
+        }
+        assert!(fetch_tag("v1", None, Some("abc".into())).is_err());
+    }
+
+    #[test]
+    fn an_empty_tree_is_read() {
+        let root = scratch("plain");
+        empty_tree(&root);
+        let (files, _) = read_tree(&root).unwrap();
+        assert!(files.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_refused() {
+        let root = scratch("link-file");
+        empty_tree(&root);
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, "private").unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("brands/x.toml")).unwrap();
+        let e = read_tree(&root).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_or_licence_is_refused() {
+        let root = scratch("link-dir");
+        empty_tree(&root);
+        let outside = scratch("link-dir-outside");
+        std::os::unix::fs::symlink(&outside, root.join("brands/sub")).unwrap();
+        assert!(read_tree(&root).unwrap_err().contains("symbolic link"));
+        std::fs::remove_file(root.join("brands/sub")).unwrap();
+
+        std::fs::remove_file(root.join("LICENSE")).unwrap();
+        std::fs::write(outside.join("LICENSE"), "Attribution 4.0 International\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("LICENSE"), root.join("LICENSE")).unwrap();
+        assert!(read_tree(&root).unwrap_err().contains("symbolic link"));
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
 }

@@ -17,6 +17,11 @@ These change what the later accounts are set up with.
 - [ ] Open questions Q-44 to Q-54 in `docs/DECISIONS.md`, at least:
   Q-44 (label-reading model), Q-45 (storage block price), Q-46
   (allowances and top-ups), Q-47 (refund policy), Q-48 (backup retention).
+- [ ] The questions the 2026-11-29 security review added, Q-62 to Q-76,
+  in particular Q-62 (protect the GitHub branches and tags), Q-63 and Q-64
+  (library signing), Q-65 (store signing keys), Q-66 (how Paddle matches
+  customers), Q-73 (trial size) and Q-74 (bounced e-mail). Step 13b below
+  has the checks they lead to.
 - [ ] The trademark check (Q-01): the name goes on the business, the
   domain, the payment pages and the app stores.
 
@@ -68,8 +73,10 @@ legal entity, so it comes before any of them.
 - [ ] Set a **default payment link** (Checkout settings): the server's
   checkout addresses come from it.
 - [ ] Create a webhook destination: `https://{{HOSTING_DOMAIN}}/v1/billing/webhook`,
-  events `subscription.*` and `transaction.completed`. Save its secret
-  as `secrets/paddle-webhook-secret`.
+  events `subscription.*`, `transaction.completed` and `adjustment.*` (the
+  last one tells the server about refunds and chargebacks, so a refunded
+  top-up gives its credit back, HO-13). Save its secret as
+  `secrets/paddle-webhook-secret`.
 - [ ] Create an API key (sandbox) as `secrets/paddle-api-key`.
 - [ ] Turn on the customer portal (cancel, update card, invoices).
 - [ ] Do **not** configure Paddle trials on the plan prices: hosting's trial
@@ -83,6 +90,24 @@ legal entity, so it comes before any of them.
 - [ ] Client-side Paddle.js is not used: checkouts are created by the
   server, which records each one's transaction id; subscription and top-up
   events are honoured only for those ids (D-223).
+- [ ] Sandbox checks added by the security review (do them in the sandbox,
+  with the real server running against it; the calls behind them were written
+  from Paddle's documentation and have **never** run against Paddle):
+  - Webhooks still succeed while junk is sent to the webhook address (send a
+    few bad requests; Paddle's own deliveries must still return 200).
+  - Turn off the `subscription.created` delivery for one test subscription:
+    it must still become active when the next event arrives, and the daily
+    check (once a UTC day) must find it too. The log shows an `ALERT` line for
+    each recovery.
+  - Open a checkout from the app: the e-mail field is the account's and cannot
+    be changed to another person's. Then "Manage billing": the link must show
+    only that subscription's payment-method page, not a list of everything the
+    customer has. (Past invoices may not be listed there; Paddle e-mails
+    receipts and support can resend them.) This answers Q-66: if Paddle shows
+    anything else, stop and tell the developer.
+  - Refund a top-up in the sandbox: an `adjustment` event must reach the
+    server and take the units back.
+  - A subscription changed to other items still stops when cancelled.
 - [ ] After the full test on the sandbox (step 13): repeat in **live**
   and set `environment = "live"`.
 
@@ -98,8 +123,11 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   Postmark allows**, and say in the privacy policy how long Postmark keeps
   message bodies (titles) and recipients (review L6).
 - [ ] Postmark's sending limits and bounce alerts: the server caps
-  confirmation e-mails service-wide (`[limits] daily_code_mail`) and per
-  recipient (D-224).
+  confirmation e-mails service-wide (`[limits] daily_code_mail`), per
+  recipient (D-224), per mailbox and, since the security review, per network
+  (200 sign-in e-mails a UTC day for each IPv6 /48 or IPv4 /24,
+  `signin_mail_per_network_day`). Set up Postmark's bounce and complaint
+  handling too (Q-74); the server does not do it for you.
 
 ## 7. Twilio (texts, D-210)
 
@@ -256,6 +284,29 @@ Secrets: `paddle-api-key`, `paddle-webhook-secret`.
   `.timer` to `/etc/systemd/system/`, `hosted.example.toml` as
   `/etc/housewright/hosted.toml`, the secrets into
   `/etc/housewright/secrets/` (root, 0600).
+- [ ] **Check the server files before relying on them.** None of them could be
+  run while they were written (no Caddy, nftables, systemd or cloud-init on the
+  build machine). On the new server: `caddy validate --config /etc/caddy/Caddyfile`;
+  `nft -c -f /etc/nftables.conf` (it must print nothing); `systemd-analyze verify
+  housewright-hosted.service housewright-backup.service`; then run **one real
+  backup** (`systemctl start housewright-backup`, then `journalctl -u
+  housewright-backup`: no error; the backup unit now has strict file
+  protections, so this is the proof it can still write what it needs). After
+  the first boot, `nft list ruleset` must show the Housewright rules (the
+  ruleset is installed only if `nft -c` accepted it). Your admin address in
+  `{{ADMIN_IP}}` may be IPv6; with none, the file uses `::1`.
+- [ ] Optional: in the `Caddyfile`, fill in Paddle's published webhook
+  addresses where the commented allow-list is (look them up on Paddle's site
+  when you do; they are not written into the file).
+- [ ] If the web app is served from its own address (not only the phone
+  apps), add that address as `--app-origin` in
+  `housewright-hosted.service` (a commented line shows where); otherwise
+  browsers cannot start a sign-in from it (Q-76).
+- [ ] **Keep an offline copy of `/var/lib/housewright/hash-key`** next to the
+  restic password. The server makes it at first start (32 random bytes). It
+  scrambles the internet addresses, mailboxes and phone numbers the service
+  counts, and it is deliberately **not** in backups. If it is lost on a
+  restore, counters reset and the memory of who has had a free trial is lost.
 
 ### Pruning backups, and how long a copy lives
 
@@ -295,7 +346,8 @@ page changes.
 ## 11. Build and start
 
 - [ ] `cargo build --release --locked -p housewright-server`, copy to
-  `/usr/local/bin/`.
+  `/usr/local/bin/`. The first start after an update counts each household's
+  storage once (one moment on a large server).
 - [ ] `systemctl enable --now housewright-hosted caddy housewright-backup.timer`
 - [ ] `curl https://{{HOSTING_DOMAIN}}/v1/health` shows `"hosting"` with the
   seller's name and prices. `journalctl -u housewright-hosted` shows no
@@ -337,6 +389,113 @@ snapshot: a new one would stop every browser's push reminders.
   "You have something due".
 - [ ] AI label reading on a few real labels.
 
+## 13b. Security checks before opening (added 2026-11-29)
+
+Everything here comes from the full security review
+(`docs/security-reviews/2026-11-29-full-review.md`). Do it after step 13 and
+before step 14. Items marked "owner" need your own account or decision; the
+rest are checks.
+
+- [ ] **GitHub protection (owner, CI-1; Q-62).** On
+  `github.com/holdTheDoorHoid/housewright`, and the same on
+  `housewright-library` where it says "both": a passkey or two-step login on
+  your account first; a ruleset protecting `main` (needs a pull request and the
+  checks `check`, `deny`, `web`, `home-assistant` and `ios` to pass; leave
+  `deny-app` out until it has been green once, and never require `android`;
+  do not tick "require review from Code Owners" while you are the only
+  maintainer, or GitHub will lock you out); a tag ruleset for `v*` that
+  restricts deletions and updates; "Require actions to be pinned to a
+  full-length commit SHA" (merge the pinned workflow first); Dependabot alerts,
+  security updates and version updates, secret scanning and push protection;
+  "Require approval for all outside collaborators"; and tokens only
+  fine-grained, one per task, one repository, with an expiry. The exact menu
+  names are in `docs/security-reviews/2026-11-29-fixes/ci-supply.md` (menus
+  change; look for the nearest label). On `housewright-library`, branch
+  `published` must be writable only by the GitHub Actions app.
+- [ ] **First CI run on the pinned workflow.** The new `deny-app` job (it
+  checks the app's own 727 packages) has never run and may be red. Go through
+  each finding: update the dependency, or add an entry with a reason to
+  `deny.toml`. Make it a required check only after it has gone green once.
+  Check that the new `npm audit` step and the Gradle wrapper check also pass.
+- [ ] **Library signing key (owner, TL-1; Q-63, Q-64).** Until this is done the
+  app accepts no library update at all (it keeps the library that came with
+  it), so this can wait, but then "Check now" says updates are not available.
+  Steps, on a computer you trust, with a USB stick: (1) from the Housewright
+  folder run `cargo run -p housewright-library-sync -- keygen --out
+  /media/USB/housewright-library-main.key` and again with
+  `housewright-library-spare.key`; each prints a line like `"3f1c...e9",`. (2)
+  Copy both files to a second USB stick kept somewhere else (a drawer at work,
+  a safe). Never put them in GitHub, CI, e-mail or a cloud drive. (3) Paste the
+  two printed lines into `TRUSTED_LIBRARY_KEYS` in
+  `crates/crypto/src/library.rs` (main first) and ship an app release. Then,
+  for each library release (every few weeks): download the artifact the
+  library repository's workflow built; read what changed with
+  `cargo run -p housewright-library-sync -- diff --old library --new
+  ~/Downloads/release` (read the first section, domains, phone numbers and
+  brands, carefully; the second should say "(no changes)"); plug in the stick
+  and run `... sign --key /media/USB/housewright-library-main.key --dir
+  ~/Downloads/release`; unplug it; run `... verify --dir ~/Downloads/release`;
+  upload both files to the `published` branch. A signed release stays valid 90
+  days (never more than 180): to keep one current, sign the same folder again
+  and upload `latest.json`. If a key is lost, sign with the spare and make a new
+  spare in the next app release. If a key may be stolen, sign the next release
+  with the spare and ship an app release that removes the stolen key's line.
+  This needs the library repository's publishing job changed first (owner's
+  go-ahead: Q-64): it must build the files and keep them as a download, and
+  must hold no signing key.
+- [ ] **Store signing keys (owner, CI-5, SH-11; Q-65).** Before the first store
+  release, in GitHub: "Settings", "Environments", "New environment", name it
+  `release`; tick "Required reviewers" and add yourself; under "Deployment
+  branches and tags" choose "Selected branches and tags" and add `v*`. Put the
+  store signing and store API keys in that environment only, not in repository
+  secrets. Android: use Play App Signing (Google keeps the real key; CI holds
+  only an upload key). iOS: see `docs/IOS-RELEASE.md`. Releases are made only
+  from protected `v*` tags.
+- [ ] **Release builds (SH-11, SH-12).** Android: a release `signingConfig` in
+  `gen/android/app/build.gradle.kts` reading a keystore kept outside the
+  repository. On the finished release package, `apkanalyzer manifest print`
+  must show no `android:debuggable`, `allowBackup` as you decided (Q-57 and the
+  Android twin of it), and `taskAffinity=""`; `chrome://inspect` must not list
+  the app's WebView. iOS: see `docs/IOS-RELEASE.md`. On both, a smoke test:
+  open a binder PDF, share a backup, open a contractor's website, and take a
+  screenshot on the recovery-key screen (on Android it must be refused). Also
+  check, on a real phone, the lock-screen setting (Settings, "Hide reminder
+  details on the lock screen"): on Android with it on, a reminder must show
+  nothing on a locked phone (Q-68).
+- [ ] **Device keys on real phones (SH-1; D-304 to D-309; Q-57, Q-77).** None
+  of this has run on a phone. On a real Android phone and a real iPhone with
+  sync on: restore from a backup, and transfer to a new phone. The new phone
+  must show all records, have sync off, say once that the copy came from a
+  backup, and be able to join again after Housewright is removed and installed
+  again. Launch before the first unlock after a restart (a reminder's Done):
+  nothing may be lost or reset, and sync must resume after unlock. On Android,
+  check with `adb shell run-as` or a rooted test phone that `no_backup/` holds
+  only the wrapped key, and that a backup made with `bmgr` or `adb backup`
+  lacks it. The Gradle build must accept the two backup rule files.
+- [ ] **Web app headers (WE-3).** If you host the web app, its host must send,
+  on every response: `Content-Security-Policy: frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Serve it
+  on its own address, never the sync server's. Then open the web app in a
+  browser with the developer console open and look for content-policy
+  complaints (the policy was tightened by reading the code, not by a browser
+  run).
+- [ ] **Sync server flags.** For a self-hosted server and for hosting: check
+  `LimitNOFILE=65536` is in the service file; if a proxy is on another machine
+  or container, `--trusted-proxy` names it (otherwise every limit sees only
+  the proxy); `--max-bodies` and `--max-uploads` are left at 64 and 8 unless you
+  have a reason. Test that `https://{{HOSTING_DOMAIN}}/v1/health` still answers
+  while a large upload is running.
+- [ ] **Monthly (add to Recurring tasks):** `journalctl -u housewright-hosted |
+  grep ALERT`. The alerts are: a webhook refused, billing needing a look, a
+  payment recovered from Paddle, a reminder ceiling reached, a round of
+  reminders over 500, trials paused, a nearly full disk.
+- [ ] **Home Assistant add-on (BR-1; Q-67).** When it is built: confirm in a
+  real Home Assistant that the add-on starts, that `housewright/bridge-token`
+  and `housewright/registration-token` appear in Home Assistant's configuration
+  folder, that the log shows neither token, and that adding the integration
+  with an empty token box works.
+
 ## 14. Open the doors
 
 - [ ] Switch Paddle to live (step 5), restart.
@@ -374,4 +533,7 @@ snapshot: a new one would stop every browser's push reminders.
 | Healthchecks.io (or similar) login for the staleness alert | the owner | 9 |
 | Tenant page release key | offline only | 10 |
 | VAPID key | made by the server in `/var/lib/housewright/vapid-key`; in backups | 11 |
+| Hash key (scrambles addresses and mailboxes) | made by the server in `/var/lib/housewright/hash-key`; **not** in backups; keep an offline copy | 9 |
+| Library signing keys (main and spare) | two USB sticks, offline; the public lines go in `crates/crypto/src/library.rs` | 13b |
+| Store signing and API keys | the `release` environment on GitHub only | 13b |
 | SSH key | the owner's machine | 9 |

@@ -602,3 +602,112 @@ fn blobs_survive_reopening_a_sqlite_blob_file() {
     assert_eq!(b.get(&h).unwrap().unwrap(), b"kept");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// WE-1: an attachment record stored before records were checked can say
+/// `text/html`, or name bytes that are not what it claims. The type
+/// reported is only ever a JPEG photo or a PDF (anything else is
+/// `application/octet-stream`), and the bytes are handed out only when they
+/// really are of the reported type.
+#[test]
+fn we1_attachment_types_are_never_taken_from_the_record() {
+    let path = std::env::temp_dir().join(format!(
+        "hw-api-we1-{NOW_MS}-{}-{}.db",
+        std::process::id(),
+        line!()
+    ));
+    let mut blobs = MemoryBlobs::default();
+    let html = b"<html><script>alert(1)</script></html>".to_vec();
+    let html_hash = blobs.put(&html).unwrap();
+    let store = Store::open_with_clock(&path, Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let mut a = Api::with_blobs(store, Box::new(blobs)).unwrap();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
+    );
+    let item = add(&mut a, "furnace");
+    let on_item = json!({"about_kind": "item", "about_id": item});
+    let photo = upload(&mut a, "attach", on_item.clone(), &png(40, 30, 9));
+    let pdf_bytes = b"%PDF-1.4\n% test\n%%EOF\n".to_vec();
+    let pdf = upload(&mut a, "attach", on_item.clone(), &pdf_bytes);
+
+    // Records as an older version could have stored them.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let set = |id: &Value, field: &str, value: &str| {
+        c.execute(
+            &format!("UPDATE attachment SET data = json_set(data, '$.{field}', ?1) WHERE id = ?2"),
+            [value, id.as_str().unwrap()],
+        )
+        .unwrap();
+    };
+    // A real photo whose record now says it is a web page.
+    set(&photo["id"], "media_type", "text/html");
+    // A real PDF whose record says it is a photo.
+    set(&pdf["id"], "media_type", "image/jpeg");
+    // A web page whose record says it is a photo: copy the photo record.
+    let fake = upload(&mut a, "attach", on_item.clone(), &png(20, 20, 200));
+    set(&fake["id"], "sha256", &html_hash);
+    set(&fake["id"], "media_type", "image/jpeg");
+    c.execute(
+        "UPDATE attachment SET data = json_remove(data, '$.thumb_sha256') WHERE id = ?1",
+        [fake["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    // A web page that says so.
+    let page = upload(&mut a, "attach", on_item.clone(), &png(20, 20, 100));
+    set(&page["id"], "sha256", &html_hash);
+    set(&page["id"], "media_type", "text/html");
+    drop(c);
+
+    let listed = call(&mut a, "attachments", on_item);
+    let type_of = |id: &Value| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == *id)
+            .unwrap()["media_type"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    for x in listed.as_array().unwrap() {
+        let t = x["media_type"].as_str().unwrap();
+        assert!(
+            ["image/jpeg", "application/pdf", "application/octet-stream"].contains(&t),
+            "{t}"
+        );
+    }
+    assert_eq!(type_of(&photo["id"]), "application/octet-stream");
+    assert_eq!(type_of(&page["id"]), "application/octet-stream");
+
+    let file = |a: &mut Api, id: &Value, thumb: bool| {
+        a.call_download("attachment_file", json!({"id": id, "thumb": thumb}))
+    };
+    // Reported as unknown: handed out as it is (the interface only saves it).
+    assert!(file(&mut a, &photo["id"], false).is_ok());
+    assert_eq!(file(&mut a, &page["id"], false).unwrap(), html);
+    // Claimed to be a photo or a PDF but not one: refused.
+    for id in [&pdf["id"], &fake["id"]] {
+        let e = file(&mut a, id, false).unwrap_err();
+        assert!(e.message.contains("will not open it"), "{e}");
+    }
+    // A thumbnail is always a JPEG.
+    set_thumb_to_html(&path, &page["id"], &html_hash);
+    assert!(file(&mut a, &page["id"], true).is_err());
+    drop(a);
+    for ext in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(ext);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn set_thumb_to_html(path: &std::path::Path, id: &Value, hash: &str) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute(
+        "UPDATE attachment SET data = json_set(data, '$.thumb_sha256', ?1) WHERE id = ?2",
+        [hash, id.as_str().unwrap()],
+    )
+    .unwrap();
+}

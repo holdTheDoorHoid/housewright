@@ -22,6 +22,8 @@ class AlarmReceiver : BroadcastReceiver() {
         val body = intent.getStringExtra("body") ?: ""
         Scheduler.ensureChannel(ctx)
         val nid = notificationId(taskId)
+        val publicTitle = intent.getStringExtra("publicTitle").orEmpty()
+        val publicBody = intent.getStringExtra("publicBody").orEmpty()
         // A notice (a warranty ending, a contractor's licence lapsing) is not
         // a task: no Done or Reschedule; tapping it opens what it is about.
         val openLink = intent.getStringExtra("open").orEmpty()
@@ -38,6 +40,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setContentIntent(tap)
                 .setAutoCancel(true)
+                .also { hideOnLockScreen(ctx, it, publicTitle, publicBody) }
                 .build()
             if (allowed(ctx)) {
                 NotificationManagerCompat.from(ctx).notify(nid, n)
@@ -73,6 +76,7 @@ class AlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .addAction(0, "Done", done)
             .addAction(0, "Reschedule", reschedule)
+            .also { hideOnLockScreen(ctx, it, publicTitle, publicBody) }
             .build()
 
         if (!allowed(ctx)) {
@@ -81,6 +85,28 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         NotificationManagerCompat.from(ctx).notify(nid, n)
         Log.i(Scheduler.TAG, "reminder shown for $taskId")
+    }
+
+    /**
+     * "Hide reminder details on the lock screen" (the core sends the plain
+     * line only when it is on). VISIBILITY_SECRET keeps the reminder off the
+     * secure lock screen whatever the phone's own "sensitive content"
+     * setting is (VISIBILITY_PRIVATE, the default, only hides details when
+     * the person has already told the phone to); it still sounds, and shows
+     * in full with its buttons after unlocking. The plain public version is
+     * what any system that does show it there may use. Off: nothing changes.
+     */
+    private fun hideOnLockScreen(
+        ctx: Context, b: NotificationCompat.Builder, title: String, body: String
+    ) {
+        if (title.isEmpty() && body.isEmpty()) return
+        val plain = NotificationCompat.Builder(ctx, Scheduler.CHANNEL)
+            .setSmallIcon(ctx.applicationInfo.icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .build()
+        b.setVisibility(NotificationCompat.VISIBILITY_SECRET).setPublicVersion(plain)
     }
 
     private fun allowed(ctx: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
@@ -96,6 +122,7 @@ class AlarmReceiver : BroadcastReceiver() {
             return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(RemindersPlugin.EXTRA_ACTION, action)
                 .putExtra(RemindersPlugin.EXTRA_TASK, taskId)
+                .putExtra(RemindersPlugin.EXTRA_TOKEN, LaunchToken.get(ctx))
         }
     }
 }

@@ -136,12 +136,61 @@ impl AppState {
         let Some(h) = self.hosted() else {
             return Ok(());
         };
-        match by_space(&h.db(), space)? {
-            Some(p) if writable(&p) => Ok(()),
-            Some(_) => Err(read_only_err()),
-            None => Err(ApiErr::not_found()),
-        }
+        let p = match by_space(&h.db(), space)? {
+            Some(p) if writable(&p) => p,
+            Some(_) => return Err(read_only_err()),
+            None => return Err(ApiErr::not_found()),
+        };
+        disk_check(h, &p, self.now())
     }
+}
+
+/// The free-disk watermark (review HO-5): below `trial_min_free_gb` trial
+/// households can no longer add data, below `min_free_gb` nobody can. Each
+/// first refusal of a day logs an ALERT. Free space that cannot be read
+/// refuses nothing.
+fn disk_check(h: &Hosted, p: &Plan, now: u64) -> Result<(), ApiErr> {
+    let Some(free) = h.free_bytes() else {
+        return Ok(());
+    };
+    let paid = matches!(p.state.as_str(), "active" | "past_due");
+    let lim = &h.cfg.limits;
+    let (mark, who) = if paid {
+        (HostedConfig::gb(lim.min_free_gb), "every household")
+    } else {
+        (HostedConfig::gb(lim.trial_min_free_gb), "trial households")
+    };
+    if free >= mark {
+        return Ok(());
+    }
+    super::alert_daily(
+        &h.db(),
+        if paid { "disk_all" } else { "disk_trial" },
+        now,
+        1,
+        &format!(
+            "the disk is nearly full ({} MB free): {who} can no longer add data; add storage",
+            free / (1024 * 1024)
+        ),
+    );
+    Err(ApiErr::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "server_full",
+        "Housewright hosting is short of space just now, so this change was not stored on the server. Your device keeps it and will send it later; nothing is lost.",
+    ))
+}
+
+/// Whether `claim` can still create a household: a cheap lookup made
+/// before any other work on a request to create one (review SV-2).
+pub(crate) fn claim_open(h: &Hosted, claim: &str) -> Result<bool, ApiErr> {
+    if claim.is_empty() {
+        return Ok(false);
+    }
+    Ok(h.db().query_row(
+        "SELECT EXISTS(SELECT 1 FROM households WHERE claim_hash = ?1 AND space IS NULL AND state IN ('trial', 'active', 'past_due'))",
+        [super::hash(claim)],
+        |r| r.get(0),
+    )?)
 }
 
 /// Bind a new household's space to the plan whose claim this is. Returns
@@ -157,18 +206,30 @@ pub(crate) fn claim(h: &Hosted, claim: &str, space: &str) -> Result<String, ApiE
         )
         .optional()?;
     let Some(r) = r else {
-        return Err(ApiErr::forbidden(
-            "this sign-up code is not valid (it works once); sign in to Housewright hosting again",
-        ));
+        return Err(claim_refused());
     };
     let n = conn.execute(
         "UPDATE households SET space = ?1, claim_hash = NULL WHERE ref = ?2 AND claim_hash = ?3 AND space IS NULL",
         params![space, r, hash],
     )?;
     if n == 0 {
-        return Err(ApiErr::forbidden("this sign-up code was just used"));
+        return Err(ApiErr::new(
+            StatusCode::FORBIDDEN,
+            "signup_code",
+            "this sign-up code was just used",
+        ));
     }
     Ok(r)
+}
+
+/// A household claim that cannot make a household (used, expired, or
+/// made up). Its own code, so the app can say what to do (SY-7).
+pub(crate) fn claim_refused() -> ApiErr {
+    ApiErr::new(
+        StatusCode::FORBIDDEN,
+        "signup_code",
+        "this sign-up code is not valid (it works once); sign in to Housewright hosting again",
+    )
 }
 
 pub(crate) fn unclaim(h: &Hosted, r: &str, claim: &str) {
@@ -294,10 +355,27 @@ pub(crate) fn tick(state: &AppState) {
                 }
             }
         }
-        doomed = refs(
+        // Deletions due, and any a stopped server left half done. Each
+        // is claimed (`deleting`) in one statement before anything is
+        // deleted (review HO-9): a payment applied a moment earlier
+        // means the claim changes nothing, and a payment arriving while
+        // it runs is answered "try again" until it has finished.
+        let mut d = refs("SELECT ref FROM households WHERE state = 'deleting'", &[]);
+        for r in refs(
             "SELECT ref FROM households WHERE state = 'read_only' AND delete_at_ms <= ?1",
             &[&(now as i64)],
-        );
+        ) {
+            let claimed = conn
+                .execute(
+                    "UPDATE households SET state = 'deleting' WHERE ref = ?1 AND state = 'read_only' AND delete_at_ms <= ?2",
+                    params![r, now as i64],
+                )
+                .unwrap_or(0);
+            if claimed == 1 {
+                d.push(r);
+            }
+        }
+        doomed = d;
         // Housekeeping: sign-ins, sessions, old webhook ids.
         let _ = conn.execute(
             "DELETE FROM signins WHERE expires_ms < ?1",
@@ -307,6 +385,18 @@ pub(crate) fn tick(state: &AppState) {
         let _ = conn.execute(
             "DELETE FROM webhook_events WHERE received_ms < ?1",
             [now as i64 - 90 * 86_400_000],
+        );
+        // Checkouts: a webhook or the daily check needs one for a few
+        // days at most; kept 90 days like event ids (review HO-10).
+        let _ = conn.execute(
+            "DELETE FROM checkouts WHERE created_ms < ?1",
+            [now as i64 - 90 * 86_400_000],
+        );
+        // A chargeback can come months later; card networks allow about
+        // 120 days, so top-up credits are kept 400 (review HO-13).
+        let _ = conn.execute(
+            "DELETE FROM topup_credits WHERE at_ms < ?1",
+            [now as i64 - 400 * 86_400_000],
         );
         // Retention as documented (review L2): sent reminders (and their
         // titles) a week, monthly counts 13 months, daily counters 2 days.
@@ -404,10 +494,11 @@ pub(crate) fn delete_household(state: &AppState, r: &str) -> Result<(), ApiErr> 
     forget_extras(&tx, r, None)?;
     tx.execute("DELETE FROM usage WHERE household = ?1", [r])?;
     tx.execute("DELETE FROM topups WHERE household = ?1", [r])?;
+    tx.execute("DELETE FROM topup_credits WHERE household = ?1", [r])?;
     tx.execute(
         "UPDATE households SET state = 'deleted', space = NULL, claim_hash = NULL, period = NULL,
              trial_ends_ms = NULL, ends_ms = NULL, read_only_since_ms = NULL, delete_at_ms = NULL,
-             blocks = 0 WHERE ref = ?1",
+             blocks = 0, subscription = NULL WHERE ref = ?1",
         [r],
     )?;
     tx.commit()?;

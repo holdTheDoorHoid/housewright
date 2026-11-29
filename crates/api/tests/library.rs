@@ -11,6 +11,7 @@ use housewright_core::appliances::matching::{self, Confidence};
 use housewright_core::appliances::{Library, normalise_model};
 use housewright_core::blobs::SqliteBlobs;
 use housewright_core::store::{ManualClock, Store};
+use housewright_crypto::library as signing;
 use serde_json::{Value, json};
 
 const NOW_MS: u64 = 1_795_780_800_000;
@@ -290,6 +291,75 @@ fn prefix_collisions_prefer_the_more_specific_pattern() {
     );
 }
 
+/// CO-3: a model pattern with many `*` (or a very long one) is refused by
+/// the strict load an update must pass, and left out of a lenient one.
+#[test]
+fn co3_patterns_with_many_stars_are_refused() {
+    let templates = bundled_library().unwrap();
+    let with_pattern = |pat: &str| {
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let k = b
+            .files
+            .keys()
+            .find(|k| k.starts_with("families/") && b.files[*k].contains("model_patterns = ["))
+            .unwrap()
+            .clone();
+        let t = b.files[&k].replacen(
+            "model_patterns = [",
+            &format!("model_patterns = [\"{pat}\", "),
+            1,
+        );
+        b.files.insert(k.clone(), t);
+        (b, k)
+    };
+    let (b, k) = with_pattern(&format!("AB{}X", "*".repeat(20)));
+    let e = Library::load(&b, &templates, true).unwrap_err();
+    assert!(e.contains("more than 3 '*'"), "{e}");
+    let l = Library::load(&b, &templates, false).unwrap();
+    assert!(l.skipped.contains(&k), "{:?}", l.skipped);
+    let (b, _) = with_pattern(&format!("AB{}", "#".repeat(39)));
+    let e = Library::load(&b, &templates, true).unwrap_err();
+    assert!(e.contains("longer than 40"), "{e}");
+    // Three stars and 40 characters are still fine.
+    let (b, _) = with_pattern(&format!("AB*#*@*{}", "#".repeat(33)));
+    Library::load(&b, &templates, true).unwrap();
+}
+
+/// SH-7: a brand (or the shared list) naming a local address as one of
+/// its domains is refused by the strict load; the lenient load leaves the
+/// brand out.
+#[test]
+fn sh7_local_brand_domains_are_refused() {
+    let templates = bundled_library().unwrap();
+    for local in ["192.168.1.1", "nas.local", "localhost", "router.lan", "nas"] {
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let k = b
+            .files
+            .keys()
+            .find(|k| k.starts_with("brands/") && b.files[*k].contains("domains = [\""))
+            .unwrap()
+            .clone();
+        let t = b.files[&k].replacen("domains = [\"", &format!("domains = [\"{local}\", \""), 1);
+        b.files.insert(k.clone(), t);
+        let e = Library::load(&b, &templates, true).unwrap_err();
+        assert!(e.contains(&format!("domain '{local}'")), "{e}");
+        let l = Library::load(&b, &templates, false).unwrap();
+        assert!(l.skipped.contains(&k), "{local}: {:?}", l.skipped);
+
+        let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
+        let t = b.files["reference/domains.toml"].replacen(
+            "shared = [\"",
+            &format!("shared = [\"{local}\", \""),
+            1,
+        );
+        b.files.insert("reference/domains.toml".into(), t);
+        let e = Library::load(&b, &templates, true).unwrap_err();
+        assert!(e.contains("shared domain"), "{e}");
+        let l = Library::load(&b, &templates, false).unwrap();
+        assert!(!l.shared_domains.iter().any(|d| d == local));
+    }
+}
+
 // -- on a thing ---------------------------------------------------------------
 
 /// A family with a task override, for the page and the choice.
@@ -547,8 +617,27 @@ fn only_the_familys_own_pdf_links_can_be_saved() {
 // -- updates ------------------------------------------------------------------
 
 /// A newer release made from the shipped files, as `library-sync bundle`
-/// would publish it.
+/// would publish it and the owner sign it (with the test key, which these
+/// tests trust through the `library-test-key` feature).
 fn release(version: &str, edit: impl Fn(&mut BTreeMap<String, String>)) -> (String, Vec<u8>) {
+    let (m, gz) = unsigned_release(version, edit);
+    (sign(m, &signing::TEST_SEED), gz)
+}
+
+/// Sign a note's fields as they are (after any change a test made).
+fn sign(mut m: Manifest, seed: &[u8; 32]) -> String {
+    let s = signing::sign(&housewright_api::library::signed_fields(&m), seed);
+    m.sig = Some(s.sig);
+    m.key = Some(s.key);
+    serde_json::to_string(&m).unwrap()
+}
+
+/// The note and file before signing, valid for 90 days from the test
+/// clock's day (2026-11-27).
+fn unsigned_release(
+    version: &str,
+    edit: impl Fn(&mut BTreeMap<String, String>),
+) -> (Manifest, Vec<u8>) {
     let mut b = Bundle::from_gz(housewright_api::library_bundle_bytes()).unwrap();
     let snap = b.files["SNAPSHOT.toml"].clone();
     let old = snap
@@ -568,12 +657,15 @@ fn release(version: &str, edit: impl Fn(&mut BTreeMap<String, String>)) -> (Stri
         library_format: 1,
         version: version.into(),
         commit,
-        published: "2026-12-01".into(),
+        published: "2026-11-27".into(),
         bundle: format!("library-{version}.json.gz"),
         sha256: bundle::sha256_hex(&gz),
         size: gz.len() as u64,
+        not_after: "2027-02-25".into(),
+        sig: None,
+        key: None,
     };
-    (serde_json::to_string(&m).unwrap(), gz)
+    (m, gz)
 }
 
 #[test]
@@ -587,19 +679,19 @@ fn a_valid_update_is_used_and_kept() {
             .unwrap()
             .starts_with("https://raw.githubusercontent.com/holdTheDoorHoid/housewright-library/")
     );
-    let (manifest, gz) = release("2099.1.1", |_| {});
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
     let c = call(&mut a, "library_check", json!({"manifest": manifest}));
     assert_eq!(c["newer"], true);
     assert!(
         c["bundle_url"]
             .as_str()
             .unwrap()
-            .ends_with("/library-2099.1.1.json.gz")
+            .ends_with("/library-2026.11.28.1.json.gz")
     );
     let s = a
         .call_upload("library_import", json!({"manifest": manifest}), &gz)
         .unwrap();
-    assert_eq!(s["version"], "2099.1.1");
+    assert_eq!(s["version"], "2026.11.28.1");
     assert_eq!(s["from_update"], true);
     // Not newer any more.
     let c = call(&mut a, "library_check", json!({"manifest": manifest}));
@@ -613,7 +705,7 @@ fn a_valid_update_is_used_and_kept() {
 fn tampered_or_bad_updates_change_nothing() {
     let mut a = setup();
     let before = call(&mut a, "library", json!({}))["version"].clone();
-    let (manifest, gz) = release("2099.1.1", |_| {});
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
 
     // One byte changed.
     let mut bad = gz.clone();
@@ -626,7 +718,7 @@ fn tampered_or_bad_updates_change_nothing() {
 
     // A different file entirely, with its own (matching) manifest but a
     // link off the brand's site: the checks refuse it.
-    let (m2, gz2) = release("2099.1.2", |files| {
+    let (m2, gz2) = release("2026.11.28.2", |files| {
         let k = files
             .keys()
             .find(|k| k.starts_with("families/"))
@@ -649,7 +741,7 @@ fn tampered_or_bad_updates_change_nothing() {
     assert!(e.message.contains("failed its checks"), "{e}");
 
     // A plain-http link.
-    let (m3, gz3) = release("2099.1.3", |files| {
+    let (m3, gz3) = release("2026.11.28.3", |files| {
         let k = files
             .keys()
             .find(|k| k.starts_with("brands/"))
@@ -673,11 +765,11 @@ fn tampered_or_bad_updates_change_nothing() {
     );
 
     // A manifest that lies about the version inside.
-    let (_, gz5) = release("2099.1.5", |_| {});
+    let (_, gz5) = release("2026.11.28.5", |_| {});
     let lying = serde_json::to_string(&Manifest {
-        version: "2099.9.9".into(),
-        bundle: "library-2099.9.9.json.gz".into(),
-        ..serde_json::from_str::<Manifest>(&release("2099.1.5", |_| {}).0).unwrap()
+        version: "2026.11.28.9".into(),
+        bundle: "library-2026.11.28.9.json.gz".into(),
+        ..serde_json::from_str::<Manifest>(&release("2026.11.28.5", |_| {}).0).unwrap()
     })
     .unwrap();
     assert!(
@@ -708,13 +800,80 @@ fn a_kept_update_is_used_after_a_restart() {
             "init",
             json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
         );
-        let (manifest, gz) = release("2099.1.1", |_| {});
+        let (manifest, gz) = release("2026.11.28.1", |_| {});
         a.call_upload("library_import", json!({"manifest": manifest}), &gz)
             .unwrap();
     }
     let mut a = Api::new(Store::open(&path).unwrap()).unwrap();
-    assert_eq!(call(&mut a, "library", json!({}))["version"], "2099.1.1");
+    assert_eq!(
+        call(&mut a, "library", json!({}))["version"],
+        "2026.11.28.1"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// TL-2: a version that is not a real date, or is dated in the future, is
+/// never offered or taken; otherwise it would count as newer than every
+/// real release after it and freeze the library.
+#[test]
+fn tl2_future_or_undated_versions_are_refused() {
+    let mut a = setup();
+    let before = call(&mut a, "library", json!({}))["version"].clone();
+    // The test clock reads 2026-11-27; a week ahead is 2026-12-04.
+    for v in [
+        "2099.1.1",
+        "2026.12.5",
+        "4294967295",
+        "2026.11.28.4294967295",
+        "2026.2.30.1",
+    ] {
+        let (manifest, gz) = release(v, |_| {});
+        let c = call(&mut a, "library_check", json!({"manifest": manifest}));
+        assert_eq!(c["newer"], false, "{v}: {c}");
+        assert!(c["bundle_url"].is_null(), "{v}");
+        let e = a
+            .call_upload("library_import", json!({"manifest": manifest}), &gz)
+            .unwrap_err();
+        assert!(e.message.contains("not used"), "{v}: {e}");
+    }
+    assert_eq!(call(&mut a, "library", json!({}))["version"], before);
+    // Within the week: fine.
+    let (manifest, gz) = release("2026.12.4", |_| {});
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": manifest}))["newer"],
+        true
+    );
+    a.call_upload("library_import", json!({"manifest": manifest}), &gz)
+        .unwrap();
+}
+
+/// TL-2: a device that already took such a version (before this rule)
+/// heals by itself: the kept update is ignored, the shipped library is
+/// used, and the next real release is offered and taken.
+#[test]
+fn tl2_a_frozen_device_heals_by_itself() {
+    let store = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    let (_, gz) = release("4294967295", |_| {});
+    let kept = Bundle::from_gz(&gz).unwrap().to_json();
+    store.set_meta("library_update", &kept).unwrap();
+    let mut a = Api::with_blobs(store, Box::new(SqliteBlobs::in_memory().unwrap())).unwrap();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
+    );
+    let s = call(&mut a, "library", json!({}));
+    assert_eq!(s["version"], "2026.11.28");
+    assert_eq!(s["from_update"], false);
+    let (manifest, gz) = release("2026.11.28.1", |_| {});
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": manifest}))["newer"],
+        true
+    );
+    let s = a
+        .call_upload("library_import", json!({"manifest": manifest}), &gz)
+        .unwrap();
+    assert_eq!(s["version"], "2026.11.28.1");
 }
 
 /// Optional fields the library added after snapshot d623c10: they parse, and an
@@ -760,4 +919,290 @@ pattern_sources = ["https://acme.example/models"]
     )
     .unwrap();
     assert_eq!(fam.unconfirmed_patterns, vec!["AX##"]);
+}
+
+// -- TL-1: signed release notes ------------------------------------------------
+
+/// Check and import a note; both must refuse it with `why`, offer no file
+/// to download, and change nothing.
+fn refused(a: &mut Api, manifest: &str, gz: &[u8], why: &str) {
+    let before = call(a, "library", json!({}));
+    let c = call(a, "library_check", json!({"manifest": manifest}));
+    assert_eq!(c["newer"], false, "{why}: {c}");
+    assert!(c["bundle_url"].is_null(), "{why}: no file may be fetched");
+    assert!(c["message"].as_str().unwrap().contains(why), "{why}: {c}");
+    let e = a
+        .call_upload("library_import", json!({"manifest": manifest}), gz)
+        .unwrap_err();
+    assert!(e.message.contains("not used"), "{why}: {e}");
+    assert!(e.message.contains(why), "{why}: {e}");
+    let after = call(a, "library", json!({}));
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(after["from_update"], before["from_update"]);
+}
+
+#[test]
+fn tl1_this_test_build_trusts_only_the_test_key() {
+    assert_eq!(signing::accepted_keys(), &[signing::TEST_KEY]);
+    let mut a = setup();
+    assert_eq!(
+        call(&mut a, "library", json!({}))["updates_available"],
+        true
+    );
+}
+
+/// With no trusted key (every release build until the owner makes one),
+/// nothing is accepted and the words say so plainly.
+#[test]
+fn tl1_with_no_trusted_key_no_update_is_accepted() {
+    let (m, _) = unsigned_release("2026.11.28.1", |_| {});
+    let signed: Manifest = serde_json::from_str(&sign(m, &signing::TEST_SEED)).unwrap();
+    let p = housewright_api::library::release_note_problem(&signed, &[], NOW_MS).unwrap();
+    assert!(p.contains("not available in this version"), "{p}");
+    assert!(
+        housewright_api::library::UPDATES_NOT_AVAILABLE
+            .contains("not available in this version of the app yet")
+    );
+    assert_eq!(
+        housewright_api::library::release_note_problem(&signed, &[signing::TEST_KEY], NOW_MS),
+        None
+    );
+}
+
+#[test]
+fn tl1_unsigned_or_unknown_key_notes_are_refused() {
+    let mut a = setup();
+    let (m, gz) = unsigned_release("2026.11.28.1", |_| {});
+    refused(
+        &mut a,
+        &serde_json::to_string(&m).unwrap(),
+        &gz,
+        "not signed",
+    );
+    refused(
+        &mut a,
+        &sign(m.clone(), &[9u8; 32]),
+        &gz,
+        "key this app does not trust",
+    );
+    // Someone else's signature under the trusted key's name.
+    let mut forged: Manifest = serde_json::from_str(&sign(m.clone(), &[9u8; 32])).unwrap();
+    forged.key = Some(signing::TEST_KEY.into());
+    refused(
+        &mut a,
+        &serde_json::to_string(&forged).unwrap(),
+        &gz,
+        "signature does not match",
+    );
+    // And it is taken once properly signed.
+    let ok = sign(m, &signing::TEST_SEED);
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": ok}))["newer"],
+        true
+    );
+    a.call_upload("library_import", json!({"manifest": ok}), &gz)
+        .unwrap();
+}
+
+/// Every signed field, changed after signing, is refused before any file
+/// is fetched (a changed SHA-256 and size would otherwise let a different
+/// file through).
+#[test]
+fn tl1_any_field_changed_after_signing_is_refused() {
+    let mut a = setup();
+    let (m, gz) = unsigned_release("2026.11.28.1", |_| {});
+    let (_, other_gz) = unsigned_release("2026.11.28.1", |files| {
+        let k = files
+            .keys()
+            .find(|k| k.starts_with("families/"))
+            .unwrap()
+            .clone();
+        files.remove(&k);
+    });
+    let signed: Manifest = serde_json::from_str(&sign(m, &signing::TEST_SEED)).unwrap();
+    /// One change made to a release note after it was signed.
+    type Edit<'a> = Box<dyn Fn(&mut Manifest) + 'a>;
+    let edits: Vec<(&str, Edit<'_>)> = vec![
+        (
+            "version",
+            Box::new(|m| {
+                m.version = "2026.11.28.2".into();
+                m.bundle = "library-2026.11.28.2.json.gz".into();
+            }),
+        ),
+        ("commit", Box::new(|m| m.commit = "0".repeat(40))),
+        ("published", Box::new(|m| m.published = "2026-11-26".into())),
+        (
+            "bundle",
+            Box::new(|m| m.bundle = "library-2026.11.28.json.gz".into()),
+        ),
+        (
+            "sha256",
+            Box::new(|m| m.sha256 = bundle::sha256_hex(&other_gz)),
+        ),
+        ("size", Box::new(|m| m.size += 1)),
+        ("not_after", Box::new(|m| m.not_after = "2027-05-01".into())),
+    ];
+    for (field, edit) in edits {
+        let mut m = signed.clone();
+        edit(&mut m);
+        let text = serde_json::to_string(&m).unwrap();
+        let body: &[u8] = if field == "sha256" { &other_gz } else { &gz };
+        let c = call(&mut a, "library_check", json!({"manifest": text}));
+        assert!(c["bundle_url"].is_null(), "{field}: {c}");
+        assert!(
+            c["message"]
+                .as_str()
+                .unwrap()
+                .contains("signature does not match"),
+            "{field}: {c}"
+        );
+        let e = a
+            .call_upload("library_import", json!({"manifest": text}), body)
+            .unwrap_err();
+        assert!(
+            e.message.contains("signature does not match"),
+            "{field}: {e}"
+        );
+    }
+    assert_eq!(call(&mut a, "library", json!({}))["from_update"], false);
+}
+
+#[test]
+fn tl1_expired_or_future_dated_notes_are_refused() {
+    let mut a = setup();
+    // The test clock reads 2026-11-27.
+    for (published, not_after, why) in [
+        ("2026-09-01", "2026-11-26", "expired on 2026-11-26"),
+        ("2026-12-05", "2027-03-01", "after today"),
+        ("2026-11-27", "2027-11-27", "within 180 days"),
+        ("2026-11-27", "", "last day of use"),
+    ] {
+        let (mut m, gz) = unsigned_release("2026.11.28.1", |_| {});
+        m.published = published.into();
+        m.not_after = not_after.into();
+        refused(&mut a, &sign(m, &signing::TEST_SEED), &gz, why);
+    }
+    // The last day itself is still fine.
+    let (mut m, _) = unsigned_release("2026.11.28.1", |_| {});
+    m.published = "2026-09-01".into();
+    m.not_after = "2026-11-27".into();
+    let ok = sign(m, &signing::TEST_SEED);
+    assert_eq!(
+        call(&mut a, "library_check", json!({"manifest": ok}))["newer"],
+        true
+    );
+}
+
+fn api_with_kept(note: &str, gz: &[u8]) -> Api {
+    use base64::Engine as _;
+    let store = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
+    store.set_meta("library_update_note", note).unwrap();
+    store
+        .set_meta(
+            "library_update_gz",
+            &base64::engine::general_purpose::STANDARD.encode(gz),
+        )
+        .unwrap();
+    let mut a = Api::with_blobs(store, Box::new(SqliteBlobs::in_memory().unwrap())).unwrap();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Home", "your_name": "Alex", "time_zone": "America/New_York"}),
+    );
+    a
+}
+
+/// A kept update is checked again at every start: without a valid signed
+/// note (earlier test builds kept none) it is ignored in favour of the
+/// shipped library. Its last day of use is not checked again: a library
+/// that was valid when taken stays in use.
+#[test]
+fn tl1_kept_updates_are_checked_again_at_start() {
+    let (m, gz) = unsigned_release("2026.11.28.1", |_| {});
+    let version = |a: &mut Api| call(a, "library", json!({}))["version"].clone();
+
+    let mut a = api_with_kept(&serde_json::to_string(&m).unwrap(), &gz);
+    assert_eq!(version(&mut a), "2026.11.28");
+    let mut a = api_with_kept(&sign(m.clone(), &[9u8; 32]), &gz);
+    assert_eq!(version(&mut a), "2026.11.28");
+    // A file that does not match its note.
+    let mut bad = gz.clone();
+    let n = bad.len() / 2;
+    bad[n] ^= 1;
+    let mut a = api_with_kept(&sign(m.clone(), &signing::TEST_SEED), &bad);
+    assert_eq!(version(&mut a), "2026.11.28");
+    // The real thing, long past its note's last day: still used.
+    let mut old = m.clone();
+    old.published = "2026-09-01".into();
+    old.not_after = "2026-10-01".into();
+    let mut a = api_with_kept(&sign(old, &signing::TEST_SEED), &gz);
+    assert_eq!(version(&mut a), "2026.11.28.1");
+    assert_eq!(call(&mut a, "library", json!({}))["from_update"], true);
+}
+
+/// The defence that survives a stolen signing key: a properly signed
+/// update still cannot change a shipped brand's domains or phone number,
+/// add a shared domain, or add a brand answering to a shipped brand's
+/// name. A normal update (a new brand of its own) is taken.
+#[test]
+fn tl1_a_stolen_key_cannot_move_shipped_brands_links_or_phones() {
+    let mut a = setup();
+    let first_brand = |files: &BTreeMap<String, String>| {
+        files
+            .keys()
+            .find(|k| k.starts_with("brands/") && files[*k].contains("phone = \""))
+            .unwrap()
+            .clone()
+    };
+    let (m, gz) = release("2026.11.28.1", |files| {
+        let k = first_brand(files);
+        let t = files[&k].replacen("domains = [\"", "domains = [\"support-manuals.com\", \"", 1);
+        files.insert(k, t);
+    });
+    let e = a
+        .call_upload("library_import", json!({"manifest": m}), &gz)
+        .unwrap_err();
+    assert!(e.message.contains("only an app update may add"), "{e}");
+
+    let (m, gz) = release("2026.11.28.1", |files| {
+        let k = first_brand(files);
+        let t = files[&k].clone();
+        let at = t.find("phone = \"").unwrap() + "phone = \"".len();
+        let end = at + t[at..].find('"').unwrap();
+        files.insert(k, format!("{}900-555-0199{}", &t[..at], &t[end..]));
+    });
+    let e = a
+        .call_upload("library_import", json!({"manifest": m}), &gz)
+        .unwrap_err();
+    assert!(e.message.contains("phone number"), "{e}");
+
+    let (m, gz) = release("2026.11.28.1", |files| {
+        let t = files["reference/domains.toml"].replacen(
+            "shared = [\"",
+            "shared = [\"recall-notices.org\", \"",
+            1,
+        );
+        files.insert("reference/domains.toml".into(), t);
+    });
+    assert!(
+        a.call_upload("library_import", json!({"manifest": m}), &gz)
+            .unwrap_err()
+            .message
+            .contains("shared domain")
+    );
+    assert_eq!(call(&mut a, "library", json!({}))["from_update"], false);
+
+    // A new brand with domains of its own: a normal update.
+    let (m, gz) = release("2026.11.28.1", |files| {
+        files.insert(
+            "brands/acme-heat.toml".into(),
+            "format = 1\nid = \"acme-heat\"\nname = \"Acme Heat\"\ndomains = [\"acmeheat.com\"]\nwebsite = \"https://www.acmeheat.com/\"\nsupport_url = \"https://www.acmeheat.com/support/\"\nphone = \"800-555-0100\"\n".into(),
+        );
+    });
+    let s = a
+        .call_upload("library_import", json!({"manifest": m}), &gz)
+        .unwrap();
+    assert_eq!(s["from_update"], true);
+    assert_eq!(s["brands"], lib().brands.len() + 1);
 }

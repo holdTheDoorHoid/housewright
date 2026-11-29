@@ -39,7 +39,7 @@ pub extern "system" fn Java_app_housewright_reminders_NativeCore_call(
     let cmd = text(&mut env, &cmd);
     let args = text(&mut env, &args);
     let out = match serde_json::from_str::<Value>(if args.is_empty() { "null" } else { &args }) {
-        Ok(a) => match crate::core::call(&path, &cmd, a) {
+        Ok(a) => match crate::core::native_call(&path, &cmd, a) {
             Ok(v) => json!({ "ok": v }),
             Err(e) => json!({ "error": e }),
         },
