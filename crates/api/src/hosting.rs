@@ -59,6 +59,14 @@ const UPLOADED: &str = "hosting:uploaded:";
 /// The newest tenant page release accepted, per server address (review
 /// N5; pass 2, P6: kept per server, and resettable).
 const PAGE_MIN: &str = "hosting:page_min_release:";
+/// What the person chose on this device for a reminder destination this
+/// device created: its channel and whether to include titles (review
+/// SY-2, D-214). The server's list says which destinations exist; only
+/// this record says the person agreed to share with one, and how.
+const CONSENT_DEST: &str = "hosting:consent:dest:";
+/// A reminder extra as this device last set it: present while it is on
+/// here (switched on here, or a destination for it was added here).
+const CONSENT_EXTRA: &str = "hosting:consent:extra:";
 /// The app's own hosting address (D-220), set at build time from the one
 /// setting `HW_HOSTING_URL` / `VITE_HOSTING_URL` (see `build.rs`).
 const HOSTING_URL: &str = env!("HOUSEWRIGHT_HOSTING_URL");
@@ -85,6 +93,23 @@ struct Pending {
 struct CachedPlan {
     at_ms: u64,
     plan: PlanView,
+}
+
+/// This device's own record of a destination it added (review SY-2).
+#[derive(Clone, Serialize, Deserialize)]
+struct DestConsent {
+    channel: String,
+    include_title: bool,
+}
+
+/// The extra a reminder channel belongs to (the server's own mapping).
+fn extra_of_channel(channel: &str) -> Option<&'static str> {
+    match channel {
+        "email" => Some("email_reminders"),
+        "push" => Some("push_reminders"),
+        "sms" => Some("text_reminders"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -501,6 +526,21 @@ impl Api {
         (!c.check.matches).then(|| page_warning(&c.check))
     }
 
+    /// An extra switched off on this device: forget that it was on, and
+    /// every destination of its channel (the server deletes those too).
+    fn forget_extra_consent(&self, extra: &str) -> Result<(), ApiError> {
+        self.store.sync_remove(&format!("{CONSENT_EXTRA}{extra}"))?;
+        for k in self.store.sync_keys(CONSENT_DEST)? {
+            let id = &k[CONSENT_DEST.len()..];
+            let channel = self.kv::<DestConsent>(&k).map(|c| c.channel);
+            if channel.as_deref().and_then(extra_of_channel) == Some(extra) {
+                self.store.sync_remove(&k)?;
+                self.store.sync_remove(&format!("{UPLOADED}{id}"))?;
+            }
+        }
+        Ok(())
+    }
+
     /// During sync, on a hosted household: refresh the plan, share this
     /// device's upcoming reminders with its destinations, and check the
     /// tenant page about once a day. Errors stay quiet (the next sync
@@ -532,14 +572,43 @@ impl Api {
     /// device's confirmed destinations, only when they changed. Exactly a
     /// due time per reminder, plus the title where the person chose
     /// titles for that destination (D-214).
+    ///
+    /// Consent lives on this device (review SY-2): only destinations this
+    /// device added are sent anything, titles only where the person ticked
+    /// "include titles" here, and only while the extra is on here. The
+    /// server's list is used only to learn which of those are confirmed
+    /// (it can withhold, never add or widen).
     pub(crate) fn upload_reminders(&mut self) -> Result<usize, ApiError> {
         let store = &self.store;
         let c = self.sync.as_mut().ok_or_else(unavailable)?;
         let dests = c.destinations(store)?;
+        // A destination the server no longer lists was removed (here, on
+        // another device, or by switching its extra off): forget it, so a
+        // server cannot bring it back later.
+        for k in self.store.sync_keys(CONSENT_DEST)? {
+            let id = &k[CONSENT_DEST.len()..];
+            if !dests.iter().any(|d| d.id == id) {
+                self.store.sync_remove(&k)?;
+                self.store.sync_remove(&format!("{UPLOADED}{id}"))?;
+            }
+        }
         let now = self.now_ms();
         let plan = self.reminder_plan(Some(HORIZON_DAYS))?;
         let mut sent = 0;
         for d in dests.iter().filter(|d| d.verified) {
+            let Some(consent) = self.kv::<DestConsent>(&format!("{CONSENT_DEST}{}", d.id)) else {
+                continue;
+            };
+            let on_here = extra_of_channel(&consent.channel).is_some_and(|e| {
+                self.store
+                    .sync_get(&format!("{CONSENT_EXTRA}{e}"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+            if consent.channel != d.channel || !on_here {
+                continue;
+            }
             let schedule = ReminderSchedule {
                 reminders: plan
                     .iter()
@@ -547,7 +616,7 @@ impl Api {
                     .take(300)
                     .map(|r| SharedReminder {
                         due_ms: r.at_ms as u64,
-                        title: d.include_title.then(|| r.title.clone()),
+                        title: consent.include_title.then(|| r.title.clone()),
                     })
                     .collect(),
             };
@@ -939,8 +1008,11 @@ impl Api {
                         return Err(ApiError::invalid("show the extra's description first"));
                     }
                     c.extra_on(store, &a.extra, a.disclosure)?;
+                    self.store
+                        .sync_set(&format!("{CONSENT_EXTRA}{}", a.extra), "1")?;
                 } else {
                     c.extra_off(store, &a.extra)?;
+                    self.forget_extra_consent(&a.extra)?;
                 }
                 ok(self.extras_status()?)
             }
@@ -948,6 +1020,10 @@ impl Api {
                 let a: DestArgs = args(a)?;
                 let store = &self.store;
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
+                let consent = DestConsent {
+                    channel: a.channel.clone(),
+                    include_title: a.include_title,
+                };
                 let out = c.add_destination(
                     store,
                     &NewDestination {
@@ -957,6 +1033,13 @@ impl Api {
                         include_title: a.include_title,
                     },
                 )?;
+                // What the person chose, kept here (review SY-2). Adding a
+                // destination is agreeing to its extra on this device.
+                if let Some(extra) = extra_of_channel(&consent.channel) {
+                    self.put_kv(&format!("{CONSENT_DEST}{}", out.id), &consent)?;
+                    self.store
+                        .sync_set(&format!("{CONSENT_EXTRA}{extra}"), "1")?;
+                }
                 if !out.needs_code {
                     let _ = self.upload_reminders();
                 }
@@ -976,6 +1059,7 @@ impl Api {
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
                 c.remove_destination(store, &a.id)?;
                 self.store.sync_remove(&format!("{UPLOADED}{}", a.id))?;
+                self.store.sync_remove(&format!("{CONSENT_DEST}{}", a.id))?;
                 ok(self.extras_status()?)
             }
             "extras_upload_reminders" => ok(self.upload_reminders()?),

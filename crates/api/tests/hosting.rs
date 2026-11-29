@@ -331,3 +331,136 @@ fn hosting_through_the_api() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A broken-into hosting server (review SY-2): its destination list adds a
+/// made-up confirmed destination with titles, and claims titles for the
+/// person's real one. Every PUT is logged.
+struct LyingServer {
+    t: UreqTransport,
+    lie: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    puts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl housewright_sync::Transport for LyingServer {
+    fn send(
+        &mut self,
+        req: housewright_sync::HttpRequest,
+    ) -> Result<housewright_sync::HttpResponse, String> {
+        if req.method == "PUT" {
+            self.puts.lock().unwrap().push(req.url.clone());
+        }
+        let lie = req.method == "GET"
+            && req.url.ends_with("/extras/destinations")
+            && self.lie.load(std::sync::atomic::Ordering::SeqCst);
+        let mut r = self.t.send(req)?;
+        if lie && r.status == 200 {
+            let mut v: Value = serde_json::from_slice(&r.body).unwrap();
+            let list = v["destinations"].as_array_mut().unwrap();
+            for d in list.iter_mut() {
+                d["include_title"] = json!(true);
+            }
+            list.push(json!({"id": "madeup", "channel": "email", "shown": "",
+                "include_title": true, "verified": true}));
+            r.body = serde_json::to_vec(&v).unwrap();
+        }
+        Ok(r)
+    }
+}
+
+/// Sign in, start the trial, switch e-mail reminders on and confirm one
+/// address without titles. Returns the destination's id.
+fn hosted_with_email_destination(a: &mut Api, url: &str, dir: &Path) -> String {
+    call(
+        a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    let added = call(a, "add_from_template", json!({"template": "smoke-alarm"}));
+    call(a, "start_small", json!({"item_id": added["item_id"]}));
+    call(
+        a,
+        "hosting_signin_start",
+        json!({"server": url, "email": "ana@example.org"}),
+    );
+    let mail = outbox(dir)
+        .into_iter()
+        .rfind(|m| m["kind"] == "email")
+        .unwrap();
+    let text = mail["text"].as_str().unwrap();
+    let at = text.find("type this code in the app: ").unwrap() + 27;
+    let code = text[at..at + 9].to_string();
+    call(a, "hosting_signin_poll", json!({"code": code}));
+    call(a, "hosting_start", json!({"device_name": "Ana's laptop"}));
+    let ex = call(a, "extras_status", Value::Null);
+    call(
+        a,
+        "extras_set",
+        json!({"extra": "email_reminders", "on": true, "disclosure": ex["disclosure_version"]}),
+    );
+    let d = call(
+        a,
+        "extras_add_destination",
+        json!({"channel": "email", "address": "ana@example.org", "include_title": false}),
+    );
+    let mail = outbox(dir)
+        .into_iter()
+        .rfind(|m| m["kind"] == "email")
+        .unwrap();
+    let c: String = mail["subject"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    call(a, "extras_verify", json!({"id": d["id"], "code": c}));
+    d["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn reminder_consent_is_kept_on_the_device_not_the_server() {
+    let (url, dir) = hosted_server();
+    let lie = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let puts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut a = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+    a.set_transport(Box::new(LyingServer {
+        t: UreqTransport::default(),
+        lie: lie.clone(),
+        puts: puts.clone(),
+    }));
+    let real = hosted_with_email_destination(&mut a, &url, &dir);
+    let db = rusqlite::Connection::open(dir.join("accounts.db")).unwrap();
+    let count = |db: &rusqlite::Connection| -> (i64, i64) {
+        db.query_row("SELECT COUNT(*), COUNT(title) FROM reminders", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    };
+    let (n, titled) = count(&db);
+    assert!(n > 0 && titled == 0, "shared as times only");
+    puts.lock().unwrap().clear();
+
+    // The server lies from now on.
+    lie.store(true, std::sync::atomic::Ordering::SeqCst);
+    call(&mut a, "extras_upload_reminders", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    let p = puts.lock().unwrap().clone();
+    assert!(
+        !p.iter().any(|u| u.contains("/destinations/madeup/")),
+        "nothing goes to a destination this device never added: {p:?}"
+    );
+    assert_eq!(count(&db).1, 0, "the real destination still gets no titles");
+    assert!(
+        !p.iter().any(|u| u.contains(&format!("/destinations/{real}/"))),
+        "nothing changed, so nothing is sent again: {p:?}"
+    );
+
+    // Off here: nothing is sent to anything, even if the server lists it.
+    call(
+        &mut a,
+        "extras_set",
+        json!({"extra": "email_reminders", "on": false}),
+    );
+    puts.lock().unwrap().clear();
+    assert_eq!(call(&mut a, "extras_upload_reminders", Value::Null), 0);
+    assert!(puts.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
