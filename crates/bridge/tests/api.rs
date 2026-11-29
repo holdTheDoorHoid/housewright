@@ -748,3 +748,37 @@ async fn completion_time_is_at_most_a_week_back() {
     let cs: Vec<Completion> = b.api().store().list().unwrap();
     assert_eq!(cs.len(), 1, "only the two-day-old one was recorded");
 }
+
+/// The data folder (the household's keys) and the token file are private
+/// from the moment they exist (security review BR-4).
+#[cfg(unix)]
+#[test]
+fn data_folder_and_token_are_private_from_the_start() {
+    use housewright_bridge::http::stored_token;
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let top = std::env::temp_dir().join(format!("hw-bridge-perm-{}", uuid::Uuid::now_v7()));
+    let dir = top.join("data");
+    let t = stored_token(&dir).unwrap();
+    assert_eq!(mode(&dir), 0o700, "the data folder");
+    let p = dir.join("api-token");
+    assert_eq!(mode(&p), 0o600, "the token file");
+    assert_eq!(stored_token(&dir).unwrap(), t, "kept");
+    assert_eq!(t.len(), 48);
+    assert_eq!(housewright_bridge::http::token_file_warning(&p), None);
+    // A token file others can read (an older version, or by hand): a
+    // warning, and it is made private.
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(housewright_bridge::http::token_file_warning(&p).is_some());
+    assert_eq!(stored_token(&dir).unwrap(), t);
+    assert_eq!(mode(&p), 0o600);
+    // A folder others could enter is tightened too.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stored_token(&dir).unwrap();
+    assert_eq!(mode(&dir), 0o700);
+    // Bridge::open on a fresh folder too.
+    let dir2 = top.join("data2");
+    drop(Bridge::open(&dir2).unwrap());
+    assert_eq!(mode(&dir2), 0o700);
+    let _ = std::fs::remove_dir_all(&top);
+}

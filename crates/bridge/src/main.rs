@@ -143,7 +143,14 @@ fn join(dir: &std::path::Path, server: String, code: String, name: String) {
 async fn serve(dir: &std::path::Path, listen: SocketAddr, token: Option<String>, every: u64) {
     let token = match token.filter(|t| !t.trim().is_empty()) {
         Some(t) if t.trim().len() < 24 => fail("the token must be at least 24 characters"),
-        Some(t) => t.trim().to_string(),
+        Some(t) => {
+            if std::env::var_os("HW_BRIDGE_TOKEN").is_none() {
+                eprintln!(
+                    "housewright-bridge: warning: a token given with --token can be seen by every user of this computer (in the list of running programs). Leave it out to use the token kept in the data folder, or set HW_BRIDGE_TOKEN instead."
+                );
+            }
+            t.trim().to_string()
+        }
         None => stored_token(dir).unwrap_or_else(|e| fail(e)),
     };
     let bridge = Bridge::open(dir).unwrap_or_else(|e| fail(e));

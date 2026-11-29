@@ -49,25 +49,88 @@ pub fn token_matches(expected_hash: &[u8; 32], presented: &str) -> bool {
     bool::from(h.ct_eq(expected_hash))
 }
 
+/// Make the data folder (and any missing parents) so that only its owner
+/// can enter it, with no moment when it is open to others; an existing
+/// one is tightened. It holds the household's keys (D-95) and the token.
+pub fn private_dir(dir: &Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+        .map_err(|e| format!("data folder {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("data folder {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// A warning when the token file can be read by other users of this
+/// computer (made by an older version, or changed by hand).
+pub fn token_file_warning(p: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p).ok()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Some(format!(
+                "warning: {} could be read by other users of this computer (mode {:o}). It is now private, but someone may have copied it: delete the file and restart the bridge to make a new token, then enter the new one in Home Assistant.",
+                p.display(),
+                mode & 0o777
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    None
+}
+
 /// The token kept in the data folder (`api-token`), made on first use:
-/// 32 random bytes as Base32. Only the folder's owner can read it.
+/// 30 random bytes as Base32. The file is created readable by its owner
+/// only (never with the umask first).
 pub fn stored_token(dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("data folder: {e}"))?;
+    private_dir(dir)?;
     let p = dir.join("api-token");
     if let Ok(t) = std::fs::read_to_string(&p) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
+            if let Some(w) = token_file_warning(&p) {
+                eprintln!("housewright-bridge: {w}");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| format!("the token file: {e}"))?;
+                }
+            }
             return Ok(t);
         }
+        // Too short to be ours: replace it.
+        std::fs::remove_file(&p).map_err(|e| format!("the token file: {e}"))?;
     }
-    let raw = housewright_crypto::primitives::random::<32>().map_err(|e| e.to_string())?;
+    // 30 bytes: Base32 needs a multiple of 5 bits (240 bits, 48 letters).
+    let raw = housewright_crypto::primitives::random::<30>().map_err(|e| e.to_string())?;
     let t = housewright_crypto::encoding::base32(&raw);
-    std::fs::write(&p, format!("{t}\n")).map_err(|e| format!("writing the token: {e}"))?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
     }
+    let mut f = o
+        .open(&p)
+        .map_err(|e| format!("writing the token: {e}"))?;
+    use std::io::Write;
+    f.write_all(format!("{t}\n").as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("writing the token: {e}"))?;
     Ok(t)
 }
 

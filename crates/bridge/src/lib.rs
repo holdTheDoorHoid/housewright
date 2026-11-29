@@ -80,13 +80,8 @@ impl Bridge {
     /// Open (or create) the bridge's database and files in `dir`, with a
     /// network transport for sync.
     pub fn open(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("data folder {}: {e}", dir.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The database holds the household's keys (D-95).
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        }
+        // The database holds the household's keys (D-95).
+        http::private_dir(dir)?;
         let store = Store::open(dir.join("bridge.db")).map_err(|e| e.to_string())?;
         let blobs = DirBlobs::open(dir.join("files")).map_err(|e| e.to_string())?;
         let mut api = Api::with_blobs(store, Box::new(blobs)).map_err(|e| e.to_string())?;
