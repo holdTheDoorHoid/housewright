@@ -18,13 +18,15 @@ use tauri::Url;
 
 /// The extension a file of an openable type must carry, so the phone's
 /// viewer (which on iOS goes by the name, not the type) shows it as that
-/// type. The same four types `view_file` accepts.
+/// type. The same types `view_file` accepts: photos and PDFs, and a
+/// calendar file the app wrote itself (never an attachment's type).
 fn view_extensions(mime: &str) -> Option<&'static [&'static str]> {
     Some(match mime {
         "application/pdf" => &["pdf"],
         "image/jpeg" => &["jpg", "jpeg"],
         "image/png" => &["png"],
         "image/webp" => &["webp"],
+        "text/calendar" => &["ics"],
         _ => return None,
     })
 }
@@ -234,6 +236,14 @@ mod tests {
         assert_eq!(shared_name("PHOTO.JPEG", Some("image/jpeg")), "PHOTO.JPEG");
         assert_eq!(shared_name("scan.webp", Some("image/webp")), "scan.webp");
         assert_eq!(shared_name("manual", Some("application/pdf")), "manual.pdf");
+        assert_eq!(
+            shared_name("Flush-heater.ics", Some("text/calendar")),
+            "Flush-heater.ics"
+        );
+        assert_eq!(
+            shared_name("page.html", Some("text/calendar")),
+            "page.html.ics"
+        );
         // Saved or shared files keep their name: the type is not opened.
         assert_eq!(
             shared_name("backup.zip", Some("application/zip")),

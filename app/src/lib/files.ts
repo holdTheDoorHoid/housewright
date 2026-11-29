@@ -17,11 +17,16 @@ export async function readFile(f: File): Promise<Uint8Array> {
 // exactly as given; anything else is a plain download of unknown bytes.
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const OPENABLE_TYPES = [...IMAGE_TYPES, 'application/pdf'];
+// Files the app itself writes for another app to take (a calendar file).
+// Never the type of an attachment: the core reports only photos and PDFs.
+// The phone hands one to the app that opens it; a browser saves it, and
+// never shows it in a tab.
+const HANDOFF_TYPES = ['text/calendar'];
 const UNKNOWN_TYPE = 'application/octet-stream';
 
-/** The type to use for a file: the given one if it is on the list, otherwise unknown bytes. */
+/** The type to use for a file: the given one if it is on a list, otherwise unknown bytes. */
 export function safeMime(mime: string): string {
-  return OPENABLE_TYPES.includes(mime) ? mime : UNKNOWN_TYPE;
+  return OPENABLE_TYPES.includes(mime) || HANDOFF_TYPES.includes(mime) ? mime : UNKNOWN_TYPE;
 }
 
 /** True when a photo of this type may be shown in the page. */
@@ -79,14 +84,15 @@ export async function openFile<C extends keyof DownloadCommands>(
   mime: string,
 ): Promise<void> {
   const type = safeMime(mime);
-  const openable = type !== UNKNOWN_TYPE;
+  const inTab = OPENABLE_TYPES.includes(type);
   if (isTauri()) {
     // Only a listed type goes to the phone's viewer; anything else to the share sheet.
-    return native(openable ? 'view_file' : 'share_file', cmd, args, safeFileName(filename), type, filename);
+    return native(type !== UNKNOWN_TYPE ? 'view_file' : 'share_file', cmd, args, safeFileName(filename), type, filename);
   }
   // Open the tab now, while the tap still counts, and cut it loose from this
   // page (no `opener`) before it goes anywhere. A blocked tab is `null`.
-  const w = openable ? window.open('', '_blank') : null;
+  // Only photos and PDFs are shown in a tab; anything else is saved.
+  const w = inTab ? window.open('', '_blank') : null;
   if (w) w.opener = null;
   let bytes: Uint8Array;
   try {

@@ -180,6 +180,10 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(SharedFiles.viewable(name: "PHOTO.JPEG", mime: "image/jpeg"))
         XCTAssertFalse(SharedFiles.viewable(name: "page.html", mime: "image/png"))
         XCTAssertFalse(SharedFiles.viewable(name: "backup.zip", mime: "application/zip"))
+        // A calendar file the app wrote: handed on, only under its own extension.
+        XCTAssertTrue(SharedFiles.shareable("text/calendar"))
+        XCTAssertTrue(SharedFiles.viewable(name: "Flush-heater.ics", mime: "text/calendar"))
+        XCTAssertFalse(SharedFiles.viewable(name: "page.html", mime: "text/calendar"))
     }
 
     func testClearingEmptiesOnlyTheSharedFolder() throws {

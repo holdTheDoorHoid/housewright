@@ -68,9 +68,18 @@ describe('openFile (synced attachment types are not trusted)', () => {
     expect(safeFileName('Furnace receipt.pdf')).toBe('Furnace receipt.pdf');
   });
 
-  it('allows only four types, exactly', () => {
+  it('allows only four types to be shown, exactly, and a calendar file to be handed on', () => {
     for (const m of ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']) expect(safeMime(m)).toBe(m);
-    for (const m of DANGEROUS) expect(safeMime(m)).toBe('application/octet-stream');
+    expect(safeMime('text/calendar')).toBe('text/calendar');
+    for (const m of [...DANGEROUS, 'text/calendar; x=y', 'TEXT/CALENDAR']) expect(safeMime(m)).toBe('application/octet-stream');
+  });
+
+  it('saves a calendar file with its own type and never shows it in a tab', async () => {
+    await openFile('attachment_file', { id: 'a' }, 'Flush heater.ics', 'text/calendar');
+    expect(opened).toEqual([]);
+    expect(blobs[0].type).toBe('text/calendar');
+    expect(clicked.length).toBe(1);
+    expect(clicked[0].download).toBe('Flush heater.ics');
   });
 });
 

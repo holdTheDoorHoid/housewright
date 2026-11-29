@@ -19,14 +19,19 @@ object SharedFiles {
     val SHARE_TYPES = setOf(
         "application/pdf", "image/jpeg", "image/png", "image/webp",
         "text/csv", "application/zip", "text/plain", "application/octet-stream",
+        "text/calendar",
     )
 
-    /** Types `view_file` accepts, with the extensions each must carry. */
+    /**
+     * Types `view_file` accepts, with the extensions each must carry. A
+     * calendar file is one the app wrote itself, never an attachment.
+     */
     private val VIEW_TYPES = mapOf(
         "application/pdf" to listOf("pdf"),
         "image/jpeg" to listOf("jpg", "jpeg"),
         "image/png" to listOf("png"),
         "image/webp" to listOf("webp"),
+        "text/calendar" to listOf("ics"),
     )
 
     private val NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}")
