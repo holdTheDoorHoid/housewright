@@ -14,6 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 housewright-core.workspace = true
+# Signing library releases (TL-1).
+housewright-crypto.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
 flate2.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }
