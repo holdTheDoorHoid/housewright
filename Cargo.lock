@@ -1499,7 +1499,7 @@ dependencies = [
 name = "housewright-api"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "housewright-binder",
  "housewright-core",
@@ -1594,7 +1594,7 @@ dependencies = [
 name = "housewright-core"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "housewright-plan",
  "housewright-recalls",
@@ -1615,7 +1615,7 @@ name = "housewright-crypto"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -1684,7 +1684,7 @@ dependencies = [
  "aes-gcm",
  "axum",
  "axum-server",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "hkdf",
  "hmac",

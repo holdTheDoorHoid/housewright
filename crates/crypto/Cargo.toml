@@ -20,7 +20,7 @@ hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 subtle = "2"
 # Report and job links (D-180): primitives the browser's Web Crypto also has.
 # "ecdsa": the signature on each link manifest (review CR-2); Web Crypto verifies it.
