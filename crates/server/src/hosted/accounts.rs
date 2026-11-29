@@ -1,0 +1,869 @@
+//! Accounts (D-197): who pays, nothing more. Sign-in is a magic link by
+//! e-mail, never a password; the account holds an e-mail address and a
+//! link (an opaque reference) to one household's plan.
+//!
+//! Sign-in, step by step:
+//!
+//! 1. The app sends an address (`/v1/account/signin`). The answer has the
+//!    same shape and is sent just the same whether or not an account
+//!    exists, and the e-mail goes out either way, so the request says
+//!    nothing about who has an account (enumeration). Rate-limited per
+//!    address and per e-mail address.
+//! 2. The e-mail holds a link (`/a/#t=<token>`: in the fragment, so it is
+//!    never in a server log or a referrer) and a code. The page shows the
+//!    four-digit number the app shows, and asks before confirming, so a
+//!    mail scanner that opens links does not sign anyone in, and a
+//!    sign-in someone else started is easy to spot.
+//! 3. The app polls with its own secret and receives a session token
+//!    once, or the person types the code (five tries).
+//!
+//! Tokens, codes, poll secrets and sessions are random, kept only as
+//! SHA-256 hashes, single-use, and expire (15 minutes; sessions 90 days).
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use housewright_crypto::wire::*;
+use rusqlite::{OptionalExtension, params};
+use serde::de::DeserializeOwned;
+use subtle::ConstantTimeEq;
+
+use super::plans::{self, Plan};
+use super::providers::{BillingKind, CheckoutParams, Email, WebhookError};
+use super::{Hosted, hash, random_hex, random_token};
+use crate::handlers::ClientIp;
+use crate::{ApiErr, AppState};
+
+type R<T> = Result<T, ApiErr>;
+
+const SIGNIN_MS: u64 = 15 * 60 * 1000;
+const SESSION_MS: u64 = 90 * 86_400_000;
+const CODE_TRIES: i64 = 5;
+
+fn hosted(s: &AppState) -> R<&Hosted> {
+    s.hosted().ok_or_else(ApiErr::not_found)
+}
+
+fn json<T: DeserializeOwned>(body: &[u8]) -> R<T> {
+    serde_json::from_slice(body).map_err(|e| ApiErr::bad(format!("bad request body: {e}")))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "busy"))?
+}
+
+/// A plain check: one `@`, a dot in the domain, no spaces or controls,
+/// at most 254 characters. Returned lower-cased.
+pub(crate) fn normal_email(s: &str) -> Option<String> {
+    let e = s.trim().to_lowercase();
+    if e.len() > 254 || e.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (local, domain) = e.split_once('@')?;
+    if local.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || e.contains(['<', '>', '"', ',', ';'])
+    {
+        return None;
+    }
+    Some(e)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// `POST /v1/account/signin`.
+pub async fn signin_start(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    body: Bytes,
+) -> R<Json<SigninStarted>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let req: SigninStart = json(&body)?;
+        let email = normal_email(&req.email)
+            .ok_or_else(|| ApiErr::bad("That doesn't look like an e-mail address."))?;
+        s.limit("signin", &ip.0)?;
+        // Per mailbox too, keyed by a hash (the limiter never holds the
+        // address itself).
+        s.limit("signin-email", &format!("e:{}", hash(&email)))?;
+        let now = s.now();
+        let id = random_hex::<16>();
+        let secret = random_token::<32>();
+        let token = random_token::<32>();
+        let code_raw = housewright_crypto::primitives::random::<5>()
+            .map_err(|_| ApiErr::bad("random number generator failed"))?;
+        let code = housewright_crypto::encoding::group(
+            &housewright_crypto::encoding::base32(&code_raw),
+            4,
+        );
+        let n = u16::from_be_bytes(
+            housewright_crypto::primitives::random::<2>()
+                .map_err(|_| ApiErr::bad("random number generator failed"))?,
+        );
+        let match_number = format!("{:04}", n % 10_000);
+        let existing: bool = {
+            let conn = h.db();
+            conn.execute(
+                "INSERT INTO signins (id, email, secret_hash, token_hash, code_hash, match_number, state, created_ms, expires_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
+                params![
+                    id,
+                    email,
+                    hash(&secret),
+                    hash(&token),
+                    hash(&format!("{id}:{}", code_key(&code))),
+                    match_number,
+                    now as i64,
+                    (now + SIGNIN_MS) as i64
+                ],
+            )?;
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE email = ?1)",
+                [&email],
+                |r| r.get(0),
+            )?
+        };
+        let link = h.cfg.url(&format!("/a/#t={token}"));
+        let first = if existing {
+            "Someone (we hope you) asked to sign in to Housewright hosting with this address."
+        } else {
+            "Someone (we hope you) asked to start Housewright hosting with this address. Confirming creates an account that only records who pays; your home's records stay encrypted on your devices."
+        };
+        let mail = Email {
+            to: email,
+            subject: "Your Housewright sign-in link".into(),
+            text: format!(
+                "{first}\n\nOpen this link to sign in:\n{link}\n\nOr type this code in the app: {code}\n\nThe app is showing the number {match_number}. Only confirm if it matches.\n\nThe link and code work once, for 15 minutes. If you did not ask, ignore this e-mail; nothing happens.\n\n{}\n{}",
+                h.cfg.seller_name, h.cfg.support_email
+            ),
+        };
+        if let Err(e) = h.providers.mailer.send(&mail) {
+            // Same answer either way: the app says to check the inbox, and
+            // to try again if nothing arrives.
+            eprintln!("housewright-server: sign-in e-mail failed: {e}");
+        }
+        Ok(Json(SigninStarted {
+            signin: id,
+            poll_secret: secret,
+            match_number,
+            expires_ms: now + SIGNIN_MS,
+        }))
+    })
+    .await
+}
+
+/// Codes are typed: ignore case, spaces and dashes.
+fn code_key(c: &str) -> String {
+    c.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn no_link() -> ApiErr {
+    ApiErr::new(
+        StatusCode::NOT_FOUND,
+        "no_signin",
+        "This sign-in link has expired or was already used. Ask the app for a new one.",
+    )
+}
+
+fn pending_by_token(h: &Hosted, token: &str, now: u64) -> R<(String, String)> {
+    h.db()
+        .query_row(
+            "SELECT id, match_number FROM signins WHERE token_hash = ?1 AND state = 'pending' AND expires_ms > ?2",
+            params![hash(token), now as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(no_link)
+}
+
+/// `POST /v1/account/signin/look`: the number to compare, before confirming.
+pub async fn signin_look(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    body: Bytes,
+) -> R<Json<SigninLook>> {
+    let h = hosted(&s)?;
+    s.limit("signin-link", &ip.0)?;
+    let req: SigninToken = json(&body)?;
+    let (_, match_number) = pending_by_token(h, &req.token, s.now())?;
+    Ok(Json(SigninLook { match_number }))
+}
+
+/// `POST /v1/account/signin/confirm`: the person said yes on the page.
+pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+    let h = hosted(&s)?;
+    s.limit("signin-link", &ip.0)?;
+    let req: SigninToken = json(&body)?;
+    let (id, _) = pending_by_token(h, &req.token, s.now())?;
+    // Single use: the token's hash is dropped with the state change.
+    let n = h.db().execute(
+        "UPDATE signins SET state = 'approved', token_hash = NULL WHERE id = ?1 AND state = 'pending'",
+        [&id],
+    )?;
+    if n == 0 {
+        return Err(no_link());
+    }
+    Ok(StatusCode::OK)
+}
+
+/// Finish a sign-in: the account (made now if new) and a session.
+fn finish(h: &Hosted, id: &str, now: u64) -> R<String> {
+    let mut conn = h.db();
+    let tx = conn.transaction()?;
+    let email: String = tx.query_row("SELECT email FROM signins WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
+    let n = tx.execute(
+        "UPDATE signins SET state = 'used', token_hash = NULL WHERE id = ?1 AND state IN ('pending', 'approved')",
+        [id],
+    )?;
+    if n == 0 {
+        return Err(no_link());
+    }
+    let account: String = match tx
+        .query_row("SELECT id FROM accounts WHERE email = ?1", [&email], |r| {
+            r.get(0)
+        })
+        .optional()?
+    {
+        Some(a) => a,
+        None => {
+            let a = random_hex::<16>();
+            tx.execute(
+                "INSERT INTO accounts (id, email, created_ms) VALUES (?1, ?2, ?3)",
+                params![a, email, now as i64],
+            )?;
+            a
+        }
+    };
+    let session = random_token::<32>();
+    tx.execute(
+        "INSERT INTO sessions (token_hash, account, created_ms, expires_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![hash(&session), account, now as i64, (now + SESSION_MS) as i64],
+    )?;
+    tx.commit()?;
+    Ok(session)
+}
+
+fn check_poll(h: &Hosted, req: &SigninPoll, now: u64) -> R<(String, i64, String)> {
+    let row: Option<(String, String, i64, i64, String)> = h
+        .db()
+        .query_row(
+            "SELECT secret_hash, state, expires_ms, attempts, code_hash FROM signins WHERE id = ?1",
+            [&req.signin],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((secret_hash, state, expires, attempts, code_hash)) = row else {
+        return Err(no_link());
+    };
+    if !same(&secret_hash, &hash(&req.poll_secret)) {
+        return Err(no_link());
+    }
+    if (expires as u64) <= now || state == "used" {
+        return Ok(("expired".into(), attempts, code_hash));
+    }
+    Ok((state, attempts, code_hash))
+}
+
+/// `POST /v1/account/signin/poll`.
+pub async fn signin_poll(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    body: Bytes,
+) -> R<Json<SigninState>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        s.limit("signin-poll", &ip.0)?;
+        let req: SigninPoll = json(&body)?;
+        let now = s.now();
+        let (state, _, _) = check_poll(h, &req, now)?;
+        match state.as_str() {
+            "approved" => Ok(Json(SigninState {
+                state: "done".into(),
+                session: Some(finish(h, &req.signin, now)?),
+            })),
+            "pending" => Ok(Json(SigninState {
+                state: "waiting".into(),
+                session: None,
+            })),
+            _ => Ok(Json(SigninState {
+                state: "expired".into(),
+                session: None,
+            })),
+        }
+    })
+    .await
+}
+
+/// `POST /v1/account/signin/code`: the code typed in the app.
+pub async fn signin_code(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    body: Bytes,
+) -> R<Json<SigninState>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        s.limit("signin-poll", &ip.0)?;
+        let req: SigninPoll = json(&body)?;
+        let now = s.now();
+        let (state, attempts, code_hash) = check_poll(h, &req, now)?;
+        if !matches!(state.as_str(), "pending" | "approved") || attempts >= CODE_TRIES {
+            return Ok(Json(SigninState {
+                state: "expired".into(),
+                session: None,
+            }));
+        }
+        let typed = hash(&format!(
+            "{}:{}",
+            req.signin,
+            code_key(req.code.as_deref().unwrap_or(""))
+        ));
+        if !same(&typed, &code_hash) {
+            h.db().execute(
+                "UPDATE signins SET attempts = attempts + 1 WHERE id = ?1",
+                [&req.signin],
+            )?;
+            return Err(ApiErr::new(
+                StatusCode::UNAUTHORIZED,
+                "wrong_code",
+                "That code doesn't match. Check the e-mail and try again.",
+            ));
+        }
+        Ok(Json(SigninState {
+            state: "done".into(),
+            session: Some(finish(h, &req.signin, now)?),
+        }))
+    })
+    .await
+}
+
+/// The signed-in account, from `authorization: Bearer <session>`.
+pub(crate) struct Account {
+    pub id: String,
+    pub email: String,
+    pub session_hash: String,
+}
+
+pub(crate) fn account_of(s: &AppState, headers: &HeaderMap) -> R<Account> {
+    let h = hosted(s)?;
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let unauthorized = || {
+        ApiErr::new(
+            StatusCode::UNAUTHORIZED,
+            "signed_out",
+            "You are signed out of Housewright hosting. Sign in again with your e-mail address.",
+        )
+    };
+    if token.is_empty() || token.len() > 200 {
+        return Err(unauthorized());
+    }
+    let th = hash(token);
+    let conn = h.db();
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT a.id, a.email FROM sessions s JOIN accounts a ON a.id = s.account
+             WHERE s.token_hash = ?1 AND s.expires_ms > ?2",
+            params![th, s.now() as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (id, email) = row.ok_or_else(unauthorized)?;
+    Ok(Account {
+        id,
+        email,
+        session_hash: th,
+    })
+}
+
+fn plan_of(h: &Hosted, a: &Account) -> R<Option<Plan>> {
+    Ok(plans::by_account(&h.db(), &a.id)?)
+}
+
+fn none_view() -> PlanView {
+    PlanView {
+        state: "none".into(),
+        period: None,
+        trial_ends_ms: None,
+        ends_ms: None,
+        read_only_since_ms: None,
+        delete_at_ms: None,
+        used_bytes: 0,
+        quota_bytes: 0,
+        blocks: 0,
+        usage: UsageView::default(),
+        extras: vec![],
+    }
+}
+
+/// `GET /v1/account`.
+pub async fn account_view(State(s): State<AppState>, headers: HeaderMap) -> R<Json<AccountView>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let p = plan_of(h, &a)?;
+        let (plan, ready) = match &p {
+            Some(p) => (plans::view(&s, p)?, p.space.is_some()),
+            None => (none_view(), false),
+        };
+        Ok(Json(AccountView {
+            email: a.email,
+            plan,
+            household_ready: ready,
+        }))
+    })
+    .await
+}
+
+pub async fn signout(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCode> {
+    let h = hosted(&s)?;
+    let a = account_of(&s, &headers)?;
+    h.db().execute(
+        "DELETE FROM sessions WHERE token_hash = ?1",
+        [&a.session_hash],
+    )?;
+    Ok(StatusCode::OK)
+}
+
+/// `POST /v1/account/household`: start the trial (first time) and give a
+/// one-time claim for the device that will create the household.
+pub async fn household_claim(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> R<Json<HouseholdClaim>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let now = s.now();
+        let claim = random_token::<24>();
+        let conn = h.db();
+        match plans::by_account(&conn, &a.id)? {
+            None => {
+                let trial_ends = now + h.cfg.plan.trial_days as u64 * 86_400_000;
+                conn.execute(
+                    "INSERT INTO households (ref, account, claim_hash, state, trial_ends_ms, created_ms)
+                     VALUES (?1, ?2, ?3, 'trial', ?4, ?5)",
+                    params![random_hex::<16>(), a.id, hash(&claim), trial_ends as i64, now as i64],
+                )?;
+            }
+            Some(p) if p.space.is_some() => {
+                return Err(ApiErr::conflict(
+                    "This account's household is already on Housewright hosting. To add this device, pair it from a device that is already set up (Settings, Sync, Add a device).",
+                ));
+            }
+            Some(p) if plans::writable(&p) => {
+                conn.execute(
+                    "UPDATE households SET claim_hash = ?2 WHERE ref = ?1",
+                    params![p.r#ref, hash(&claim)],
+                )?;
+            }
+            Some(_) => {
+                return Err(ApiErr::new(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "plan_needed",
+                    "This account's free trial has been used. Choose a plan to start again.",
+                ));
+            }
+        }
+        Ok(Json(HouseholdClaim { claim }))
+    })
+    .await
+}
+
+fn need_plan(h: &Hosted, a: &Account) -> R<Plan> {
+    plan_of(h, a)?.ok_or_else(|| ApiErr::conflict("Start the free trial first."))
+}
+
+fn provider_err(e: String) -> ApiErr {
+    eprintln!("housewright-server: payment provider: {e}");
+    ApiErr::new(
+        StatusCode::BAD_GATEWAY,
+        "billing_unavailable",
+        "The payment service did not answer. Nothing was changed; try again in a minute.",
+    )
+}
+
+/// `POST /v1/account/checkout`: `month`, `year`, or a top-up (`texts`,
+/// `labels`).
+pub async fn checkout(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<Json<OpenUrl>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let req: CheckoutRequest = json(&body)?;
+        let p = need_plan(h, &a)?;
+        let paid_now =
+            matches!(p.state.as_str(), "active" | "past_due") && p.subscription.is_some();
+        match req.plan.as_str() {
+            "month" | "year" if paid_now => {
+                return Err(ApiErr::conflict(
+                    "This household already has a plan. Use \"Manage billing\" to change it.",
+                ));
+            }
+            "month" | "year" => {}
+            "texts" | "labels" if !paid_now => {
+                return Err(ApiErr::conflict(
+                    "Top-ups are for paid plans. The free trial has its own small allowance.",
+                ));
+            }
+            "texts" | "labels" => {}
+            _ => return Err(ApiErr::bad("unknown plan")),
+        }
+        let url = h
+            .providers
+            .billing
+            .checkout(&CheckoutParams {
+                household: &p.r#ref,
+                what: &req.plan,
+                customer: p.customer.as_deref(),
+                email: &a.email,
+            })
+            .map_err(provider_err)?;
+        Ok(Json(OpenUrl { url }))
+    })
+    .await
+}
+
+/// `POST /v1/account/blocks`: how many extra storage blocks to pay for.
+pub async fn blocks(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> R<StatusCode> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let req: CheckoutRequest = json(&body)?;
+        let n = req
+            .blocks
+            .ok_or_else(|| ApiErr::bad("say how many blocks"))?;
+        if n > h.cfg.plan.max_blocks {
+            return Err(ApiErr::bad(format!(
+                "at most {} blocks; ask us for more",
+                h.cfg.plan.max_blocks
+            )));
+        }
+        let p = need_plan(h, &a)?;
+        let (Some(sub), true) = (
+            &p.subscription,
+            matches!(p.state.as_str(), "active" | "past_due"),
+        ) else {
+            return Err(ApiErr::conflict("Extra storage needs a paid plan."));
+        };
+        h.providers
+            .billing
+            .set_blocks(sub, p.period.as_deref().unwrap_or("month"), n)
+            .map_err(provider_err)?;
+        // The new number takes effect when the payment service confirms it.
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+}
+
+/// `POST /v1/account/portal`: the payment service's own page for cards,
+/// invoices and receipts.
+pub async fn portal(State(s): State<AppState>, headers: HeaderMap) -> R<Json<OpenUrl>> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let p = need_plan(h, &a)?;
+        let customer = p.customer.ok_or_else(|| {
+            ApiErr::conflict("There is nothing to manage yet: no payment has been made.")
+        })?;
+        let url = h
+            .providers
+            .billing
+            .portal(&customer, p.subscription.as_deref())
+            .map_err(provider_err)?;
+        Ok(Json(OpenUrl { url }))
+    })
+    .await
+}
+
+/// `POST /v1/account/cancel`: one request, no questions (D-211). The plan
+/// runs to the end of the period already paid for.
+pub async fn cancel(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCode> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let p = need_plan(h, &a)?;
+        let sub = p.subscription.ok_or_else(|| {
+            ApiErr::conflict(
+                "There is no paid plan to cancel. The free trial simply ends; nothing is charged.",
+            )
+        })?;
+        h.providers
+            .billing
+            .cancel(&sub, false)
+            .map_err(provider_err)?;
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+}
+
+/// `POST /v1/account/resume`: take back a cancellation not yet in effect.
+pub async fn resume(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCode> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let p = need_plan(h, &a)?;
+        let sub = p
+            .subscription
+            .ok_or_else(|| ApiErr::conflict("There is no plan to resume."))?;
+        h.providers.billing.resume(&sub).map_err(provider_err)?;
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+}
+
+/// `POST /v1/account/delete`: the account, its household's encrypted copy
+/// and everything shared with extras, now. The paid plan is cancelled at
+/// once first; if the payment service cannot be reached, nothing is
+/// deleted (so nobody keeps paying for a deleted account).
+pub async fn delete_account(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        let a = account_of(&s, &headers)?;
+        let req: DeleteAccount = json(&body)?;
+        if normal_email(&req.email).as_deref() != Some(a.email.as_str()) {
+            return Err(ApiErr::bad(
+                "Type the account's e-mail address to confirm deleting it.",
+            ));
+        }
+        let p = plan_of(h, &a)?;
+        if let Some(p) = &p {
+            if let Some(sub) = &p.subscription
+                && matches!(p.state.as_str(), "active" | "past_due")
+            {
+                h.providers
+                    .billing
+                    .cancel(sub, true)
+                    .map_err(provider_err)?;
+            }
+            plans::delete_household(&s, &p.r#ref)?;
+        }
+        let mut conn = h.db();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM households WHERE account = ?1", [&a.id])?;
+        tx.execute("DELETE FROM sessions WHERE account = ?1", [&a.id])?;
+        tx.execute("DELETE FROM signins WHERE email = ?1", [&a.email])?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [&a.id])?;
+        tx.commit()?;
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(StatusCode::OK)
+    })
+    .await
+}
+
+/// `POST /v1/billing/webhook`: the payment service tells us what happened.
+/// Checked in this order: signature and its age (forgery, replay), then
+/// the event id (idempotency: a resent event changes nothing), then the
+/// event's time against the newest already applied (order).
+pub async fn webhook(
+    State(s): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> R<StatusCode> {
+    blocking(move || {
+        let h = hosted(&s)?;
+        s.limit("webhook", &ip.0)?;
+        let now = s.now();
+        let sig = headers.get("paddle-signature").and_then(|v| v.to_str().ok());
+        let ev = h.providers.billing.webhook(sig, &body, now).map_err(|e| match e {
+            WebhookError::Signature => ApiErr::new(StatusCode::UNAUTHORIZED, "bad_signature", "signature did not verify"),
+            WebhookError::Stale => ApiErr::new(StatusCode::UNAUTHORIZED, "stale", "signed too long ago"),
+            WebhookError::Malformed(m) => ApiErr::bad(m),
+        })?;
+        let mut mail = None;
+        {
+            let mut conn = h.db();
+            let tx = conn.transaction()?;
+            let fresh = tx.execute(
+                "INSERT OR IGNORE INTO webhook_events (id, received_ms) VALUES (?1, ?2)",
+                params![ev.id, now as i64],
+            )?;
+            if fresh == 0 {
+                return Ok(StatusCode::OK);
+            }
+            match &ev.kind {
+                BillingKind::Subscription {
+                    household,
+                    subscription,
+                    customer,
+                    status,
+                    period,
+                    blocks,
+                    ends_ms,
+                } => {
+                    if let Some(p) = plans::by_ref(&tx, household)? {
+                        let other_sub = p
+                            .subscription
+                            .as_ref()
+                            .is_some_and(|s| s != subscription)
+                            && matches!(p.state.as_str(), "active" | "past_due");
+                        if !other_sub && ev.occurred_ms >= p.last_event_ms {
+                            tx.execute(
+                                "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
+                                     period = COALESCE(?4, period), blocks = ?5, ends_ms = ?6, last_event_ms = ?7
+                                 WHERE ref = ?1",
+                                params![
+                                    household,
+                                    subscription,
+                                    customer,
+                                    period,
+                                    *blocks as i64,
+                                    ends_ms.map(|v| v as i64),
+                                    ev.occurred_ms as i64
+                                ],
+                            )?;
+                            match status.as_str() {
+                                "active" | "past_due" => {
+                                    // Paid (again): out of trial or read-only.
+                                    tx.execute(
+                                        "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
+                                             read_only_since_ms = NULL, delete_at_ms = NULL,
+                                             warned1_ms = NULL, warned2_ms = NULL
+                                         WHERE ref = ?1",
+                                        params![household, status],
+                                    )?;
+                                }
+                                _ => {
+                                    mail = plans::lapse(&tx, &h.cfg, household, now)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                BillingKind::Purchase {
+                    household,
+                    what,
+                    quantity,
+                } => {
+                    let each = if what == "texts" {
+                        h.cfg.caps.texts_topup
+                    } else {
+                        h.cfg.caps.labels_topup
+                    };
+                    tx.execute(
+                        "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
+                        params![household, what, (each as i64) * (*quantity as i64)],
+                    )?;
+                }
+                BillingKind::Ignored => {}
+            }
+            tx.commit()?;
+        }
+        if let Some(m) = mail
+            && let Err(e) = h.providers.mailer.send(&m)
+        {
+            eprintln!("housewright-server: warning e-mail failed: {e}");
+        }
+        Ok(StatusCode::OK)
+    })
+    .await
+}
+
+// -- pages -------------------------------------------------------------------
+
+const SIGNIN_HTML: &str = include_str!("../../hosted-pages/signin.html");
+const SIGNIN_JS: &str = include_str!("../../hosted-pages/signin.js");
+const TEST_CHECKOUT: &str = include_str!("../../hosted-pages/test-checkout.html");
+const PRIVACY: &str = include_str!("../../../../docs/legal/privacy-policy.md");
+const TERMS: &str = include_str!("../../../../docs/legal/terms-of-service.md");
+const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+
+fn page(body: String, ctype: &'static str) -> Response {
+    let mut r = body.into_response();
+    let h = r.headers_mut();
+    h.insert("content-type", HeaderValue::from_static(ctype));
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static(PAGE_CSP),
+    );
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("cache-control", HeaderValue::from_static("no-store"));
+    r
+}
+
+fn seller(s: &AppState, text: &str) -> String {
+    let (name, mail) = s
+        .hosted()
+        .map(|h| (h.cfg.seller_name.clone(), h.cfg.support_email.clone()))
+        .unwrap_or_default();
+    text.replace("{{SELLER_NAME}}", &name)
+        .replace("{{SUPPORT_EMAIL}}", &mail)
+}
+
+pub async fn page_html(State(s): State<AppState>) -> Response {
+    page(seller(&s, SIGNIN_HTML), "text/html; charset=utf-8")
+}
+pub async fn page_js() -> Response {
+    page(SIGNIN_JS.into(), "text/javascript; charset=utf-8")
+}
+pub async fn test_checkout(State(s): State<AppState>) -> Response {
+    page(seller(&s, TEST_CHECKOUT), "text/html; charset=utf-8")
+}
+pub async fn page_redirect() -> Response {
+    let mut r = StatusCode::PERMANENT_REDIRECT.into_response();
+    r.headers_mut()
+        .insert("location", HeaderValue::from_static("a/"));
+    r
+}
+pub async fn legal_privacy(State(s): State<AppState>) -> Response {
+    page(seller(&s, PRIVACY), "text/plain; charset=utf-8")
+}
+pub async fn legal_terms(State(s): State<AppState>) -> Response {
+    page(seller(&s, TERMS), "text/plain; charset=utf-8")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emails() {
+        assert_eq!(
+            normal_email(" Pat@Example.ORG ").as_deref(),
+            Some("pat@example.org")
+        );
+        for bad in [
+            "",
+            "pat",
+            "pat@",
+            "@x.org",
+            "pat@x",
+            "a b@x.org",
+            "a@b@x.org",
+            "a@x.org,b@y.org",
+            "a@.org",
+        ] {
+            assert!(normal_email(bad).is_none(), "{bad}");
+        }
+    }
+}

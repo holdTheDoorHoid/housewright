@@ -109,7 +109,8 @@ pub async fn health(State(s): State<AppState>) -> Json<Health> {
         ok: true,
         version: env!("CARGO_PKG_VERSION").into(),
         time_ms: s.now(),
-        registration_open: s.cfg().registration_token.is_none(),
+        registration_open: s.cfg().registration_token.is_none() && s.hosted().is_none(),
+        hosting: s.hosted().map(|h| h.info()),
     })
 }
 
@@ -185,7 +186,9 @@ fn create_space_sync(
 ) -> R<StatusCode> {
     s.limit("create", &ip.0)?;
     let req: CreateSpace = json(&body)?;
-    if let Some(token) = &s.cfg().registration_token
+    // Hosted: the token is the account's one-time claim, checked below.
+    if s.hosted().is_none()
+        && let Some(token) = &s.cfg().registration_token
         && !bool::from(subtle::ConstantTimeEq::ct_eq(
             req.registration_token.as_deref().unwrap_or("").as_bytes(),
             token.as_bytes(),
@@ -227,10 +230,25 @@ fn create_space_sync(
     {
         return Err(ApiErr::bad("bad envelopes or anchor"));
     }
+    // Hosted (Phase 11): a household is bound to the plan whose claim
+    // this is; undone if creating fails.
+    let Some(h) = s.hosted() else {
+        return insert_space(&s, &req, &genesis);
+    };
+    let claim = req.registration_token.clone().unwrap_or_default();
+    let plan = crate::hosted::plans::claim(h, &claim, &req.space.to_string())?;
+    let out = insert_space(&s, &req, &genesis);
+    if out.is_err() {
+        crate::hosted::plans::unclaim(h, &plan, &claim);
+    }
+    out
+}
+
+fn insert_space(s: &AppState, req: &CreateSpace, genesis: &RosterBody) -> R<StatusCode> {
     let now = s.now();
     let mut conn = s.db();
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM spaces", [], |r| r.get(0))?;
-    if count as u64 >= s.cfg().max_households {
+    if s.hosted().is_none() && count as u64 >= s.cfg().max_households {
         return Err(ApiErr::forbidden("this server is full; ask its owner"));
     }
     let tx = conn.transaction()?;
@@ -514,6 +532,8 @@ fn push_ops_sync(
         return Err(ApiErr::forbidden("the recovery key does not write changes"));
     }
     let req: PushOps = json(&body)?;
+    s.write_check(&space.to_string())?;
+    let quota = s.quota_for(&space.to_string());
     let now = s.now();
     let mut conn = s.db();
     let epoch = space_epoch(&conn, space)?;
@@ -613,7 +633,7 @@ fn push_ops_sync(
             ));
         }
         let data = serde_json::to_string(b).map_err(|_| internal())?;
-        if usage(&tx, space)? + data.len() as u64 > s.cfg().quota_bytes {
+        if usage(&tx, space)? + data.len() as u64 > quota {
             return Err(ApiErr::new(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "quota",
@@ -828,6 +848,11 @@ const MAX_STORED_BATCH: usize = MAX_BATCH_CT * 4 / 3 + 4096;
 
 /// Bytes a household stores (batches and files).
 fn usage(conn: &Connection, space: SpaceId) -> R<u64> {
+    usage_of(conn, &space.to_string())
+}
+
+/// [`usage`] by the space's text id (hosting's plan view).
+pub(crate) fn usage_of(conn: &Connection, space: &str) -> R<u64> {
     let b: i64 = conn.query_row(
         "SELECT COALESCE(SUM(length(data)), 0) FROM batches WHERE space = ?1",
         [space.to_string()],
@@ -915,6 +940,8 @@ fn put_blob_sync(
     if me.role == DeviceRole::Recovery {
         return Err(ApiErr::forbidden("the recovery key does not write files"));
     }
+    s.write_check(&space.to_string())?;
+    let quota = s.quota_for(&space.to_string());
     if !blob_name_ok(&name) || body.len() < 32 {
         return Err(ApiErr::bad("bad file"));
     }
@@ -941,7 +968,7 @@ fn put_blob_sync(
         .unwrap_or(0);
     // (Shrinking or keeping the size is always allowed.)
     if body.len() as i64 > old
-        && (usage(&conn, space)? as i64 - old + body.len() as i64) as u64 > s.cfg().quota_bytes
+        && (usage(&conn, space)? as i64 - old + body.len() as i64) as u64 > quota
     {
         return Err(ApiErr::new(
             StatusCode::INSUFFICIENT_STORAGE,

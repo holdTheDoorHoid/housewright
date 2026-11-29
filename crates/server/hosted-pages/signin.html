@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Sign in to Housewright hosting</title>
+    <style>
+      body { font: 17px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #1b1d1f; background: #f6f4ef; }
+      @media (prefers-color-scheme: dark) { body { color: #eceae5; background: #1b1d1f; } }
+      .number { font-size: 2.4rem; letter-spacing: 0.3rem; font-weight: 700; margin: 0.5rem 0 1rem; }
+      button { font: inherit; padding: 0.6rem 1.2rem; border-radius: 0.5rem; border: 1px solid #555; background: #2d5b3f; color: #fff; margin-right: 0.5rem; }
+      button.secondary { background: transparent; color: inherit; }
+      footer { margin-top: 3rem; font-size: 0.85rem; opacity: 0.8; }
+    </style>
+    <script type="module" src="signin.js"></script>
+  </head>
+  <body>
+    <main id="main" aria-live="polite">
+      <h1>Sign in to Housewright hosting</h1>
+      <p id="status">Checking the link…</p>
+      <noscript><p>This page needs JavaScript. You can also type the code from the e-mail into the app instead.</p></noscript>
+    </main>
+    <footer>
+      <p>{{SELLER_NAME}} · <a href="../legal/privacy">Privacy</a> · <a href="../legal/terms">Terms</a> · {{SUPPORT_EMAIL}}</p>
+    </footer>
+  </body>
+</html>

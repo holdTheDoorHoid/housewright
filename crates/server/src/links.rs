@@ -198,6 +198,7 @@ pub async fn create_link(
         let sp = space_id(&space)?;
         let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
         need_writer(me.role)?;
+        s.write_check(&sp.to_string())?;
         let req: CreateLink = json(&body)?;
         if !hex_id(&req.id) || !matches!(req.kind.as_str(), "report" | "job") {
             return Err(ApiErr::bad("bad link"));
@@ -264,6 +265,7 @@ pub async fn update_link(
         let sp = space_id(&space)?;
         let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
         need_writer(me.role)?;
+        s.write_check(&sp.to_string())?;
         let req: UpdateLink = json(&body)?;
         let now = s.now();
         if req.expires_ms <= now || req.expires_ms > now + limits::MAX_LIFETIME_MS {
@@ -385,6 +387,7 @@ pub async fn post_reply(
         let sp = space_id(&space)?;
         let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
         need_writer(me.role)?;
+        s.write_check(&sp.to_string())?;
         let req: PostReply = json(&body)?;
         if !hex_id(&req.report_id) || !hex_id(&req.reply_id) {
             return Err(ApiErr::bad("bad ids"));
@@ -667,10 +670,9 @@ const PAGE_JS: &str = include_str!("../page/report.js");
 const CRYPTO_JS: &str = include_str!("../page/link-crypto.js");
 const PAGE_CSS: &str = include_str!("../page/report.css");
 
-/// The page's Content Security Policy (D-180): its own scripts and styles
-/// only, no inline code, no frames, nothing sent anywhere but this server,
-/// photos shown only from `blob:` and `data:` URLs the page makes itself.
-pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+/// The page's Content Security Policy (D-180), part of its release
+/// (Q-42): see [`housewright_crypto::page`].
+pub const CSP: &str = housewright_crypto::page::CSP;
 
 fn page(body: &'static str, ctype: &'static str) -> Response {
     let mut r = body.into_response();

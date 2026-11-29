@@ -83,7 +83,7 @@ pub struct DeviceInfo {
 /// The client. Holds the transport and anything that lives only in memory
 /// (a pairing in progress, the measured clock offset).
 pub struct SyncClient {
-    transport: Box<dyn Transport>,
+    pub(crate) transport: Box<dyn Transport>,
     /// Server time minus local time, learned from responses.
     offset_ms: i64,
     pub(crate) invite: Option<crate::pairing::InviteSession>,

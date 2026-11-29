@@ -10,6 +10,13 @@ use housewright_server::{AppState, Config, Listen, serve};
 #[derive(Parser)]
 #[command(version)]
 struct Args {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Run as Housewright hosting with this settings file (Phase 11;
+    /// deploy/hosted/hosted.example.toml). Without it the server is a
+    /// self-hosted server, exactly as before.
+    #[arg(long, env = "HW_HOSTED")]
+    hosted: Option<PathBuf>,
     /// Address and port to listen on.
     #[arg(long, env = "HW_LISTEN", default_value = "127.0.0.1:8787")]
     listen: SocketAddr,
@@ -63,10 +70,115 @@ struct Args {
     recall_pause_ms: Option<u64>,
 }
 
+#[derive(clap::Subcommand)]
+enum Cmd {
+    /// Print the tenant page's release record (its file hashes and digest);
+    /// with --sign-key, signed with the offline release key (D-205).
+    PageRelease {
+        #[arg(long)]
+        sign_key: Option<PathBuf>,
+    },
+    /// Make a new offline release key (32 random bytes) and print its
+    /// public half, to compile into the app.
+    ReleaseKey {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Copy the databases consistently into a folder, for backups (the
+    /// server may keep running). `blobs/` is backed up as it is.
+    Snapshot {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Load a household's encrypted copy (from "Download everything" on
+    /// Housewright hosting) into this server's data folder. Stop the
+    /// server first.
+    ImportArchive { file: PathBuf },
+}
+
+fn run_cmd(cmd: Cmd, data_dir: &std::path::Path) -> Result<(), String> {
+    use housewright_crypto::page::{PageManifest, PageRelease};
+    match cmd {
+        Cmd::PageRelease { sign_key } => {
+            let m = PageManifest::current();
+            let r = match sign_key {
+                Some(p) => {
+                    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    let seed: [u8; 32] = b
+                        .try_into()
+                        .map_err(|_| "the release key must be 32 bytes".to_string())?;
+                    PageRelease::sign(m, &seed)
+                }
+                None => PageRelease::unsigned(m),
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?
+            );
+        }
+        Cmd::ReleaseKey { out } => {
+            if out.exists() {
+                return Err(format!("{} exists; not overwriting a key", out.display()));
+            }
+            let seed = housewright_crypto::primitives::random::<32>().map_err(|e| e.to_string())?;
+            std::fs::write(&out, seed).map_err(|e| format!("{}: {e}", out.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600));
+            }
+            let r = PageRelease::sign(PageManifest::current(), &seed);
+            println!("{}", r.key.unwrap_or_default());
+        }
+        Cmd::Snapshot { out } => housewright_server::snapshot(data_dir, &out)?,
+        Cmd::ImportArchive { file } => {
+            let state = AppState::open(Config::new(data_dir))?;
+            let space = housewright_server::hosted::archive::import_archive(&state, &file)?;
+            eprintln!(
+                "housewright-server: imported household {space}. Restore a device with the recovery key, or point the household's devices at this server."
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
-    let a = Args::parse();
+    let mut a = Args::parse();
+    if let Some(cmd) = a.cmd.take() {
+        if let Err(e) = run_cmd(cmd, &a.data_dir) {
+            eprintln!("housewright-server: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut cfg = Config::new(&a.data_dir);
+    if let Some(p) = &a.hosted {
+        let setup = housewright_server::hosted::HostedConfig::load(p)
+            .and_then(|h| housewright_server::hosted::HostedSetup::from_config(h, &a.data_dir));
+        match setup {
+            Ok(s) => {
+                for (what, v) in [
+                    ("billing", &s.cfg.providers.billing),
+                    ("e-mail", &s.cfg.providers.email),
+                    ("texts", &s.cfg.providers.sms),
+                    ("push", &s.cfg.providers.push),
+                    ("labels", &s.cfg.providers.labels),
+                ] {
+                    if v == "fake" {
+                        eprintln!(
+                            "housewright-server: TEST MODE: {what} uses the fake provider (nothing is sent or charged)"
+                        );
+                    }
+                }
+                cfg.hosted = Some(s);
+            }
+            Err(e) => {
+                eprintln!("housewright-server: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     cfg.behind_proxy = a.behind_proxy;
     cfg.max_households = a.max_households;
     cfg.quota_bytes = a.household_quota_mb.saturating_mul(1024 * 1024);
@@ -79,7 +191,8 @@ async fn main() {
     if let Some(p) = a.recall_pause_ms {
         cfg.recalls.pause_ms = p;
     }
-    cfg.registration_token = if a.open_registration {
+    cfg.registration_token = if a.open_registration || cfg.hosted.is_some() {
+        // Hosted: each household needs its account's one-time claim instead.
         None
     } else if let Some(t) = a.registration_token.filter(|t| !t.is_empty()) {
         Some(t)

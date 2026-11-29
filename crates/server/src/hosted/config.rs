@@ -1,0 +1,322 @@
+//! The hosted service's settings file (`--hosted hosted.toml`). Secrets are
+//! never in it: it names files that hold them (systemd credentials in
+//! production, see `deploy/hosted/`). An example with every key is
+//! `deploy/hosted/hosted.example.toml`.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedConfig {
+    /// The address people and devices use (`https://sync.example.org`).
+    pub public_url: String,
+    /// The seller of record (D-203): a placeholder until the owner's
+    /// business exists.
+    #[serde(default = "d_seller")]
+    pub seller_name: String,
+    #[serde(default = "d_support")]
+    pub support_email: String,
+    /// The From address of every e-mail.
+    #[serde(default = "d_from")]
+    pub from_email: String,
+    #[serde(default)]
+    pub plan: PlanConfig,
+    #[serde(default)]
+    pub caps: CapsConfig,
+    #[serde(default)]
+    pub prices: PriceLabels,
+    #[serde(default)]
+    pub providers: ProviderChoice,
+    #[serde(default)]
+    pub paddle: PaddleConfig,
+    #[serde(default)]
+    pub postmark: PostmarkConfig,
+    #[serde(default)]
+    pub twilio: TwilioConfig,
+    #[serde(default)]
+    pub claude: ClaudeConfig,
+    #[serde(default)]
+    pub push: PushConfig,
+    /// A signed release record for the tenant page (`housewright-server
+    /// page-release --sign-key`), served at `/l/release.json`.
+    #[serde(default)]
+    pub page_release_file: Option<PathBuf>,
+}
+
+fn d_seller() -> String {
+    "{{SELLER_NAME}}".into()
+}
+fn d_support() -> String {
+    "{{SUPPORT_EMAIL}}".into()
+}
+fn d_from() -> String {
+    "{{FROM_EMAIL}}".into()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlanConfig {
+    pub trial_days: u32,
+    pub trial_gb: u64,
+    pub paid_gb: u64,
+    pub block_gb: u64,
+    pub max_blocks: u32,
+    pub read_only_days: u32,
+    /// The second warning goes this many days before deletion.
+    pub second_warning_days: u32,
+}
+
+impl Default for PlanConfig {
+    fn default() -> Self {
+        Self {
+            trial_days: 30,
+            trial_gb: 2,
+            paid_gb: 25,
+            block_gb: 50,
+            max_blocks: 20,
+            read_only_days: 60,
+            second_warning_days: 7,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CapsConfig {
+    pub texts: u32,
+    pub labels: u32,
+    pub trial_texts: u32,
+    pub trial_labels: u32,
+    pub texts_topup: u32,
+    pub labels_topup: u32,
+}
+
+impl Default for CapsConfig {
+    fn default() -> Self {
+        Self {
+            texts: 50,
+            labels: 30,
+            trial_texts: 10,
+            trial_labels: 5,
+            texts_topup: 100,
+            labels_topup: 50,
+        }
+    }
+}
+
+/// Prices as shown to people. The amounts charged live in Paddle; these
+/// must say the same (docs/GO-LIVE.md).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PriceLabels {
+    pub month: String,
+    pub year: String,
+    pub block: String,
+    pub texts: String,
+    pub labels: String,
+}
+
+impl Default for PriceLabels {
+    fn default() -> Self {
+        Self {
+            month: "$5 a month".into(),
+            year: "$50 a year".into(),
+            block: "$2 a month ($20 a year) for each 50 GB more".into(),
+            texts: "$3 for 100 more texts".into(),
+            labels: "$2 for 50 more label readings".into(),
+        }
+    }
+}
+
+/// Which implementation of each provider to use: the real one, or
+/// `fake` (writes what it would send to `outbox`, for tests and demos).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProviderChoice {
+    pub billing: String,
+    pub email: String,
+    pub sms: String,
+    pub labels: String,
+    pub push: String,
+    /// Where fake providers write (`outbox.jsonl` inside it).
+    pub outbox: Option<PathBuf>,
+}
+
+impl Default for ProviderChoice {
+    fn default() -> Self {
+        Self {
+            billing: "paddle".into(),
+            email: "postmark".into(),
+            sms: "twilio".into(),
+            labels: "claude".into(),
+            push: "webpush".into(),
+            outbox: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PaddleConfig {
+    /// `sandbox` (default) or `live`.
+    pub environment: String,
+    pub api_key_file: Option<PathBuf>,
+    pub webhook_secret_file: Option<PathBuf>,
+    pub price_month: String,
+    pub price_year: String,
+    pub price_block_month: String,
+    pub price_block_year: String,
+    pub price_texts: String,
+    pub price_labels: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PostmarkConfig {
+    pub token_file: Option<PathBuf>,
+    pub message_stream: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TwilioConfig {
+    pub account_sid: String,
+    pub auth_token_file: Option<PathBuf>,
+    pub messaging_service_sid: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ClaudeConfig {
+    pub api_key_file: Option<PathBuf>,
+    pub model: String,
+}
+
+impl Default for ClaudeConfig {
+    fn default() -> Self {
+        Self {
+            api_key_file: None,
+            // From the claude-api reference (D-207).
+            model: "claude-opus-5-5".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PushConfig {
+    pub enabled: bool,
+    /// Push services a subscription may point at (exact host names, or
+    /// `*.suffix`). Anything else is refused, so the server can never be
+    /// made to send requests to an arbitrary address.
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_hosts: vec![
+                "fcm.googleapis.com".into(),
+                "updates.push.services.mozilla.com".into(),
+                "web.push.apple.com".into(),
+                "*.notify.windows.com".into(),
+            ],
+        }
+    }
+}
+
+impl PushConfig {
+    pub fn host_allowed(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        self.allowed_hosts.iter().any(|a| {
+            if let Some(suffix) = a.strip_prefix("*.") {
+                host.ends_with(&format!(".{suffix}"))
+            } else {
+                *a == host
+            }
+        })
+    }
+}
+
+impl HostedConfig {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let c: HostedConfig =
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        c.check()?;
+        Ok(c)
+    }
+
+    /// A configuration with every provider faked (tests, demos).
+    pub fn fake(public_url: &str) -> Self {
+        HostedConfig {
+            public_url: public_url.into(),
+            seller_name: d_seller(),
+            support_email: d_support(),
+            from_email: d_from(),
+            plan: PlanConfig::default(),
+            caps: CapsConfig::default(),
+            prices: PriceLabels::default(),
+            providers: ProviderChoice {
+                billing: "fake".into(),
+                email: "fake".into(),
+                sms: "fake".into(),
+                labels: "fake".into(),
+                push: "fake".into(),
+                outbox: None,
+            },
+            paddle: PaddleConfig {
+                environment: "sandbox".into(),
+                price_month: "pri_test_month".into(),
+                price_year: "pri_test_year".into(),
+                price_block_month: "pri_test_block_month".into(),
+                price_block_year: "pri_test_block_year".into(),
+                price_texts: "pri_test_texts".into(),
+                price_labels: "pri_test_labels".into(),
+                ..Default::default()
+            },
+            postmark: PostmarkConfig::default(),
+            twilio: TwilioConfig::default(),
+            claude: ClaudeConfig::default(),
+            push: PushConfig::default(),
+            page_release_file: None,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let u = self.public_url.trim_end_matches('/');
+        let local = u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost");
+        if !(u.starts_with("https://") || local) {
+            return Err("public_url must start with https://".into());
+        }
+        if self.plan.trial_days == 0 || self.plan.read_only_days < self.plan.second_warning_days {
+            return Err("plan: trial_days must be at least 1 and read_only_days at least second_warning_days".into());
+        }
+        Ok(())
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.public_url.trim_end_matches('/'))
+    }
+
+    pub fn gb(n: u64) -> u64 {
+        n.saturating_mul(1024 * 1024 * 1024)
+    }
+}
+
+/// Read a secret from a file (trimmed). Errors name the file, never its
+/// contents.
+pub fn read_secret(p: &Option<PathBuf>, what: &str) -> Result<String, String> {
+    let p = p
+        .as_ref()
+        .ok_or_else(|| format!("hosted settings: {what} is not set"))?;
+    let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let s = s.trim().to_string();
+    if s.is_empty() {
+        return Err(format!("{} is empty", p.display()));
+    }
+    Ok(s)
+}

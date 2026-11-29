@@ -1,0 +1,372 @@
+//! Housewright hosting from a device (Phase 11, D-195 to D-212).
+//!
+//! Two kinds of request:
+//!
+//! * **Account** requests, with the payer's session token (`Bearer`):
+//!   signing in by e-mail, the plan, checkout, billing, cancelling,
+//!   deleting the account. Only the device that signed in holds a session;
+//!   it is kept in this device's own sync state, never synced.
+//! * **Household** requests, device-signed like sync: the plan as every
+//!   device sees it, the extras and what they share, label reading, the
+//!   encrypted download.
+//!
+//! Plus the check of the tenant page a hosted server serves (Q-42,
+//! D-205): every file and the Content Security Policy header, against
+//! this app's own release or a release signed by a key it trusts.
+
+use std::collections::BTreeMap;
+
+use housewright_core::store::Store;
+use housewright_crypto::page::{PageCheck, PageRelease, TRUSTED_RELEASE_KEYS, check_served};
+use housewright_crypto::wire::*;
+use serde::Serialize;
+
+use crate::client::{SyncClient, from_json};
+use crate::state::State;
+use crate::{HttpRequest, HttpResponse, Result, SyncError, check_server_url};
+
+fn body<T: Serialize>(v: &T) -> Vec<u8> {
+    serde_json::to_vec(v).expect("protocol types serialise")
+}
+
+impl SyncClient {
+    /// One account request. `session` is the payer's session token.
+    fn account_call(
+        &mut self,
+        server: &str,
+        session: Option<&str>,
+        method: &str,
+        path: &str,
+        b: Vec<u8>,
+    ) -> Result<HttpResponse> {
+        let server = check_server_url(server)?;
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        if let Some(s) = session {
+            headers.push(("authorization".into(), format!("Bearer {s}")));
+        }
+        let res = self
+            .transport
+            .send(HttpRequest {
+                method: method.into(),
+                url: format!("{server}{path}"),
+                headers,
+                body: b,
+            })
+            .map_err(SyncError::Offline)?;
+        if (200..300).contains(&res.status) {
+            Ok(res)
+        } else {
+            Err(SyncError::from_response(&res))
+        }
+    }
+
+    /// A device-signed request to this household's server (`{space}` in
+    /// the path is filled in). Public for the hosting commands and tests.
+    pub fn call_signed(
+        &mut self,
+        store: &Store,
+        method: &str,
+        path: &str,
+        b: Vec<u8>,
+    ) -> Result<HttpResponse> {
+        let st = State::load(store)?;
+        let path = path.replace("{space}", &st.config.space.to_string());
+        let server = st.config.server.clone();
+        self.call(store, &server, Some(&st.secret), method, &path, b)
+    }
+
+    // -- account --------------------------------------------------------
+
+    pub fn signin_start(&mut self, server: &str, email: &str) -> Result<SigninStarted> {
+        let r = self.account_call(
+            server,
+            None,
+            "POST",
+            "/v1/account/signin",
+            body(&SigninStart {
+                email: email.into(),
+            }),
+        )?;
+        from_json(&r)
+    }
+
+    /// Ask whether the e-mailed link was confirmed; with `code`, finish
+    /// with the code from the e-mail instead.
+    pub fn signin_poll(
+        &mut self,
+        server: &str,
+        signin: &str,
+        poll_secret: &str,
+        code: Option<&str>,
+    ) -> Result<SigninState> {
+        let path = if code.is_some() {
+            "/v1/account/signin/code"
+        } else {
+            "/v1/account/signin/poll"
+        };
+        let r = self.account_call(
+            server,
+            None,
+            "POST",
+            path,
+            body(&SigninPoll {
+                signin: signin.into(),
+                poll_secret: poll_secret.into(),
+                code: code.map(str::to_string),
+            }),
+        )?;
+        from_json(&r)
+    }
+
+    pub fn account(&mut self, server: &str, session: &str) -> Result<AccountView> {
+        let r = self.account_call(server, Some(session), "GET", "/v1/account", vec![])?;
+        from_json(&r)
+    }
+
+    pub fn signout(&mut self, server: &str, session: &str) -> Result<()> {
+        self.account_call(server, Some(session), "POST", "/v1/account/signout", vec![])?;
+        Ok(())
+    }
+
+    /// Start the trial (or get a fresh claim) for creating the household.
+    pub fn household_claim(&mut self, server: &str, session: &str) -> Result<String> {
+        let r = self.account_call(
+            server,
+            Some(session),
+            "POST",
+            "/v1/account/household",
+            vec![],
+        )?;
+        Ok(from_json::<HouseholdClaim>(&r)?.claim)
+    }
+
+    /// An address for the checkout page: `month`, `year`, `texts`, `labels`.
+    pub fn checkout(&mut self, server: &str, session: &str, plan: &str) -> Result<String> {
+        let r = self.account_call(
+            server,
+            Some(session),
+            "POST",
+            "/v1/account/checkout",
+            body(&CheckoutRequest {
+                plan: plan.into(),
+                blocks: None,
+            }),
+        )?;
+        Ok(from_json::<OpenUrl>(&r)?.url)
+    }
+
+    pub fn set_blocks(&mut self, server: &str, session: &str, blocks: u32) -> Result<()> {
+        self.account_call(
+            server,
+            Some(session),
+            "POST",
+            "/v1/account/blocks",
+            body(&CheckoutRequest {
+                plan: String::new(),
+                blocks: Some(blocks),
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn billing_portal(&mut self, server: &str, session: &str) -> Result<String> {
+        let r = self.account_call(server, Some(session), "POST", "/v1/account/portal", vec![])?;
+        Ok(from_json::<OpenUrl>(&r)?.url)
+    }
+
+    pub fn cancel_plan(&mut self, server: &str, session: &str) -> Result<()> {
+        self.account_call(server, Some(session), "POST", "/v1/account/cancel", vec![])?;
+        Ok(())
+    }
+
+    pub fn resume_plan(&mut self, server: &str, session: &str) -> Result<()> {
+        self.account_call(server, Some(session), "POST", "/v1/account/resume", vec![])?;
+        Ok(())
+    }
+
+    pub fn delete_account(&mut self, server: &str, session: &str, email: &str) -> Result<()> {
+        self.account_call(
+            server,
+            Some(session),
+            "POST",
+            "/v1/account/delete",
+            body(&DeleteAccount {
+                email: email.into(),
+            }),
+        )?;
+        Ok(())
+    }
+
+    // -- household ------------------------------------------------------
+
+    /// The household's plan, as any of its devices may see it.
+    pub fn hosting_plan(&mut self, store: &Store) -> Result<PlanView> {
+        let r = self.call_signed(store, "GET", "/v1/s/{space}/hosting", vec![])?;
+        from_json(&r)
+    }
+
+    pub fn extra_on(&mut self, store: &Store, extra: &str, disclosure: u32) -> Result<()> {
+        self.call_signed(
+            store,
+            "PUT",
+            &format!("/v1/s/{{space}}/extras/{}", path_part(extra)?),
+            body(&ExtraOn { disclosure }),
+        )?;
+        Ok(())
+    }
+
+    pub fn extra_off(&mut self, store: &Store, extra: &str) -> Result<()> {
+        self.call_signed(
+            store,
+            "DELETE",
+            &format!("/v1/s/{{space}}/extras/{}", path_part(extra)?),
+            vec![],
+        )?;
+        Ok(())
+    }
+
+    pub fn destinations(&mut self, store: &Store) -> Result<Vec<DestinationView>> {
+        let r = self.call_signed(store, "GET", "/v1/s/{space}/extras/destinations", vec![])?;
+        Ok(from_json::<DestinationList>(&r)?.destinations)
+    }
+
+    pub fn add_destination(
+        &mut self,
+        store: &Store,
+        d: &NewDestination,
+    ) -> Result<DestinationCreated> {
+        let r = self.call_signed(store, "POST", "/v1/s/{space}/extras/destinations", body(d))?;
+        from_json(&r)
+    }
+
+    pub fn verify_destination(&mut self, store: &Store, id: &str, code: &str) -> Result<()> {
+        self.call_signed(
+            store,
+            "POST",
+            &format!(
+                "/v1/s/{{space}}/extras/destinations/{}/verify",
+                path_part(id)?
+            ),
+            body(&VerifyDestination { code: code.into() }),
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_destination(&mut self, store: &Store, id: &str) -> Result<()> {
+        self.call_signed(
+            store,
+            "DELETE",
+            &format!("/v1/s/{{space}}/extras/destinations/{}", path_part(id)?),
+            vec![],
+        )?;
+        Ok(())
+    }
+
+    /// Replace one destination's upcoming reminders.
+    pub fn put_reminders(&mut self, store: &Store, id: &str, s: &ReminderSchedule) -> Result<()> {
+        self.call_signed(
+            store,
+            "PUT",
+            &format!(
+                "/v1/s/{{space}}/extras/destinations/{}/reminders",
+                path_part(id)?
+            ),
+            body(s),
+        )?;
+        Ok(())
+    }
+
+    /// Send one photo to be read (AI label reading). The photo goes in
+    /// this request only.
+    pub fn read_label(
+        &mut self,
+        store: &Store,
+        media_type: &str,
+        image: &[u8],
+    ) -> Result<LabelDraft> {
+        let r = self.call_signed(
+            store,
+            "POST",
+            "/v1/s/{space}/extras/labels",
+            body(&LabelPhoto {
+                media_type: media_type.into(),
+                image: housewright_crypto::encoding::b64(image),
+            }),
+        )?;
+        from_json(&r)
+    }
+
+    pub fn archive_ticket(&mut self, store: &Store) -> Result<ArchiveTicket> {
+        let r = self.call_signed(store, "POST", "/v1/s/{space}/archive", vec![])?;
+        from_json(&r)
+    }
+
+    // -- the tenant page (Q-42, D-205) ----------------------------------
+
+    /// Fetch the tenant page a server serves and judge it.
+    pub fn check_link_page(&mut self, server: &str) -> Result<PageCheck> {
+        let server = check_server_url(server)?;
+        let mut files = BTreeMap::new();
+        let mut csp: Option<String> = None;
+        let mut csp_same = true;
+        for (path, _, _) in housewright_crypto::page::FILES.iter() {
+            let r = self
+                .transport
+                .send(HttpRequest {
+                    method: "GET".into(),
+                    url: format!("{server}/l/{path}"),
+                    headers: vec![],
+                    body: vec![],
+                })
+                .map_err(SyncError::Offline)?;
+            if r.status != 200 {
+                files.insert(path.to_string(), format!("HTTP {}", r.status).into_bytes());
+                continue;
+            }
+            let c = r
+                .header("content-security-policy")
+                .unwrap_or("")
+                .to_string();
+            match &csp {
+                None => csp = Some(c),
+                Some(first) if *first != c => csp_same = false,
+                _ => {}
+            }
+            files.insert(path.to_string(), r.body);
+        }
+        let release: Option<PageRelease> = self
+            .transport
+            .send(HttpRequest {
+                method: "GET".into(),
+                url: format!("{server}/l/release.json"),
+                headers: vec![],
+                body: vec![],
+            })
+            .ok()
+            .filter(|r| r.status == 200)
+            .and_then(|r| serde_json::from_slice(&r.body).ok());
+        let csp = if csp_same {
+            csp.unwrap_or_default()
+        } else {
+            "differs between files".into()
+        };
+        Ok(check_served(
+            &files,
+            &csp,
+            release.as_ref(),
+            TRUSTED_RELEASE_KEYS,
+        ))
+    }
+}
+
+fn path_part(s: &str) -> Result<&str> {
+    if !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Ok(s)
+    } else {
+        Err(SyncError::Invalid("bad name".into()))
+    }
+}

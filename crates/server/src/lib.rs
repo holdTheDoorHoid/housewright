@@ -13,6 +13,7 @@
 //! Licensed AGPL-3.0-only.
 
 mod handlers;
+pub mod hosted;
 mod limit;
 pub mod links;
 pub mod recalls;
@@ -67,6 +68,9 @@ pub struct Config {
     pub clock: Clock,
     /// The public recall list this server downloads and serves (D-154).
     pub recalls: recalls::RecallFeedConfig,
+    /// Housewright hosting (Phase 11): `None` for a self-hosted server,
+    /// which then behaves exactly as before.
+    pub hosted: Option<hosted::HostedSetup>,
 }
 
 impl Config {
@@ -80,6 +84,7 @@ impl Config {
             link_quota_bytes: 256 * 1024 * 1024,
             clock: system_clock(),
             recalls: recalls::RecallFeedConfig::default(),
+            hosted: None,
         }
     }
 }
@@ -89,6 +94,7 @@ pub(crate) struct Inner {
     blob_dir: PathBuf,
     cfg: Config,
     limiter: Mutex<Limiter>,
+    hosted: Option<hosted::Hosted>,
 }
 
 #[derive(Clone)]
@@ -104,11 +110,22 @@ impl AppState {
         init_db(&conn).map_err(|e| format!("database: {e}"))?;
         recalls::init_db(&conn).map_err(|e| format!("database: {e}"))?;
         links::init_db(&conn).map_err(|e| format!("database: {e}"))?;
+        let hosted = match cfg.hosted.clone() {
+            Some(setup) => {
+                // A deleted household's rows are overwritten, not left in
+                // free pages (D-202). Hosted only: self-hosted is unchanged.
+                conn.execute_batch("PRAGMA secure_delete = ON;")
+                    .map_err(|e| format!("database: {e}"))?;
+                Some(hosted::Hosted::open(setup, &cfg.data_dir)?)
+            }
+            None => None,
+        };
         Ok(AppState(Arc::new(Inner {
             db: Mutex::new(conn),
             blob_dir,
             cfg,
             limiter: Mutex::new(Limiter::default()),
+            hosted,
         })))
     }
 
@@ -503,6 +520,11 @@ pub fn router(state: AppState) -> Router {
         .route("/l/report.js", get(links::page_js))
         .route("/l/link-crypto.js", get(links::crypto_js))
         .route("/l/report.css", get(links::page_css))
+        .merge(if state.hosted().is_some() {
+            hosted::routes()
+        } else {
+            Router::new()
+        })
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .merge(blobs)
         .merge(link_send)
@@ -546,6 +568,18 @@ pub async fn serve(state: AppState, base_path: &str, listen: Listen) -> Result<(
             links::purge(&st);
         }
     });
+    // Hosting's timed work: lapses, warnings, deletions, reminders.
+    if state.hosted().is_some() {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                t.tick().await;
+                let s2 = st.clone();
+                let _ = tokio::task::spawn_blocking(move || hosted::tick(&s2)).await;
+            }
+        });
+    }
     // The public recall list, on its own schedule (D-154).
     if state.cfg().recalls.enabled {
         tokio::spawn(recalls::run(
@@ -638,4 +672,29 @@ pub fn data_files(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Copy the databases consistently into `out` (for backups; the server
+/// may keep running). `blobs/` is backed up as it is: files are written
+/// under a temporary name and renamed, so a copy never holds half a file.
+pub fn snapshot(data_dir: &Path, out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for name in ["housewright-server.db", "accounts.db"] {
+        let src = data_dir.join(name);
+        if !src.exists() {
+            continue;
+        }
+        let dst = out.join(name);
+        let _ = std::fs::remove_file(&dst);
+        let conn = Connection::open(&src).map_err(|e| format!("{name}: {e}"))?;
+        conn.execute("VACUUM INTO ?1", [dst.to_string_lossy().as_ref()])
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
+    for name in ["registration-token", "vapid-key"] {
+        let src = data_dir.join(name);
+        if src.exists() {
+            std::fs::copy(&src, out.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    Ok(())
 }
