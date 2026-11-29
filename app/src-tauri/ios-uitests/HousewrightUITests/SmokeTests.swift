@@ -59,6 +59,18 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+    /// A fresh Simulator shows the keyboard's "slide to type" tip once,
+    /// over the bottom of the screen.
+    func dismissKeyboardTip() {
+        for a in [app, springboard] {
+            let b = a.buttons["Continue"].firstMatch
+            if b.waitForExistence(timeout: 2) {
+                b.tap()
+                note("dismissed the keyboard tip")
+            }
+        }
+    }
+
     func test01FirstRunToAScheduledReminder() throws {
         app.launch()
         waitFor(containing("Welcome to Housewright"), "the first-run screen", 120)
@@ -67,8 +79,15 @@ final class SmokeTests: XCTestCase {
         let name = app.textFields.firstMatch
         waitFor(name, "the name field")
         name.tap()
+        dismissKeyboardTip()
         name.typeText("Alex")
-        app.buttons["Next: the home questions"].firstMatch.tap()
+        dismissKeyboardTip()
+        // Return submits the form, as "Next: the home questions" does, and
+        // closes the keyboard that would otherwise cover the button.
+        name.typeText("\n")
+        if !app.buttons["Not sure"].firstMatch.waitForExistence(timeout: 5) {
+            app.buttons["Next: the home questions"].firstMatch.tap()
+        }
 
         // Every question has "Not sure"; skipping all ten still gives a
         // plan. (The progress line is several text nodes in the WebView, so

@@ -203,6 +203,8 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
+          # The keyboard's one-time "slide to type" tip covers the screen.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true || true
           APP=$(ls -d app/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)
           echo "installing $APP"
           xcrun simctl install "$UDID" "$APP"
