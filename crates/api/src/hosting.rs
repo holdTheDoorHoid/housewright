@@ -389,6 +389,15 @@ impl Api {
     }
 
     fn kv<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
+        // The sign-in and a sign-in being finished are capabilities:
+        // sealed with the device-local key (review SH-1). Sealed and not
+        // openable now reads as signed out and changes nothing.
+        if housewright_sync::SECRET_KEYS.contains(&key) {
+            return housewright_sync::get_secret(&self.store, key)
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str(&v).ok());
+        }
         self.store
             .sync_get(key)
             .ok()
@@ -397,10 +406,12 @@ impl Api {
     }
 
     fn put_kv<T: Serialize>(&self, key: &str, v: &T) -> Result<(), ApiError> {
-        self.store.sync_set(
-            key,
-            &serde_json::to_string(v).map_err(|e| ApiError::internal(e.to_string()))?,
-        )?;
+        let text = serde_json::to_string(v).map_err(|e| ApiError::internal(e.to_string()))?;
+        if housewright_sync::SECRET_KEYS.contains(&key) {
+            housewright_sync::put_secret(&self.store, key, &text)?;
+        } else {
+            self.store.sync_set(key, &text)?;
+        }
         Ok(())
     }
 

@@ -3,8 +3,10 @@
 //! the app stays local-only, which is also the default (D-11).
 
 use housewright_core::model::Role;
+use housewright_core::store::{DeviceKey, DeviceKeyBytes};
 use housewright_sync::{
-    DeviceInfo, InviteOut, Invitee, PairState, SyncClient, SyncError, SyncReport, Transport,
+    DeviceInfo, DeviceKeyOutcome, InviteOut, Invitee, PairState, SyncClient, SyncError, SyncReport,
+    Transport,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -77,6 +79,20 @@ pub struct SyncStatusOut {
     /// Plain words when something needs attention (a hidden or forked
     /// device list, changes too big to send, batches too big to fetch).
     pub warnings: Vec<String>,
+    /// Sync is set up, but this device's sealed keys wait for its own key
+    /// storage (the phone was not unlocked since it started; SH-1).
+    pub key_waiting: bool,
+    /// This database came from a backup or another phone, so sync was
+    /// turned off here (SH-1). Shown until the person says OK.
+    pub moved_copy: Option<MovedCopyOut>,
+}
+
+#[derive(Serialize)]
+pub struct MovedCopyOut {
+    pub text: String,
+    /// The server the other device synced with, when known.
+    pub server: Option<String>,
+    pub at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -206,8 +222,25 @@ impl Api {
         self.sync.as_ref()
     }
 
+    /// The platform's device-local key (SH-1), handed over when the store
+    /// is opened and again whenever the platform gets it. With a key: seal
+    /// what an earlier build left plain, or notice a copy from another
+    /// device. A "not now" never replaces a key already given.
+    pub fn set_device_key(&mut self, key: DeviceKey) -> Result<DeviceKeyOutcome, ApiError> {
+        if matches!(key, DeviceKey::NotNow) && self.store.device_key().key().is_some() {
+            return Ok(DeviceKeyOutcome::Nothing);
+        }
+        self.store.set_device_key(key);
+        Ok(SyncClient::settle_device_key(&self.store)?)
+    }
+
     pub(crate) fn sync_status(&self) -> Result<SyncStatusOut, ApiError> {
         let cfg = SyncClient::config(&self.store)?;
+        let moved = if cfg.is_none() {
+            housewright_sync::moved_copy(&self.store).ok().flatten()
+        } else {
+            None
+        };
         let st = match &self.sync {
             Some(c) => c.status(&self.store)?,
             None => Default::default(),
@@ -279,6 +312,12 @@ impl Api {
                 }
                 w
             },
+            key_waiting: SyncClient::waiting_for_key(&self.store)?,
+            moved_copy: moved.map(|m| MovedCopyOut {
+                text: housewright_sync::MOVED_COPY_WORDS.to_string(),
+                server: m.server,
+                at: ts(Some(m.at_ms)),
+            }),
         })
     }
 
@@ -528,5 +567,83 @@ impl Api {
                 .set_meta("last_seen", &self.store.now().to_string())?;
         }
         Ok(())
+    }
+}
+
+/// The key the phone's own code hands over through the native bridge
+/// (`{"key": "<base64 of 32 bytes>"}`; `{"key": null}` when the key store
+/// could not give it now). Anything malformed counts as "not now", which
+/// changes nothing (SH-1).
+pub fn device_key_from_native(a: &Value) -> DeviceKey {
+    let Some(text) = a.get("key").and_then(Value::as_str) else {
+        return DeviceKey::NotNow;
+    };
+    let Ok(bytes) = housewright_crypto::encoding::unb64(text) else {
+        return DeviceKey::NotNow;
+    };
+    let bytes = zeroizing_vec(bytes);
+    match <[u8; 32]>::try_from(&bytes.0[..]) {
+        Ok(k) => DeviceKey::Key(DeviceKeyBytes::new(k)),
+        Err(_) => DeviceKey::NotNow,
+    }
+}
+
+/// A desktop's device-local key: a 0600 file beside the database (one code
+/// path with the phones; not a backup defence, since a desktop backup
+/// copies the file too). Made on first use. Only a missing file makes a
+/// new key: an unreadable or damaged one is "not now", which never drops
+/// this device's identity.
+pub fn device_key_file(path: &std::path::Path) -> DeviceKey {
+    use std::io::{Read, Write};
+    match std::fs::File::open(path) {
+        Ok(mut f) => {
+            let mut b = zeroizing_vec(Vec::with_capacity(33));
+            if Read::by_ref(&mut f).take(33).read_to_end(&mut b.0).is_err() {
+                return DeviceKey::NotNow;
+            }
+            match <[u8; 32]>::try_from(&b.0[..]) {
+                Ok(k) => DeviceKey::Key(DeviceKeyBytes::new(k)),
+                Err(_) => DeviceKey::NotNow,
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let Ok(k) = housewright_crypto::primitives::random_secret::<32>() else {
+                return DeviceKey::NotNow;
+            };
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let written = o.open(path).and_then(|mut f| {
+                f.write_all(k.as_ref())?;
+                f.sync_all()
+            });
+            match written {
+                Ok(()) => DeviceKey::Key(DeviceKeyBytes::new(*k)),
+                // Another process made it first: use that one.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => device_key_file(path),
+                Err(_) => {
+                    let _ = std::fs::remove_file(path);
+                    DeviceKey::NotNow
+                }
+            }
+        }
+        Err(_) => DeviceKey::NotNow,
+    }
+}
+
+/// A byte buffer wiped when dropped.
+struct WipedVec(Vec<u8>);
+
+fn zeroizing_vec(v: Vec<u8>) -> WipedVec {
+    WipedVec(v)
+}
+
+impl Drop for WipedVec {
+    fn drop(&mut self) {
+        for b in self.0.iter_mut() {
+            // SAFETY: `b` is a valid, exclusive reference into the vector.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
     }
 }
