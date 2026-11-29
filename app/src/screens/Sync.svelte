@@ -296,6 +296,29 @@
       <button class="primary wide" disabled={!wroteItDown} onclick={keySaved}>Done</button>
     </div>
   {:else if !status.enabled}
+    {#if status.moved_copy}
+      <div class="card" role="status" data-testid="moved-copy">
+        <h2>This phone needs to be added again</h2>
+        <p>{status.moved_copy.text}</p>
+        <p class="small">
+          Housewright keeps each phone's sync key on that phone only, so a copy from a backup or a transfer cannot
+          sync as the old phone{#if status.moved_copy.server} did with <span class="small">{status.moved_copy.server}</span>{/if}.
+        </p>
+        <ol class="small">
+          <li>If the old phone is lost or given away, remove it from the device list on a phone that is still syncing.</li>
+          <li>
+            A phone can only join a household when Housewright on it is empty. If you changed anything on this phone
+            since it was restored, make a full backup first (Settings).
+          </li>
+          <li>
+            Remove Housewright from this phone and install it again, then choose “Join a household on another device”
+            and add it from a phone that is already syncing. With no phone syncing any more, choose “Restore with a
+            recovery key” instead. Everything that was synced comes back.
+          </li>
+        </ol>
+        <button onclick={async () => (status = await call('sync_dismiss_notices'))}>OK</button>
+      </div>
+    {/if}
     <p>
       Sync is off. Everything stays on this device, and the app works fully without it. Turn it on to use
       Housewright on several devices, or with other people in your home.
@@ -351,6 +374,12 @@
       <p>
         <strong>Sync is on</strong> with <span class="small">{status.server}</span>.
       </p>
+      {#if status.key_waiting}
+        <p class="pill attention" role="status" data-testid="key-waiting">
+          Sync is paused on this device until it can open its own secure key storage, which usually clears once the
+          phone has been unlocked. Everything here keeps working.
+        </p>
+      {/if}
       {#if status.last_error}
         <p class="pill attention" role="status">{status.last_error}</p>
       {/if}

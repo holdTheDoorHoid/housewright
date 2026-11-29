@@ -36,6 +36,8 @@ function status(over: Partial<SyncStatus> = {}): SyncStatus {
     refused: 0,
     notices: [],
     warnings: [],
+    key_waiting: false,
+    moved_copy: null,
     ...over,
   };
 }
@@ -125,5 +127,37 @@ describe('Sync screen', () => {
     expect(await screen.findByText(/was added to the household by the recovery key/)).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     expect(screen.queryByTestId('notices')).toBeNull();
+  });
+
+  it('says once, plainly, that a copy from a backup or another phone must be added again (SH-1)', async () => {
+    const text =
+      "This phone's copy came from a backup or another phone. Your home's records are all here. To sync again, add this phone as a new device from a phone that is already syncing.";
+    const fake = new FakeBackend({
+      sync_status: () => status({ moved_copy: { text, server: 'https://hw.example.org', at: null } }),
+      sync_dismiss_notices: () => status(),
+      hosting_status: () => hostingOff,
+      hosting_info: () => { throw { code: 'offline', message: 'offline' }; },
+    });
+    useBackend(fake);
+    render(Sync);
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getByText(/Join a household on another device/)).toBeTruthy();
+    expect(screen.getByText(/Sync is off/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByTestId('moved-copy')).toBeNull();
+    expect(fake.calls.some((c) => c.cmd === 'sync_dismiss_notices')).toBe(true);
+  });
+
+  it('says sync is paused while the phone cannot open its key storage (SH-1)', async () => {
+    useBackend(
+      new FakeBackend({
+        sync_status: () => status({ enabled: true, recovery_confirmed: true, key_waiting: true, server: 'https://hw.example.org' }),
+        sync_devices: () => [],
+      }),
+    );
+    render(Sync);
+    expect(await screen.findByTestId('key-waiting')).toBeTruthy();
+    expect(screen.getByText(/Everything here keeps working/)).toBeTruthy();
   });
 });

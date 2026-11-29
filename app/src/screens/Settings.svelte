@@ -231,12 +231,15 @@
   {:else if sync?.enabled}
     <p class="small">
       {#if sync.removed}This device was removed from the household and no longer syncs.
+      {:else if sync.key_waiting}<span class="pill attention">Paused</span> until this phone has been unlocked.
       {:else if sync.last_error}<span class="pill attention">Not synced</span> {sync.last_error}
       {:else if sync.last_sync}On. Last synced {when(sync.last_sync)}.
       {:else}On.{/if}
     </p>
     {#if sync.clock_warning}<p class="pill attention">{sync.clock_warning}</p>{/if}
     {#if sync.notices.length > 0}<p class="pill attention">Your household's devices changed: see Sync and devices.</p>{/if}
+  {:else if sync?.moved_copy}
+    <p class="pill attention">{sync.moved_copy.text}</p>
   {:else}
     <p class="muted small">Off. Everything stays on this device. Turn sync on to use Housewright on more than one device or with other people.</p>
   {/if}
