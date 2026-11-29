@@ -46,7 +46,36 @@ fn pack_library(manifest: &Path) {
     std::fs::write(dest, gz).unwrap();
 }
 
+/// The hosting address (D-220) is one setting for every build (review
+/// pass 2, P4): `HW_HOSTING_URL`, or `VITE_HOSTING_URL`, which the web
+/// interface reads. If both are set they must agree, or the build stops.
+fn hosting_url() {
+    println!("cargo:rerun-if-env-changed=HW_HOSTING_URL");
+    println!("cargo:rerun-if-env-changed=VITE_HOSTING_URL");
+    let norm = |v: String| v.trim().trim_end_matches('/').to_string();
+    let hw = std::env::var("HW_HOSTING_URL")
+        .ok()
+        .map(norm)
+        .filter(|v| !v.is_empty());
+    let vite = std::env::var("VITE_HOSTING_URL")
+        .ok()
+        .map(norm)
+        .filter(|v| !v.is_empty());
+    if let (Some(a), Some(b)) = (&hw, &vite)
+        && a != b
+    {
+        panic!(
+            "HW_HOSTING_URL ({a}) and VITE_HOSTING_URL ({b}) differ: set one, or the same address in both (docs/GO-LIVE.md)"
+        );
+    }
+    let url = hw
+        .or(vite)
+        .unwrap_or_else(|| "https://hosting.housewright.example".into());
+    println!("cargo:rustc-env=HOUSEWRIGHT_HOSTING_URL={url}");
+}
+
 fn main() {
+    hosting_url();
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let dir = manifest.join("../../templates");
     println!("cargo:rerun-if-changed={}", dir.display());

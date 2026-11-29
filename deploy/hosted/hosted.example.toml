@@ -1,0 +1,92 @@
+# Housewright hosting settings (Phase 11, D-195 to D-220). Copy to
+# /etc/housewright/hosted.toml. No secrets here: every secret is a file
+# (systemd credentials, see housewright-hosted.service). Placeholders in
+# double braces are the owner's to fill in (docs/GO-LIVE.md).
+
+public_url = "https://{{HOSTING_DOMAIN}}"
+seller_name = "{{SELLER_NAME}}"
+support_email = "{{SUPPORT_EMAIL}}"
+from_email = "Housewright <{{FROM_EMAIL}}>"
+
+# Signed tenant page release (D-216), made with
+# `housewright-server page-release --sign-key <offline key>`.
+# page_release_file = "/etc/housewright/page-release.json"
+
+[plan]
+trial_days = 30
+trial_gb = 2
+paid_gb = 25
+block_gb = 50
+max_blocks = 20
+read_only_days = 60
+second_warning_days = 7
+
+[caps]
+texts = 50
+labels = 30
+# Texts and AI label reading come with a paid plan only (D-221).
+trial_texts = 0
+trial_labels = 0
+texts_topup = 100
+labels_topup = 50
+
+# Service-wide daily ceilings (review H2, M3). Reaching one makes the
+# extras fall back calmly; nothing is billed. Keep the provider-side spend
+# limits (GO-LIVE steps 7 and 8) at or below these.
+[limits]
+daily_texts = 2000
+daily_labels = 1000
+daily_code_mail = 5000
+daily_code_mail_trial = 500
+codes_per_recipient_day = 3
+codes_per_address_day = 10
+adds_per_household_day = 10
+# Sign-in e-mails (review pass 3, Q1): to one mailbox an hour and a day,
+# and for the whole service a day (an ALERT line is logged when reached).
+signin_mail_per_mailbox_hour = 10
+signin_mail_per_mailbox_day = 30
+daily_signin_mail = 50000
+
+# What the app shows. Must say the same as the prices in Paddle.
+[prices]
+month = "$5 a month"
+year = "$50 a year"
+block = "$2 a month ($20 a year) for each 50 GB more"
+texts = "$3 for 100 more texts"
+labels = "$2 for 50 more label readings"
+
+[providers]
+billing = "paddle"   # or "fake" (test mode: nothing is charged)
+email = "postmark"   # or "fake"
+sms = "twilio"       # or "fake"
+labels = "claude"    # or "fake"
+push = "webpush"     # or "fake"
+# outbox = "/var/lib/housewright/outbox"   # where fakes write what they would send
+
+[paddle]
+environment = "sandbox"   # "live" only after the go-live checklist
+api_key_file = "/run/credentials/housewright-hosted.service/paddle-api-key"
+webhook_secret_file = "/run/credentials/housewright-hosted.service/paddle-webhook-secret"
+price_month = "{{PADDLE_PRICE_MONTH}}"
+price_year = "{{PADDLE_PRICE_YEAR}}"
+price_block_month = "{{PADDLE_PRICE_BLOCK_MONTH}}"
+price_block_year = "{{PADDLE_PRICE_BLOCK_YEAR}}"
+price_texts = "{{PADDLE_PRICE_TEXTS}}"
+price_labels = "{{PADDLE_PRICE_LABELS}}"
+
+[postmark]
+token_file = "/run/credentials/housewright-hosted.service/postmark-token"
+message_stream = "outbound"
+
+[twilio]
+account_sid = "{{TWILIO_ACCOUNT_SID}}"
+auth_token_file = "/run/credentials/housewright-hosted.service/twilio-auth-token"
+messaging_service_sid = "{{TWILIO_MESSAGING_SERVICE_SID}}"
+
+[claude]
+api_key_file = "/run/credentials/housewright-hosted.service/anthropic-api-key"
+model = "claude-opus-5-5"   # D-211, Q-44
+
+[push]
+enabled = true
+allowed_hosts = ["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com", "*.notify.windows.com"]

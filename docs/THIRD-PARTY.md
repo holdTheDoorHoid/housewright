@@ -151,3 +151,26 @@ direct dependency of the core and of the API's build script; `ureq`
 (MIT OR Apache-2.0) was already in the Android app through sync and is
 now a direct dependency there for downloading manuals, and of
 `tools/library-sync`.
+
+## Phase 11: Housewright hosting
+
+One new Rust crate: **`rfc6979`** (MIT OR Apache-2.0, RustCrypto),
+deterministic ECDSA nonces, pulled in by turning on the `ecdsa` feature
+of `p256` for web push's VAPID signatures. The server now also depends
+directly on crates already in the workspace: `p256`, `aes-gcm`, `hkdf`,
+`hmac` (RustCrypto, MIT OR Apache-2.0), `toml` (MIT OR Apache-2.0) and
+`base64` (MIT OR Apache-2.0); `tokio-util` gains its `io-util` feature.
+`cargo deny check` passes (licences, advisories, sources).
+
+Outside services the hosted server talks to, when the owner sets them up
+(docs/GO-LIVE.md); none is contacted in tests, which use local fakes:
+Paddle (payments, merchant of record), Postmark (e-mail), Twilio (texts),
+the browsers' push services (Google, Mozilla, Apple, Microsoft; Web Push
+standard), Anthropic's Claude API (label reading), Backblaze B2 (backups,
+through `restic`, BSD-2-Clause, installed from Debian, not bundled), and
+Caddy (Apache-2.0, installed from Debian) in front. Their terms apply to
+the seller's accounts with them; no code or data of theirs is in the
+repository.
+
+The web app gains a small service worker (`app/public/sw.js`, our own,
+AGPL-3.0-only) for push reminders.

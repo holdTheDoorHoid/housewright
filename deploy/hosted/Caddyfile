@@ -1,0 +1,30 @@
+# Housewright hosting (D-219). Caddy gets and renews the certificate.
+{{HOSTING_DOMAIN}} {
+	encode zstd gzip
+	# The tenant page sets its own strict CSP; add nothing that loosens it.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	request_body {
+		max_size 30MB
+	}
+	reverse_proxy 127.0.0.1:8787
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 50MiB
+			roll_keep 5
+		}
+		# Never log query strings or headers (sign-in links carry their
+		# token in the fragment, which browsers never send).
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				request>remote_ip delete
+				request>client_ip delete
+			}
+		}
+	}
+}

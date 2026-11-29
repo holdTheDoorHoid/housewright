@@ -28,16 +28,38 @@ export function webHref(url: string | null | undefined): string | null {
   return /^https?:\/\/[^\s]+$/i.test(url) ? url : null;
 }
 
+/**
+ * Only these may leave the app: https, mail and phone links, and plain
+ * http to this computer (a local test server). Anything else, `javascript:`
+ * and `data:` above all, is refused (security review H1): some addresses
+ * come from a server.
+ */
+export function safeHref(href: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(href);
+  } catch {
+    return null;
+  }
+  if (u.username || u.password) return null;
+  if (u.protocol === 'https:' || u.protocol === 'mailto:' || u.protocol === 'tel:') return u.href;
+  if (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return u.href;
+  return null;
+}
+
 /** Open one of the hrefs above. */
 export async function openExternal(href: string): Promise<void> {
+  const safe = safeHref(href);
+  if (!safe) throw new Error('That link cannot be opened.');
   if (currentBackend()?.kind === 'tauri') {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('plugin:reminders|open_link', { url: href });
+    await invoke('plugin:reminders|open_link', { url: safe });
     return;
   }
-  if (href.startsWith('https:') || href.startsWith('http:')) {
-    window.open(href, '_blank', 'noopener,noreferrer');
+  if (safe.startsWith('https:') || safe.startsWith('http:')) {
+    window.open(safe, '_blank', 'noopener,noreferrer');
   } else {
-    location.href = href;
+    // mailto: and tel: only.
+    location.href = safe;
   }
 }

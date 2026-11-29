@@ -5,6 +5,7 @@
   import { connect, call, onCommand, ApiFailure, type Status } from './lib/api';
   import { changed, startSync } from './lib/sync';
   import Sync from './screens/Sync.svelte';
+  import Extras from './screens/Extras.svelte';
   import HomeAssistant from './screens/HomeAssistant.svelte';
   import { app, go, refresh, noticeHash } from './lib/state.svelte';
   import { reminders, resync } from './lib/reminders';
@@ -119,7 +120,7 @@
         ? 'things'
         : ['costs', 'labels', 'binder', 'plans', 'contractors', 'contractor', 'warranties', 'recalls', 'insurance', 'inventory', 'supplies', 'shopping', 'portfolio', 'properties', 'links', 'joblink', 'reports', 'report', 'inspections', 'inspection'].includes(app.route.name)
           ? 'home'
-          : app.route.name === 'sync' || app.route.name === 'home-assistant'
+          : app.route.name === 'sync' || app.route.name === 'extras' || app.route.name === 'home-assistant'
             ? 'settings'
             : app.route.name,
   );
@@ -153,6 +154,7 @@
     {:else if app.route.name === 'history'}<History />
     {:else if app.route.name === 'settings'}<Settings />
     {:else if app.route.name === 'sync'}<Sync />
+    {:else if app.route.name === 'extras'}<Extras />
     {:else if app.route.name === 'home-assistant'}<HomeAssistant />
     {:else if app.route.name === 'questions'}{#key app.route.redo}<Questions redo={app.route.redo} />{/key}
     {:else if app.route.name === 'plan'}<StartingPlan />

@@ -30,6 +30,26 @@ pub fn client_key(ip: &str) -> String {
     }
 }
 
+/// A wider key, for counting what a whole network sends (review pass 3,
+/// Q1): IPv6 by its /48 (what one site is usually given), IPv4 by its /24.
+pub fn network_key(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                let o = v4.octets();
+                return format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+            }
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            format!("{}.{}.{}.0/24", o[0], o[1], o[2])
+        }
+        Err(_) => ip.to_string(),
+    }
+}
+
 /// (capacity, tokens refilled per minute)
 fn rule(bucket: &str) -> (f64, f64) {
     match bucket {
@@ -45,6 +65,19 @@ fn rule(bucket: &str) -> (f64, f64) {
         "link-bad" => (30.0, 10.0),
         // Per link id (not per address): page loads and reply reads.
         "link-per-link" => (120.0, 120.0),
+        // Hosting (Phase 11). Starting a sign-in sends an e-mail: per
+        // address (IPv6 per /64) here; per mailbox in accounts.db, which
+        // nothing can evict (review M5).
+        "signin" => (5.0, 0.5),
+        // Creating a hosted household with a wrong claim (a right one is
+        // a single-use secret and needs no limit; review M5).
+        "create-bad" => (5.0, 5.0 / 60.0),
+        "signin-link" => (20.0, 10.0),
+        "signin-poll" => (120.0, 60.0),
+        "webhook" => (300.0, 300.0),
+        "destination" => (10.0, 1.0),
+        "labels" => (10.0, 2.0),
+        "archive" => (5.0, 1.0),
         _ => (60.0, 60.0),
     }
 }
@@ -56,6 +89,7 @@ fn global_rule(bucket: &str) -> (f64, f64) {
         "create" => (20.0, 20.0 / 60.0),
         "recovery" => (100.0, 100.0),
         "link-bad" => (300.0, 100.0),
+        "create-bad" => (20.0, 20.0 / 60.0),
         _ => (600.0, 600.0),
     }
 }
@@ -91,7 +125,12 @@ impl Limiter {
         }
         // Valid link holders have no server-wide ceiling: each link has its
         // own quota, so junk elsewhere can never block them (D-189).
-        if matches!(bucket, "link" | "link-send" | "link-per-link") {
+        // Sign-in has none either (review M5): a few addresses must not
+        // lock everyone out; the per-mailbox limit bounds e-mail volume.
+        if matches!(
+            bucket,
+            "link" | "link-send" | "link-per-link" | "signin" | "signin-link" | "signin-poll"
+        ) {
             return true;
         }
         let g = global_rule(bucket);
@@ -114,6 +153,14 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_keys() {
+        assert_eq!(network_key("2001:db8:1:2::5"), "2001:db8:1::/48");
+        assert_eq!(network_key("2001:db8:1:ffff::5"), "2001:db8:1::/48");
+        assert_eq!(network_key("198.51.100.7"), "198.51.100.0/24");
+        assert_eq!(network_key("::ffff:198.51.100.7"), "198.51.100.0/24");
+    }
 
     #[test]
     fn buckets_drain_and_refill() {

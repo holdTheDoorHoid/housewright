@@ -27,7 +27,16 @@ tower-http = { version = "0.6", features = ["cors", "limit"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
-tokio-util = { version = "0.7", features = ["io"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+# Hosting (Phase 11): web push (RFC 8291 and VAPID, RFC 8292), Paddle
+# webhook signatures, the hosted settings file.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.13"
+hmac = "0.13"
+toml.workspace = true
+base64 = "0.22"
+url = "2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

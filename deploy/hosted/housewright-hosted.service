@@ -1,0 +1,40 @@
+# Housewright hosting (Phase 11, D-219). Plain HTTP on 127.0.0.1 behind
+# Caddy. Secrets are systemd credentials: files in /etc/housewright/secrets
+# (root, 0600), handed to the service at start in
+# /run/credentials/housewright-hosted.service/, never in the environment.
+[Unit]
+Description=Housewright hosting (sync server, hosted mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=housewright
+Group=housewright
+ExecStart=/usr/local/bin/housewright-server --listen 127.0.0.1:8787 --data-dir /var/lib/housewright --behind-proxy --hosted /etc/housewright/hosted.toml
+LoadCredential=paddle-api-key:/etc/housewright/secrets/paddle-api-key
+LoadCredential=paddle-webhook-secret:/etc/housewright/secrets/paddle-webhook-secret
+LoadCredential=postmark-token:/etc/housewright/secrets/postmark-token
+LoadCredential=twilio-auth-token:/etc/housewright/secrets/twilio-auth-token
+LoadCredential=anthropic-api-key:/etc/housewright/secrets/anthropic-api-key
+Restart=on-failure
+RestartSec=5
+StateDirectory=housewright
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

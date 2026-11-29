@@ -1,6 +1,6 @@
 # Security: sync and encryption
 
-Status: Phase 6, 2026-11-28; report and job links added in Phase 12
+Status: Phase 6, 2026-11-28; Housewright hosting added in Phase 11 (2026-11-28, not yet independently reviewed); report and job links added in Phase 12
 (2026-11-28, not yet independently reviewed); revised the same day after the independent
 review ([security-reviews/2026-11-28-phase6-review.md](security-reviews/2026-11-28-phase6-review.md)). Written for the owner first (plain language),
 then for a reviewer (exact constructions and byte layouts). Decisions are
@@ -12,7 +12,8 @@ relay).
 
 **Sync is off unless you turn it on.** Without it, nothing leaves the device
 (D-11). With it, your devices share the household through a server you
-choose (for now, one you or someone you trust runs).
+choose: one you or someone you trust runs, or Housewright hosting
+(Phase 11, below), which is exactly as encrypted.
 
 **The server cannot read your household.** Every change and every photo is
 locked on your device before it is sent, with a key the server never has.
@@ -1034,7 +1035,303 @@ survive.
   the public submit route reads the body only after the token and the rate
   limit.
 
+### Phase 11: Housewright hosting (D-195 to D-220)
+
+Status: built and tested in test mode (fake providers), 2026-11-28; not
+yet independently reviewed. Code: `crates/server/src/hosted/`,
+`crates/sync/src/hosting.rs`, `crates/api/src/hosting.rs`,
+`crates/crypto/src/page.rs`. Tests: `crates/sync/tests/hosted.rs`,
+`crates/api/tests/hosting.rs`, `app/tests/hosting.spec.ts`.
+
+#### In plain language
+
+Hosting is the same sync server, run by the seller for many households.
+**Nothing about the encryption changes**: a hosted household's records
+are exactly as unreadable to the operator as on a self-hosted server (all
+of the above applies). What hosting adds is the part a business needs to
+know, kept in a separate database, and the extras a household chooses to
+switch on.
+
+**What the operator can read, and why:**
+
+| What | Why | Kept |
+|---|---|---|
+| The payer's e-mail address | Sign-in (no password) and messages about the plan | Until the account is deleted |
+| Plan state and dates, extra storage, Paddle's customer and subscription numbers (never a card) | Billing | Until the account is deleted |
+| Which encrypted household belongs to which plan (an opaque reference) | Quota and read-only | While hosted |
+| Storage used, number of devices, when they connect (as for any sync server) | Running the service | While hosted |
+| Counts of texts sent and labels read per month | Allowances | 13 months |
+| Daily counters (codes sent per address, as a hash; service totals) | Abuse limits | 2 days |
+| **Only if switched on:** reminder addresses and phone numbers, due times of the person's upcoming reminders, and task titles where the person ticked "include titles" | Sending the reminders | Until sent (plus a week), or until the extra is turned off |
+| **Only when used:** the one label photo sent to AI label reading | Reading it | Not stored; passed to Anthropic and dropped |
+| Internet addresses | Rate limits | Not stored (minutes, in memory) |
+
+**What the operator still cannot read:** everything in the household
+(tasks, things, rooms, notes, photos, documents, codes, costs,
+contractors, plans, names), and which person is which.
+
+**Signing in** is a link by e-mail with a code. The app shows four
+digits that are never in the e-mail; the page the link opens asks for
+them, so only the person holding the device that asked can finish. "This
+was not me" kills the link. Nobody can tell from the sign-in page whether
+an address has an account.
+
+**When a plan ends**, devices keep everything; the server copy is
+read-only for 60 days and then deleted for real: rows, files, and the
+bytes they occupied in the database files. Backups age out within the
+retention period (D-219, Q-48).
+
+**The tenant page.** On hosting the operator serves the page tenants type
+into. The page is published as a fixed release; the household app
+checks the server's copy, file by file and including its security
+policy, before making any link, and stops making hosted links if it ever
+differs or cannot be fetched (D-204, D-216, D-228). This detects careless
+or broad changes; a server that shows the honest page only to household
+devices and a changed one to tenants is not detected (see the weaknesses
+below).
+
+#### Design for a reviewer
+
+*Separation (D-213).* `accounts.db` holds `accounts`, `signins`,
+`sessions`, `households` (plan, Paddle references, `space`), `usage`,
+`topups`, `extras`, `destinations`, `reminders`, `webhook_events`.
+`housewright-server.db` and `blobs/` are unchanged. Lock order: the main
+database may be held while taking the accounts one, never the reverse.
+Both run `secure_delete = ON` in hosted mode; deletion ends with
+`wal_checkpoint(TRUNCATE)`.
+
+*Hosted mode is opt-in (`--hosted`).* Without it no hosted route exists,
+`accounts.db` is never created, quotas and the registration token work
+as before (test `a_self_hosted_server_has_no_hosting`, and every earlier
+sync test runs unchanged).
+
+*Creating a household.* `POST /v1/account/household` (session) returns a
+one-time claim (24 random bytes; its SHA-256 stored); the device passes
+it as `registration_token` to the unchanged `POST /v1/spaces`, which in
+hosted mode binds the space to the plan atomically (`UPDATE ... WHERE
+claim_hash = ? AND space IS NULL`) and undoes it if creating fails.
+
+*Sign-in (D-212).* Start: per-address bucket (5, then 1 per 2 minutes)
+and per-mailbox bucket keyed by `"e:" + sha256(email)` (3 an hour); the
+response is `{signin, poll_secret, match_number, expires_ms}` with
+fixed-length random values in every case, and an e-mail is sent in
+every case; no account row is created before confirmation. Stored:
+`sha256(poll_secret)`, `sha256(token)`, `sha256(id + ":" + code)`.
+Confirm needs the four digits shown on the device that asked (never in
+the e-mail; three wrong tries or "This was not me" cancel the sign-in) and
+clears the token hash (single use); poll hands the session out once and
+moves the sign-in to `used`; codes are compared in constant time, five
+tries. Each source (IPv4 address, IPv6 /64) keeps at most three waiting
+links per mailbox, a new start replacing its own oldest, and causes at
+most four e-mails an hour to it (counted in `accounts.db`); sign-in has no
+service-wide ceiling (D-225, D-229). Sessions: 32 random bytes, `Bearer`, hashed, 90 days.
+
+*Billing webhooks (Paddle).* `Paddle-Signature: ts=..;h1=..` is
+HMAC-SHA256 over `ts:body` with the webhook secret, compared in constant
+time, any of several `h1`; `|now - ts| <= 5 minutes` (a captured
+delivery cannot be replayed later). Then, in one transaction, the event
+id is inserted into `webhook_events` (a resent event changes nothing),
+and subscription events older than the newest applied one are ignored
+(out-of-order delivery cannot undo a newer state). The household comes
+from the server's own records, never the event's custom data: the one
+already holding the subscription, else the one whose server-created
+checkout (by transaction id) started it. The plan is granted only for
+exactly one plan price, blocks only for the block price, top-ups only for
+a top-up checkout the server made; `trialing` is not paid; a second or
+orphaned subscription is cancelled; anything else is ignored and written
+to `billing_flags` (D-223).
+
+*Read-only (D-209).* `write_check` refuses pushes, file uploads, link
+creation, link updates and replies with `403 read_only`; pulls, file
+downloads, roster changes (removing a device), invitations, extras off,
+destination removal and the archive keep working. Quotas come from the
+plan (`quota_for`), inside the same lock as the existing atomic quota
+check.
+
+*Deletion.* `purge_space` deletes the space's rows from every table in
+one transaction, removes `blobs/<space>/`, checkpoints; the plan row is
+kept as `deleted` with its space cleared; extras, usage and top-ups go.
+Account deletion cancels the subscription first (refusing to delete if
+Paddle cannot be reached), then deletes the household and the account's
+rows. Tests check that no 64-byte window of a deleted file's ciphertext
+or of a deleted batch is left anywhere in the data folder.
+
+*Extras (D-214).* Every request body type has `deny_unknown_fields`.
+`ExtraOn.disclosure` must equal `EXTRAS_DISCLOSURE_VERSION`. Destinations
+are bound to the household and the device that added them; another
+household's id answers 404. E-mail and text destinations are unusable
+until a six-digit code (hashed, 15 minutes, five tries) is typed back,
+so the service cannot be used to message strangers. Titles are refused
+for a destination created without `include_title`, and are cleaned (one
+line, no control characters, 120 characters). The send loop skips
+households not in a running state and extras not on, drops reminders
+more than 6 hours late, retries a failed send at most three times.
+
+*Push (D-215, D-228).* Endpoints are parsed with the `url` crate and
+must be `https://`, a host name (never an IP literal) matching the
+allow-list exactly or by `*.suffix` on a label boundary, with no user
+info, port or fragment; the parsed URL is what is requested, it is
+checked again at send time, VAPID's `aud` is its parsed origin, and the
+push client follows no redirects. So `?`, `#` or `@` cannot smuggle
+another host past the list. Payloads: none (contentless) or `{"title": ...}`
+encrypted per RFC 8291 (`aes128gcm`, a fresh P-256 key and salt per
+message), verified against RFC 8291 Appendix A. VAPID (RFC 8292):
+ES256 JWT, `aud` the endpoint's origin, 12-hour expiry, the server's key
+in `vapid-key` (0600).
+
+*AI label reading (D-211).* One JSON body with the photo (at most 5 MB
+decoded, JPEG/PNG/WebP), counted only after a successful read; the
+request to Anthropic carries a fixed system text, the one image and
+"Read this label." (test `claude_request_carries_one_image_and_nothing_else`);
+the output is schema-constrained and clipped; the server logs neither.
+The system text tells the model to ignore instructions in the image; a
+hostile label can at worst produce a wrong draft, which the person sees
+and corrects before anything is saved.
+
+*Caps (D-208, D-221, D-222).* `spend` first takes one of the service's
+daily ceiling, then this month's count or, past the cap, one top-up,
+inside the accounts lock, before the provider is called; a failed call
+gives it back (`refund`). When nothing is left the caller falls back
+(texts) or refuses calmly (labels, `409 labels_used_up` or
+`503 labels_busy`). Texts and AI label reading need a paid plan. Text
+destinations accept only US area codes. No code path charges money.
+
+*The archive (D-217).* `POST /v1/s/{space}/archive` (device-signed) gives
+a 32-byte one-time ticket (hashed, 10 minutes); `GET /v1/archive/{ticket}`
+streams a ustar file of the space's ciphertext. `import-archive` checks
+every name before writing a file.
+
+*The tenant page release (D-216).* Manifest: per served path the SHA-256
+of its bytes, plus the CSP header; digest = SHA-256 of the length-prefixed
+transcript `"housewright tenant page manifest v1"`, CSP, then each path and
+hash in order. Signature: Ed25519 over `"housewright tenant page release
+v1\n" + digest`, verified strictly, key compared with the app's
+`TRUSTED_RELEASE_KEYS`. The client fetches `/l/`, `/l/report.js`,
+`/l/link-crypto.js`, `/l/report.css` and `/l/release.json` and requires
+the same CSP header on every file.
+
+#### What the tests prove (`crates/sync/tests/hosted.rs`)
+
+| Claim | Test |
+|---|---|
+| Self-hosted mode is unchanged | `a_self_hosted_server_has_no_hosting` |
+| Review M4: the number is typed, never e-mailed; "not me" and wrong numbers kill the link | `magic_links_are_single_use_expire_and_do_not_enumerate`, `a_sign_in_can_be_refused_from_the_e_mail` |
+| Review M5: many addresses cannot lock everyone out; mailbox limit by waiting links | `many_addresses_cannot_lock_everyone_out_of_signing_in` |
+| Review M2, L3: only our checkouts and the plan price grant a plan; duplicates and orphans cancelled; stale state | `only_the_plan_price_from_our_own_checkout_grants_the_plan`, `cancel_and_delete_work_when_the_local_state_is_stale` |
+| Review H2: no texts or AI in the trial; US area codes only; service-wide ceilings | `caps_fall_back_never_bill_and_top_ups_count`, `the_service_wide_daily_ceiling_falls_back_calmly`, `nanp` unit tests |
+| Review M3: codes limited per recipient and household, across remove and re-add | `codes_to_one_address_are_limited_even_after_remove_and_re_add` |
+| Review M1: push endpoints parsed; tricks refused | `push_endpoints_cannot_smuggle_another_host`, `config::tests` |
+| Review L2, N2: retention and the 61-day horizon | `shared_reminders_follow_the_documented_retention_and_horizon` |
+| Review N1: the test checkout page only in test mode | `the_test_checkout_page_is_only_for_the_test_provider` |
+| Review H1: server-supplied addresses checked; unsafe schemes never opened | `crates/sync/src/hosting.rs` tests, `app/src/lib/safe-href.test.ts` |
+| Review L1: an unchecked page means no hosted link | `crates/api/tests/hosting.rs` |
+| Review N5: signed release numbers, no rollback | `crates/crypto/src/page.rs` tests |
+| Pass 2 P1: a deleted household pays again and starts fresh | `a_deleted_household_can_pay_again_and_start_fresh` |
+| Pass 2 P2: attackers cannot keep a person from a working link | `attackers_cannot_keep_a_person_from_getting_a_working_link`, `magic_links_are_single_use_expire_and_do_not_enumerate` |
+| Pass 2 P3: per-household code limits, refunds, trial share | `code_limits_are_per_household_and_trials_have_their_own_share` |
+| Pass 2 P6: rollback notice and "trust again" | `page::tests`, `app/src/screens/Extras.test.ts` |
+| Pass 3 Q1: sign-in mail bounded per network, mailbox and service | `a_network_of_sources_cannot_flood_a_mailbox`, `limit::tests::network_keys` |
+| Pass 3 Q3: own sign-in address exempt from the per-address total | `the_accounts_own_address_cannot_be_used_up_by_others` |
+| Pass 3 Q4: "trust again" bounded by the app's own release | `crates/api/src/hosting.rs` `trusting_a_page_again_never_goes_below_the_apps_own_release`, `Extras.test.ts` |
+| Magic links: single use, expiry, code tries, no enumeration, mailbox rate limit | `magic_links_are_single_use_expire_and_do_not_enumerate` |
+| Claims are single use; quota follows the plan and blocks | `trial_claim_quota_and_payment` |
+| Webhook forgery, tampering, replay, idempotency, order | `webhooks_refuse_forgery_and_replay_and_apply_once_in_order` |
+| Read-only after a lapse, two warnings, deletion removes rows, files and bytes | `lapse_is_read_only_warns_twice_then_deletes_everything` |
+| Cross-household isolation (spaces, destinations, sessions, archives) | `households_are_isolated` |
+| Extras accept only disclosed fields; titles only when chosen; off deletes | `extras_receive_only_what_was_disclosed_and_off_deletes_it` |
+| Push only to push services; contentless is empty | `push_is_limited_to_push_services_and_can_be_contentless` |
+| Caps, fallback, no billing, top-ups; label photo not stored | `caps_fall_back_never_bill_and_top_ups_count` |
+| Account deletion is complete and cancels billing | `deleting_the_account_removes_it_all_and_cancels_billing` |
+| The download moves a household to a self-hosted server | `the_encrypted_download_moves_to_a_self_hosted_server` |
+| Backups restore | `a_backup_snapshot_restores_to_a_working_server` |
+| The tenant page check | `the_tenant_page_check_passes_on_an_honest_server`, `crates/crypto/src/page.rs` tests |
+
+#### After the Phase 11 review (2026-11-28)
+
+Every finding of
+[security-reviews/2026-11-28-phase11-review.md](security-reviews/2026-11-28-phase11-review.md)
+is fixed (its "Fixes" section maps each to code and tests). What remains,
+by design or for later:
+
+- **N3** Archive tickets are now rate-limited per address; the ticket map
+  is in memory and cleared each minute.
+- **N4** A failed `import-archive` removes everything it had written.
+- **N6** There is no "sign out everywhere"; sessions last 90 days, and
+  deleting the account ends them all. Proposed for later.
+- **N7** The backup snapshot is written with `UMask=0077`.
+- **N8** While read-only, adding devices (invitations, joins, roster
+  changes) and tenant reports to existing links still work, deliberately:
+  a household can still move its devices, and a lapse never silences a
+  tenant reporting a problem (bounded by each link's quota).
+- **N9** The Claude request's `anthropic-version`, `anthropic-beta`,
+  `fallbacks` and `output_config` values follow the API reference used
+  when building; they have not been called for real. Check them against
+  the API documentation at go-live; a wrong value fails closed ("the label
+  couldn't be read").
+- **Fresh sign-in before account deletion** (suggested in M4) is not
+  built: deletion needs the session and the address typed again.
+- **Review pass 2 (D-229).** A deleted household can pay again and
+  start fresh; sign-in links are counted per mailbox and source (a new
+  start replaces that source's oldest; at most four e-mails an hour per
+  source), so attackers cannot hold a person's slots; code limits are per
+  (address, household) with a higher per-address ceiling and a smaller
+  trial share, and refused codes give their counters back; the hosting
+  address is one build setting; backups rely on B2 Object Lock (restic
+  must delete its lock files); the tenant page minimum is per server and
+  can be reset by the person after a confirmation. A many-source attacker
+  can still send a mailbox up to four sign-in e-mails an hour per source,
+  as any sign-in-by-e-mail service can.
+- **Review pass 3 (D-230, D-231).** Sign-in mail is capped per mailbox
+  and network (/48, /24), per mailbox in all (10 an hour, 30 a day) and
+  service-wide (with an alert); during a flood a person may need an
+  earlier e-mail's link or code, or to wait for the hour to turn, while
+  their sessions keep working and cancelling stays possible through
+  Paddle's portal or support. Backups: the server's bucket is its own to
+  ruin; the owner's copy in a separate Backblaze account, filled by
+  replication and locked, is out of its reach. A household's own sign-in
+  address cannot be used up by other households' codes. "Trust again" is
+  bounded and explained.
+- **Accepted trade-off: sign-in mail can be withheld from a person
+  (review pass 4, R1).** The per-mailbox e-mail totals that stop floods
+  (D-231) also let a stranger who starts about 40 sign-ins a day from a few
+  networks keep a person from getting *new* sign-in e-mails until midnight
+  UTC, every day. Nothing is lost or charged: existing sessions, syncing,
+  devices and Paddle's own portal (Paddle sends its own mail) keep working.
+  What waits is signing in on a new device, first sign-up, and account
+  deletion or the server-copy download from a device without a session;
+  support can help meanwhile. A "returning device" key with its own small
+  budget would end this (proposed, owner question Q-55).
+- **Backups (review pass 4, R2, R3; D-232).** A break-in can destroy or
+  overwrite the working bucket. The owner's copy in account 2 keeps every
+  version, locked for 30 days, so it can be restored from a point in time
+  before the attack (rehearsed with `rclone --b2-version-at`). What was
+  hidden there is deleted 270 days later, bounding how long anything
+  lives. The rehearsals and a staleness alert are go-live requirements.
+- **Plain-http links** from data (a manufacturer page without https) are
+  no longer opened by the app (D-226).
+
 ### Known weaknesses and open questions
+
+- **Hosting: the operator knows who pays for which encrypted household**
+  (one opaque reference joins them; D-213), and sees the household's size
+  and activity as any sync server does.
+- **Hosting: extras' data is readable by the operator** by design: the
+  disclosed addresses, due times and chosen titles, and (in transit) the
+  one label photo. It is minimal, opt-in and deleted when switched off,
+  but a compromised hosted server would see it.
+- **Hosting: targeted serving of the tenant page.** The household app
+  checks the copy it is served; a malicious operator could serve the
+  honest page to household devices and a changed one to a tenant's
+  browser. The published release lets anyone check what their browser
+  got (`sha256sum`), but tenants will not; the check makes a broad change
+  detectable, not a targeted one (D-216).
+- **Hosting: e-mail is the account.** Whoever controls the payer's
+  mailbox can sign in and cancel, download the encrypted copy or delete
+  the account (the household's data stays on its devices, and the copy is
+  unreadable without a device or the recovery key). Q-52.
+- **Hosting: the match number is a hint, not a guarantee.** A person who
+  confirms a sign-in link without comparing the number could sign in an
+  attacker's device to their account (billing only; not the household).
 
 - **Report and job links** (Phase 12): bearer capabilities; the server
   can withhold, delay or backdate but not read or forge; the reply secret

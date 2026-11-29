@@ -1,0 +1,44 @@
+#cloud-config
+# Housewright hosting on one Hetzner Cloud server (D-202, D-219), Debian 13.
+# Paste into "Cloud config" when creating the server in the Hetzner
+# console. It installs packages, the firewall, Caddy and the service
+# files; the owner then copies the binary, settings and secrets
+# (docs/GO-LIVE.md, steps 9 to 12). Nothing secret is in this file.
+package_update: true
+package_upgrade: true
+packages:
+  - caddy
+  - restic
+  - nftables
+  - unattended-upgrades
+users:
+  - name: admin
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - "{{OWNER_SSH_PUBLIC_KEY}}"
+  - name: housewright
+    system: true
+    no_create_home: true
+    shell: /usr/sbin/nologin
+ssh_pwauth: false
+disable_root: true
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-housewright.conf
+    content: |
+      PasswordAuthentication no
+      PermitRootLogin no
+      KbdInteractiveAuthentication no
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+runcmd:
+  - [mkdir, -p, /etc/housewright/secrets, /var/backups/housewright, /var/log/caddy]
+  - [chmod, "0700", /etc/housewright/secrets]
+  - [systemctl, enable, --now, nftables]
+  - [systemctl, restart, ssh]
+# The firewall, Caddyfile, unit files and settings come from
+# deploy/hosted/ in the repository (copied by the owner, GO-LIVE step 9),
+# so they are reviewed in one place.

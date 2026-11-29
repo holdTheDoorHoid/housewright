@@ -852,7 +852,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
  "der",
+ "digest",
  "elliptic-curve",
+ "rfc6979",
  "signature",
  "spki",
  "zeroize",
@@ -1673,12 +1675,17 @@ dependencies = [
 name = "housewright-server"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "axum",
  "axum-server",
+ "base64 0.22.1",
  "clap",
+ "hkdf",
+ "hmac",
  "housewright-crypto",
  "housewright-recalls",
  "jiff",
+ "p256",
  "rusqlite",
  "rustls",
  "serde",
@@ -1687,9 +1694,11 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "tower",
  "tower-http",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -1703,6 +1712,7 @@ dependencies = [
  "housewright-server",
  "http-body-util",
  "jiff",
+ "p256",
  "proptest",
  "rusqlite",
  "serde",
@@ -2538,6 +2548,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
+ "sha2",
 ]
 
 [[package]]
@@ -3095,6 +3106,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfc6979"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
+dependencies = [
+ "crypto-bigint",
+ "hmac",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3578,6 +3599,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
+ "digest",
  "rand_core 0.10.1",
 ]
 

@@ -41,6 +41,7 @@ pub const SYNC_COMMANDS: &[&str] = &[
     "sync_new_recovery_key",
     "sync_stop",
     "sync_dismiss_notices",
+    "sync_move_server",
 ];
 
 /// These work before a household exists on this device.
@@ -281,6 +282,8 @@ impl Api {
             let _ = c.sync(&mut self.store, self.blobs.as_mut());
             // Report and job links (Phase 12): what arrived, replies to send.
             let _ = self.links_check();
+            // Hosting (Phase 11): the plan, shared reminders, the page check.
+            self.hosting_after_sync();
         }
     }
 
@@ -337,6 +340,7 @@ impl Api {
                 let report = c.sync(&mut self.store, self.blobs.as_mut());
                 if report.is_ok() {
                     let _ = self.links_check();
+                    self.hosting_after_sync();
                 }
                 let status = self.sync_status()?;
                 match report {
@@ -462,14 +466,25 @@ impl Api {
                     status: self.sync_status()?,
                 })
             }
+            "sync_move_server" => {
+                let a: ServerArgs = args(a)?;
+                let store = &self.store;
+                let c = self.sync.as_mut().ok_or_else(unavailable)?;
+                c.move_server(store, &a.server)?;
+                ok(self.sync_status()?)
+            }
             "sync_dismiss_notices" => {
                 SyncClient::dismiss_notices(&self.store)?;
                 ok(self.sync_status()?)
             }
             "sync_stop" => {
+                // The hosting sign-in stays, so the payer can still cancel
+                // or delete the account from this device (D-218).
+                let session = self.hosting_session_raw();
                 let store = &self.store;
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
                 c.forget(store)?;
+                self.restore_hosting_session(session);
                 ok(self.sync_status()?)
             }
             other => Err(ApiError::invalid(format!("unknown command '{other}'"))),

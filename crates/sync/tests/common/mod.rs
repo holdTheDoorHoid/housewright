@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 pub const URL: &str = "http://127.0.0.1:1";
+pub const WEBHOOK_SECRET: &str = "test-webhook-secret-not-real";
 
 pub struct Lab {
     pub quota: std::sync::atomic::AtomicU64,
@@ -35,6 +36,8 @@ pub struct Lab {
     pub state: Arc<Mutex<Option<AppState>>>,
     /// Start the server with its recall feed switched off.
     pub recalls_off: AtomicBool,
+    /// Run as Housewright hosting (Phase 11) with these settings.
+    pub hosted: Mutex<Option<housewright_server::hosted::HostedSetup>>,
 }
 
 impl Lab {
@@ -59,9 +62,47 @@ impl Lab {
             log: Default::default(),
             state: Default::default(),
             recalls_off: AtomicBool::new(false),
+            hosted: Mutex::new(None),
         };
         lab.restart();
         lab
+    }
+
+    /// A hosted server (Phase 11) with every provider faked; the fakes'
+    /// outbox is in `setup.providers.outbox`.
+    pub fn hosted(
+        name: &str,
+        edit: impl FnOnce(&mut housewright_server::hosted::HostedConfig),
+    ) -> Lab {
+        let lab = Lab::new(name);
+        let mut c = housewright_server::hosted::HostedConfig::fake(URL);
+        let secret = lab.dir.join("webhook-secret");
+        std::fs::create_dir_all(&lab.dir).unwrap();
+        std::fs::write(&secret, WEBHOOK_SECRET).unwrap();
+        c.paddle.webhook_secret_file = Some(secret);
+        edit(&mut c);
+        let setup = housewright_server::hosted::HostedSetup::from_config(c, &lab.dir).unwrap();
+        lab.recalls_off.store(true, Ordering::SeqCst);
+        *lab.hosted.lock().unwrap() = Some(setup);
+        lab.restart();
+        lab
+    }
+
+    pub fn outbox(&self) -> housewright_server::hosted::providers::Outbox {
+        self.hosted
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .providers
+            .outbox
+            .clone()
+    }
+
+    /// Run hosting's timed work now.
+    pub fn tick(&self) {
+        let st = self.state.lock().unwrap().clone().unwrap();
+        housewright_server::hosted::tick(&st);
     }
 
     /// Stop the server (dropping its database handle) and start it again
@@ -82,6 +123,7 @@ impl Lab {
             cfg.quota_bytes = q;
         }
         cfg.recalls.enabled = !self.recalls_off.load(Ordering::SeqCst);
+        cfg.hosted = self.hosted.lock().unwrap().clone();
         *self.state.lock().unwrap() = None;
         let st = AppState::open(cfg).unwrap();
         *self.state.lock().unwrap() = Some(st.clone());

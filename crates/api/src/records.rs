@@ -25,6 +25,7 @@ pub const UPLOAD_COMMANDS: &[&str] = &[
     "restore_backup",
     "library_import",
     "attach_manual",
+    "read_label_ai",
 ];
 /// Commands that give back bytes rather than JSON.
 pub const DOWNLOAD_COMMANDS: &[&str] = &[
@@ -211,6 +212,10 @@ impl Api {
             }
             "scan_label" => ok(self.scan(bytes)?),
             "read_label" => ok(self.read_label(bytes)?),
+            "read_label_ai" => {
+                let a: crate::hosting::AiLabelArgs = args(a)?;
+                ok(self.read_label_ai(a, bytes)?)
+            }
             "library_import" => self.library_import(a, bytes),
             "attach_manual" => self.attach_manual(a, bytes),
             _ => unreachable!("listed above"),
@@ -1092,6 +1097,7 @@ impl Api {
             model_alternatives: r.model_alternatives,
             serial_alternatives: r.serial_alternatives,
             template,
+            ai_confidence: None,
         })
     }
 

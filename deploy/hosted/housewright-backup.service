@@ -1,0 +1,28 @@
+# Daily encrypted backup to Backblaze B2 (D-202, D-219). A consistent copy
+# of the databases (taken while the server runs) and the encrypted files,
+# encrypted again by restic.
+#
+# This machine can destroy its own working bucket; it cannot reach the
+# owner's copy at all (D-230; review pass 3, Q2): B2 cross-account
+# replication copies every file into a second Backblaze account whose keys
+# never come here. Verify with a real run before go-live (docs/GO-LIVE.md,
+# step 9).
+[Unit]
+Description=Housewright hosting backup to Backblaze B2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The snapshot holds accounts.db: readable by root only (review N7).
+UMask=0077
+User=root
+EnvironmentFile=/etc/housewright/backup.env
+LoadCredential=restic-password:/etc/housewright/secrets/restic-password
+ExecStartPre=/usr/bin/rm -rf /var/backups/housewright/snapshot
+ExecStartPre=/usr/local/bin/housewright-server snapshot --data-dir /var/lib/housewright --out /var/backups/housewright/snapshot
+ExecStart=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password backup --tag housewright /var/backups/housewright/snapshot /var/lib/housewright/blobs
+ExecStartPost=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
+ExecStartPost=/usr/bin/rm -rf /var/backups/housewright/snapshot
+Nice=10
+IOSchedulingClass=idle

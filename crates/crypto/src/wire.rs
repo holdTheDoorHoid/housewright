@@ -29,6 +29,10 @@ pub struct Health {
     pub version: String,
     pub time_ms: u64,
     pub registration_open: bool,
+    /// Present only on a hosted server (Phase 11): who sells it and what
+    /// it costs, for the app's sign-up screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosting: Option<HostingInfo>,
 }
 
 /// `POST /v1/spaces`, signed by the founding device.
@@ -352,4 +356,316 @@ pub struct ReplyItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReplyList {
     pub replies: Vec<ReplyItem>,
+}
+
+// -- Housewright hosting (Phase 11, D-195 to D-220) --------------------------
+//
+// Account requests carry a session token (`authorization: Bearer ...`);
+// household requests are device-signed like sync. Nothing here is
+// end-to-end encrypted: it is the part of hosting the operator can read,
+// listed in docs/SECURITY.md ("Hosting: what the operator sees").
+
+/// What a hosted server says about itself in `/v1/health`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostingInfo {
+    /// The seller of record's name (a placeholder until go-live).
+    pub seller: String,
+    pub trial_days: u32,
+    pub trial_gb: u64,
+    pub paid_gb: u64,
+    pub block_gb: u64,
+    pub read_only_days: u32,
+    /// Prices as people read them ("$5 a month").
+    pub prices: Vec<PriceInfo>,
+    pub caps: Caps,
+    /// The web push key (VAPID, base64url), when push is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_key: Option<String>,
+    pub privacy_url: String,
+    pub terms_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriceInfo {
+    /// `month`, `year`, `block`, `texts`, `labels`.
+    pub id: String,
+    pub label: String,
+}
+
+/// Monthly allowances included with a plan (D-200).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caps {
+    pub texts: u32,
+    pub labels: u32,
+    pub trial_texts: u32,
+    pub trial_labels: u32,
+    /// What one top-up adds.
+    pub texts_topup: u32,
+    pub labels_topup: u32,
+}
+
+/// `POST /v1/account/signin`. The answer is the same whether or not an
+/// account exists for the address.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninStart {
+    pub email: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninStarted {
+    pub signin: String,
+    /// Kept by the app; needed to poll or to type the code.
+    pub poll_secret: String,
+    /// A number to show on this device; the person types it on the page
+    /// the e-mail opens, which proves the sign-in is theirs (D-225).
+    pub match_number: String,
+    pub expires_ms: u64,
+}
+
+/// `POST /v1/account/signin/poll` and, with `code`, `/signin/code`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninPoll {
+    pub signin: String,
+    pub poll_secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninState {
+    /// `waiting`, `done`, `expired`.
+    pub state: String,
+    /// Given once, when `done`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// `POST /v1/account/signin/look` and `/signin/cancel`, from the page the
+/// e-mail opens.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninToken {
+    pub token: String,
+}
+
+/// The link is still waiting (the number to type is on the device that
+/// asked; it is never shown by the server to the e-mail's reader).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninLook {
+    pub pending: bool,
+}
+
+/// `POST /v1/account/signin/confirm`: the token and the number the person
+/// typed from their device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninConfirm {
+    pub token: String,
+    pub match_number: String,
+}
+
+/// A household's plan, as every one of its devices may see it
+/// (`GET /v1/s/{space}/hosting`) and the payer sees it (`GET /v1/account`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanView {
+    /// `none` (account without a household yet), `trial`, `active`,
+    /// `past_due`, `read_only`, `deleted`.
+    pub state: String,
+    /// `month` or `year`, once paid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_ends_ms: Option<u64>,
+    /// When a paid plan will end because it was cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_since_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_at_ms: Option<u64>,
+    pub used_bytes: u64,
+    pub quota_bytes: u64,
+    pub blocks: u32,
+    pub usage: UsageView,
+    /// Extras switched on for the household.
+    pub extras: Vec<String>,
+}
+
+/// This month's included allowances and what is left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UsageView {
+    pub month: String,
+    pub texts_used: u32,
+    pub texts_cap: u32,
+    pub texts_topup_left: u32,
+    pub labels_used: u32,
+    pub labels_cap: u32,
+    pub labels_topup_left: u32,
+    /// True when a text reminder went by e-mail or push instead this month.
+    pub texts_fell_back: bool,
+    /// The first day of next month (UTC), when the allowances reset.
+    pub resets_ms: u64,
+}
+
+/// `GET /v1/account`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountView {
+    pub email: String,
+    pub plan: PlanView,
+    /// True when this account's household is set up on a device.
+    pub household_ready: bool,
+}
+
+/// `POST /v1/account/household`: the one-time claim a device passes as
+/// the registration token when it creates the household.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HouseholdClaim {
+    pub claim: String,
+}
+
+/// `POST /v1/account/checkout` (`plan`: `month`, `year`, `texts`,
+/// `labels`) and `/v1/account/blocks` (`blocks`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutRequest {
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub blocks: Option<u32>,
+}
+
+/// An address to open in the browser (checkout, billing portal, download).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OpenUrl {
+    pub url: String,
+}
+
+/// `POST /v1/account/delete`: the account's e-mail typed again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeleteAccount {
+    pub email: String,
+}
+
+/// The version of the extras' disclosure screens (D-214): the app shows
+/// them, the server accepts only this version. Bump both together
+/// whenever an extra would share more.
+pub const EXTRAS_DISCLOSURE_VERSION: u32 = 1;
+
+/// `PUT /v1/s/{space}/extras/{extra}`: switch an extra on, naming the
+/// version of the disclosure screen the owner saw.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraOn {
+    pub disclosure: u32,
+}
+
+/// `POST /v1/s/{space}/extras/destinations`: where this device's person
+/// wants reminders. Exactly the disclosed fields, and nothing else is
+/// accepted (`deny_unknown_fields`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewDestination {
+    /// `email`, `sms` or `push`.
+    pub channel: String,
+    /// The e-mail address or phone number (E.164), for e-mail and texts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// For push: the browser's subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushSubscription>,
+    /// Send the task's title, or only "You have something due".
+    pub include_title: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    /// base64url, as the browser gives them.
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DestinationCreated {
+    pub id: String,
+    /// A code was sent to the address and must be typed back.
+    pub needs_code: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyDestination {
+    pub code: String,
+}
+
+/// `GET /v1/s/{space}/extras/destinations`: this device's destinations.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DestinationList {
+    pub destinations: Vec<DestinationView>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DestinationView {
+    pub id: String,
+    pub channel: String,
+    /// The address, partly hidden (`j…@example.org`, `+1 •••• 0123`).
+    pub shown: String,
+    pub include_title: bool,
+    pub verified: bool,
+}
+
+/// `PUT /v1/s/{space}/extras/destinations/{id}/reminders`: the whole
+/// upcoming schedule for one destination, replacing what was there.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReminderSchedule {
+    pub reminders: Vec<SharedReminder>,
+}
+
+/// One reminder: a due time and, only when the person chose it, a title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedReminder {
+    pub due_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `POST /v1/s/{space}/extras/labels`: one photo.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelPhoto {
+    /// `image/jpeg`, `image/png` or `image/webp`.
+    pub media_type: String,
+    /// base64url of the photo.
+    pub image: String,
+}
+
+/// What the AI read: a draft the person confirms, never stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelDraft {
+    #[serde(default)]
+    pub brand: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// What kind of thing it looks like ("water heater").
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// A date of manufacture, if printed (as written).
+    #[serde(default)]
+    pub manufactured: Option<String>,
+    /// Anything else useful on the label (filter size, voltage), short.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// `high`, `medium` or `low`.
+    #[serde(default)]
+    pub confidence: Option<String>,
+}
+
+/// `GET /v1/s/{space}/archive` ticket: a one-time address to download
+/// the household's encrypted copy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArchiveTicket {
+    pub url: String,
+    pub expires_ms: u64,
 }

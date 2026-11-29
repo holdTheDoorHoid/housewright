@@ -908,6 +908,8 @@ export interface LabelRead {
   template: { id: string; name: string } | null;
   /** Library families that fit the brand and model read (D-148). */
   family: LibraryMatch;
+  /** Set when AI label reading read it (hosting): how sure it was. */
+  ai_confidence?: 'high' | 'medium' | 'low';
 }
 
 type None = Record<string, never> | undefined;
@@ -1125,6 +1127,36 @@ export interface Commands {
   sync_new_recovery_key: [{ recovery_key: string }, RecoveryKeyOut];
   sync_stop: [None, SyncStatus];
   sync_dismiss_notices: [None, SyncStatus];
+  /** Same household, new server address (after moving it, D-217). */
+  sync_move_server: [{ server: string }, SyncStatus];
+  // -- Housewright hosting and extras (Phase 11) --
+  hosting_info: [{ server: string }, { server: string; info: HostingInfo }];
+  hosting_status: [None, HostingStatus];
+  hosting_signin_start: [{ server: string; email: string }, { match_number: string; expires_ms: number }];
+  hosting_signin_poll: [{ code?: string }, { state: 'waiting' | 'done' | 'expired' }];
+  hosting_start: [{ device_name: string }, RecoveryKeyOut];
+  hosting_checkout: [{ plan: 'month' | 'year' | 'texts' | 'labels' }, { url: string }];
+  hosting_blocks: [{ blocks: number }, HostingStatus];
+  hosting_portal: [None, { url: string }];
+  hosting_cancel: [None, HostingStatus];
+  hosting_resume: [None, HostingStatus];
+  hosting_download: [None, { url: string }];
+  hosting_delete_account: [{ email: string }, HostingStatus];
+  hosting_signout: [None, HostingStatus];
+  hosting_page_check: [{ server?: string }, PageCheck];
+  /** Forget the newest tenant page release seen from this server, then check again (review P6). */
+  hosting_page_trust_again: [{ server?: string }, PageCheck];
+  /** From what this device last saw (no network): the lapse banner and the extras on. */
+  hosting_banner: [None, { banner: string | null; extras: ExtraName[] }];
+  extras_status: [None, ExtrasStatus];
+  extras_set: [{ extra: ExtraName; on: boolean; disclosure?: number }, ExtrasStatus];
+  extras_add_destination: [
+    { channel: 'email' | 'sms' | 'push'; address?: string; push?: PushSubscriptionKeys; include_title: boolean },
+    { id: string; needs_code: boolean },
+  ];
+  extras_verify: [{ id: string; code: string }, ExtrasStatus];
+  extras_remove: [{ id: string }, ExtrasStatus];
+  extras_upload_reminders: [None, number];
   library: [None, LibraryStatus];
   library_set_updates: [{ auto: boolean }, LibraryStatus];
   library_check: [{ manifest: string }, LibraryCheck];
@@ -1188,7 +1220,7 @@ export interface Commands {
   revoke_link: [{ id: string }, LinkInfo];
   extend_link: [{ id: string; days: number }, LinkInfo];
   links_check: [None, LinksCheck];
-  links_status: [None, { last_error: string | null; refused: number }];
+  links_status: [None, { last_error: string | null; refused: number; page_warning?: string | null }];
   reports: [{ open_only?: boolean; link_id?: string }, ReportRow[]];
   report: [{ id: string }, ReportDetail];
   report_status: [{ id: string; status: ReportStatus; text?: string }, ReportDetail];
@@ -1764,6 +1796,8 @@ export interface UploadCommands {
   ];
   scan_label: [None, { texts: string[]; items: ItemRow[] }];
   read_label: [None, LabelRead];
+  /** AI label reading on Housewright hosting (D-211): the one photo. */
+  read_label_ai: [{ media_type?: string }, LabelRead];
   restore_backup: [None, Status];
   /** A downloaded library bundle, checked against its release note. */
   library_import: [{ manifest: string }, LibraryStatus];
@@ -1796,6 +1830,7 @@ export const UPLOAD_COMMANDS: (keyof UploadCommands)[] = [
   'restore_backup',
   'library_import',
   'attach_manual',
+  'read_label_ai',
 ];
 export const DOWNLOAD_COMMANDS: (keyof DownloadCommands)[] = [
   'attachment_file',
@@ -1924,6 +1959,29 @@ export const COMMANDS: Command[] = [
   'sync_new_recovery_key',
   'sync_stop',
   'sync_dismiss_notices',
+  'sync_move_server',
+  'hosting_info',
+  'hosting_status',
+  'hosting_signin_start',
+  'hosting_signin_poll',
+  'hosting_start',
+  'hosting_checkout',
+  'hosting_blocks',
+  'hosting_portal',
+  'hosting_cancel',
+  'hosting_resume',
+  'hosting_download',
+  'hosting_delete_account',
+  'hosting_signout',
+  'hosting_page_check',
+  'hosting_page_trust_again',
+  'hosting_banner',
+  'extras_status',
+  'extras_set',
+  'extras_add_destination',
+  'extras_verify',
+  'extras_remove',
+  'extras_upload_reminders',
   'library',
   'library_set_updates',
   'library_check',
@@ -1974,3 +2032,115 @@ export const COMMANDS: Command[] = [
   'sign_inspection',
   'delete_inspection',
 ];
+
+// -- Housewright hosting (Phase 11) -------------------------------------------
+
+export interface HostingInfo {
+  seller: string;
+  trial_days: number;
+  trial_gb: number;
+  paid_gb: number;
+  block_gb: number;
+  read_only_days: number;
+  prices: { id: 'month' | 'year' | 'block' | 'texts' | 'labels'; label: string }[];
+  caps: { texts: number; labels: number; trial_texts: number; trial_labels: number; texts_topup: number; labels_topup: number };
+  push_key?: string;
+  privacy_url: string;
+  terms_url: string;
+}
+
+export interface UsageView {
+  month: string;
+  texts_used: number;
+  texts_cap: number;
+  texts_topup_left: number;
+  labels_used: number;
+  labels_cap: number;
+  labels_topup_left: number;
+  texts_fell_back: boolean;
+  resets_ms: number;
+}
+
+export interface PlanView {
+  state: 'none' | 'trial' | 'active' | 'past_due' | 'read_only' | 'deleted';
+  period?: 'month' | 'year';
+  trial_ends_ms?: number;
+  ends_ms?: number;
+  read_only_since_ms?: number;
+  delete_at_ms?: number;
+  used_bytes: number;
+  quota_bytes: number;
+  blocks: number;
+  usage: UsageView;
+  extras: string[];
+}
+
+export interface PageCheck {
+  matches: boolean;
+  how: 'same_as_app' | 'signed_release' | 'differs' | 'older_than_seen';
+  served_digest: string;
+  app_digest: string;
+  differing: string[];
+  release: number;
+  /** A genuine but older release than this device has seen from this server. */
+  rolled_back: boolean;
+  /** The release number the server serves (0 when not a genuine release). */
+  served_release: number;
+  /** The newest release this device has accepted from this server. */
+  seen_release: number;
+}
+
+export interface HostingStatus {
+  available: boolean;
+  hosted: boolean;
+  server: string | null;
+  signed_in: boolean;
+  email: string | null;
+  signin_pending: boolean;
+  account: { email: string; plan: PlanView; household_ready: boolean } | null;
+  plan: PlanView | null;
+  banner: string | null;
+  page_check: PageCheck | null;
+  error: string | null;
+}
+
+export type ExtraName = 'email_reminders' | 'push_reminders' | 'text_reminders' | 'ai_labels';
+
+export interface Disclosure {
+  extra: ExtraName;
+  title: string;
+  summary: string;
+  shared: string[];
+  not_shared: string[];
+  processors: string[];
+  off: string;
+  allowance: string | null;
+}
+
+export interface Destination {
+  id: string;
+  channel: 'email' | 'sms' | 'push';
+  shown: string;
+  include_title: boolean;
+  verified: boolean;
+}
+
+export interface ExtrasStatus {
+  hosted: boolean;
+  owner: boolean;
+  on: ExtraName[];
+  disclosure_version: number;
+  disclosures: Disclosure[];
+  destinations: Destination[];
+  usage: UsageView | null;
+  state: PlanView['state'] | null;
+  /** Texts and AI label reading need a paid plan (D-221). */
+  paid: boolean;
+  push_key: string | null;
+}
+
+export interface PushSubscriptionKeys {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}

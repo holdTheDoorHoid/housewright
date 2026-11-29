@@ -1,0 +1,338 @@
+//! Housewright hosting (Phase 11, D-195 to D-220): one deployment of the
+//! sync server for many paying households.
+//!
+//! Off unless the server is started with `--hosted <settings.toml>`; a
+//! self-hosted server is exactly as before (none of these routes exist,
+//! quotas and registration work as they did).
+//!
+//! What hosting adds, and where it keeps it:
+//!
+//! * **The household's encrypted space** stays in `housewright-server.db`
+//!   and `blobs/`, unchanged: ciphertext only (D-14).
+//! * **Everything the operator can read** is in a separate database,
+//!   `accounts.db`: the payer's e-mail address, sign-in and session
+//!   hashes, the plan and billing references, and the data a household
+//!   chose to share with an extra (D-16). The two are linked only by the
+//!   household's opaque reference (`households.ref` to `households.space`).
+//!
+//! The pieces: [`accounts`] (magic-link sign-in, sessions, the account
+//! page's requests), [`plans`] (trial, paid, read-only, deletion, quota),
+//! [`extras`] (reminders by e-mail, push and text, AI label reading, caps),
+//! [`archive`] (the full encrypted download), [`providers`] (Paddle,
+//! Postmark, Twilio, Web Push, Claude, and their fakes), [`webpush`].
+
+pub mod accounts;
+pub mod archive;
+pub mod config;
+pub mod extras;
+pub mod nanp;
+pub mod plans;
+pub mod providers;
+pub mod webpush;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use housewright_crypto::page::{PageManifest, PageRelease};
+use rusqlite::Connection;
+
+pub use config::HostedConfig;
+pub use providers::Providers;
+
+use crate::AppState;
+
+/// What `AppState::open` needs to run hosted.
+#[derive(Clone)]
+pub struct HostedSetup {
+    pub cfg: HostedConfig,
+    pub providers: Providers,
+    pub vapid: Option<Arc<webpush::Vapid>>,
+}
+
+impl HostedSetup {
+    /// Read the settings, the secrets they name, and the VAPID key.
+    pub fn from_config(cfg: HostedConfig, data_dir: &std::path::Path) -> Result<Self, String> {
+        std::fs::create_dir_all(data_dir).map_err(|e| format!("data folder: {e}"))?;
+        let vapid = if cfg.push.enabled {
+            Some(Arc::new(webpush::Vapid::load_or_create(data_dir)?))
+        } else {
+            None
+        };
+        let providers = providers::build(&cfg, vapid.clone())?;
+        Ok(HostedSetup {
+            cfg,
+            providers,
+            vapid,
+        })
+    }
+}
+
+pub(crate) struct Hosted {
+    pub cfg: HostedConfig,
+    pub providers: Providers,
+    pub vapid: Option<Arc<webpush::Vapid>>,
+    db: Mutex<Connection>,
+    /// One-time download tickets: ticket hash to (space, expiry).
+    pub tickets: Mutex<HashMap<String, (String, u64)>>,
+    pub page_release: PageRelease,
+}
+
+impl Hosted {
+    pub(crate) fn open(setup: HostedSetup, data_dir: &std::path::Path) -> Result<Self, String> {
+        let conn = Connection::open(data_dir.join("accounts.db"))
+            .map_err(|e| format!("accounts database: {e}"))?;
+        init_db(&conn).map_err(|e| format!("accounts database: {e}"))?;
+        let page_release = match &setup.cfg.page_release_file {
+            Some(p) => {
+                let text =
+                    std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                let r: PageRelease =
+                    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+                if r.digest != PageManifest::current().digest() {
+                    return Err(format!(
+                        "{}: the signed release is for a different tenant page than this server serves",
+                        p.display()
+                    ));
+                }
+                r
+            }
+            None => PageRelease::unsigned(PageManifest::current()),
+        };
+        Ok(Hosted {
+            cfg: setup.cfg,
+            providers: setup.providers,
+            vapid: setup.vapid,
+            db: Mutex::new(conn),
+            tickets: Mutex::new(HashMap::new()),
+            page_release,
+        })
+    }
+
+    /// The accounts database. Lock order: the main database may be held
+    /// while taking this one, never the other way round.
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn init_db(conn: &Connection) -> rusqlite::Result<()> {
+    let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+    // Deleted rows are overwritten, not left in free pages (D-213).
+    conn.execute_batch("PRAGMA secure_delete = ON;")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS accounts (
+             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS signins (
+             id TEXT PRIMARY KEY, email TEXT NOT NULL, secret_hash TEXT NOT NULL,
+             token_hash TEXT UNIQUE, code_hash TEXT NOT NULL, match_number TEXT NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0, page_attempts INTEGER NOT NULL DEFAULT 0,
+             state TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+             source TEXT NOT NULL DEFAULT '');
+         CREATE TABLE IF NOT EXISTS sessions (
+             token_hash TEXT PRIMARY KEY, account TEXT NOT NULL,
+             created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account);
+         CREATE TABLE IF NOT EXISTS households (
+             ref TEXT PRIMARY KEY, account TEXT NOT NULL UNIQUE, space TEXT UNIQUE,
+             claim_hash TEXT, state TEXT NOT NULL, period TEXT,
+             trial_ends_ms INTEGER, ends_ms INTEGER, read_only_since_ms INTEGER,
+             delete_at_ms INTEGER, warned1_ms INTEGER, warned2_ms INTEGER,
+             paid_ever INTEGER NOT NULL DEFAULT 0, blocks INTEGER NOT NULL DEFAULT 0,
+             customer TEXT, subscription TEXT, last_event_ms INTEGER NOT NULL DEFAULT 0,
+             created_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS counters (
+             key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL,
+             PRIMARY KEY (key, day));
+         CREATE TABLE IF NOT EXISTS checkouts (
+             id TEXT PRIMARY KEY, household TEXT NOT NULL, what TEXT NOT NULL,
+             created_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS billing_flags (
+             id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, subscription TEXT,
+             note TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS webhook_events (
+             id TEXT PRIMARY KEY, received_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS usage (
+             household TEXT NOT NULL, month TEXT NOT NULL,
+             texts INTEGER NOT NULL DEFAULT 0, labels INTEGER NOT NULL DEFAULT 0,
+             fell_back INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (household, month));
+         CREATE TABLE IF NOT EXISTS topups (
+             household TEXT NOT NULL, kind TEXT NOT NULL, remaining INTEGER NOT NULL,
+             PRIMARY KEY (household, kind));
+         CREATE TABLE IF NOT EXISTS extras (
+             household TEXT NOT NULL, extra TEXT NOT NULL, on_ms INTEGER NOT NULL,
+             disclosure INTEGER NOT NULL, PRIMARY KEY (household, extra));
+         CREATE TABLE IF NOT EXISTS destinations (
+             id TEXT PRIMARY KEY, household TEXT NOT NULL, device TEXT NOT NULL,
+             channel TEXT NOT NULL, address TEXT, endpoint TEXT, p256dh TEXT, auth TEXT,
+             include_title INTEGER NOT NULL, verified INTEGER NOT NULL DEFAULT 0,
+             code_hash TEXT, code_expires_ms INTEGER, code_attempts INTEGER NOT NULL DEFAULT 0,
+             created_ms INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS destinations_household ON destinations(household);
+         CREATE TABLE IF NOT EXISTS reminders (
+             id INTEGER PRIMARY KEY AUTOINCREMENT, destination TEXT NOT NULL,
+             due_ms INTEGER NOT NULL, title TEXT, sent_ms INTEGER, attempts INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS reminders_due ON reminders(sent_ms, due_ms);
+         CREATE INDEX IF NOT EXISTS reminders_destination ON reminders(destination);",
+    )
+}
+
+/// SHA-256 of a secret, hex: what the accounts database keeps instead.
+pub(crate) fn hash(s: &str) -> String {
+    housewright_crypto::encoding::hex(&housewright_crypto::primitives::sha256(s.as_bytes()))
+}
+
+/// A random id or secret.
+pub(crate) fn random_token<const N: usize>() -> String {
+    housewright_crypto::encoding::b64(
+        &housewright_crypto::primitives::random::<N>().expect("system random number generator"),
+    )
+}
+
+pub(crate) fn random_hex<const N: usize>() -> String {
+    housewright_crypto::encoding::hex(
+        &housewright_crypto::primitives::random::<N>().expect("system random number generator"),
+    )
+}
+
+/// `YYYY-MM` (UTC) and the first moment of the next month.
+pub(crate) fn month_of(now_ms: u64) -> (String, u64) {
+    let t = jiff::Timestamp::from_millisecond(now_ms as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let d = t.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    let next = if d.month() == 12 {
+        jiff::civil::date(d.year() + 1, 1, 1)
+    } else {
+        jiff::civil::date(d.year(), d.month() + 1, 1)
+    };
+    let next_ms = next
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .map(|z| z.timestamp().as_millisecond() as u64)
+        .unwrap_or(now_ms);
+    (format!("{:04}-{:02}", d.year(), d.month()), next_ms)
+}
+
+/// A date for an e-mail ("14 January 2027").
+pub(crate) fn date_words(ms: u64) -> String {
+    let t = jiff::Timestamp::from_millisecond(ms as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    t.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .strftime("%-d %B %Y")
+        .to_string()
+}
+
+/// The hosted routes (merged into the main router only when hosted).
+pub(crate) fn routes() -> axum::Router<AppState> {
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::{delete, get, post, put};
+    axum::Router::new()
+        .route("/v1/account/signin", post(accounts::signin_start))
+        .route("/v1/account/signin/look", post(accounts::signin_look))
+        .route("/v1/account/signin/confirm", post(accounts::signin_confirm))
+        .route("/v1/account/signin/cancel", post(accounts::signin_cancel))
+        .route("/v1/account/signin/poll", post(accounts::signin_poll))
+        .route("/v1/account/signin/code", post(accounts::signin_code))
+        .route("/v1/account", get(accounts::account_view))
+        .route("/v1/account/signout", post(accounts::signout))
+        .route("/v1/account/household", post(accounts::household_claim))
+        .route("/v1/account/checkout", post(accounts::checkout))
+        .route("/v1/account/blocks", post(accounts::blocks))
+        .route("/v1/account/portal", post(accounts::portal))
+        .route("/v1/account/cancel", post(accounts::cancel))
+        .route("/v1/account/resume", post(accounts::resume))
+        .route("/v1/account/delete", post(accounts::delete_account))
+        .route(
+            "/v1/billing/webhook",
+            post(accounts::webhook).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route("/v1/s/{space}/hosting", get(extras::hosting_view))
+        .route("/v1/s/{space}/archive", post(archive::ticket))
+        .route("/v1/archive/{ticket}", get(archive::download))
+        .route(
+            "/v1/s/{space}/extras/destinations",
+            get(extras::list_destinations).post(extras::add_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}",
+            delete(extras::remove_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/verify",
+            post(extras::verify_destination),
+        )
+        .route(
+            "/v1/s/{space}/extras/destinations/{id}/reminders",
+            put(extras::put_reminders),
+        )
+        .route(
+            "/v1/s/{space}/extras/labels",
+            post(extras::read_label).layer(DefaultBodyLimit::max(extras::LABEL_BODY)),
+        )
+        .route(
+            "/v1/s/{space}/extras/{extra}",
+            put(extras::extra_on).delete(extras::extra_off),
+        )
+        .route("/a", get(accounts::page_redirect))
+        .route("/a/", get(accounts::page_html))
+        .route("/a/signin.js", get(accounts::page_js))
+        .route("/a/test-checkout", get(accounts::test_checkout))
+        .route("/legal/privacy", get(accounts::legal_privacy))
+        .route("/legal/terms", get(accounts::legal_terms))
+        .route("/l/release.json", get(page_release))
+}
+
+/// `GET /l/release.json`: the tenant page's release record (Q-42, D-216).
+async fn page_release(
+    axum::extract::State(s): axum::extract::State<AppState>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match s.hosted() {
+        Some(h) => axum::Json(h.page_release.clone()).into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+impl Hosted {
+    /// What `/v1/health` says about hosting.
+    pub(crate) fn info(&self) -> housewright_crypto::wire::HostingInfo {
+        use housewright_crypto::wire::{Caps, HostingInfo, PriceInfo};
+        let c = &self.cfg;
+        let p = |id: &str, label: &str| PriceInfo {
+            id: id.into(),
+            label: label.into(),
+        };
+        HostingInfo {
+            seller: c.seller_name.clone(),
+            trial_days: c.plan.trial_days,
+            trial_gb: c.plan.trial_gb,
+            paid_gb: c.plan.paid_gb,
+            block_gb: c.plan.block_gb,
+            read_only_days: c.plan.read_only_days,
+            prices: vec![
+                p("month", &c.prices.month),
+                p("year", &c.prices.year),
+                p("block", &c.prices.block),
+                p("texts", &c.prices.texts),
+                p("labels", &c.prices.labels),
+            ],
+            caps: Caps {
+                texts: c.caps.texts,
+                labels: c.caps.labels,
+                trial_texts: c.caps.trial_texts,
+                trial_labels: c.caps.trial_labels,
+                texts_topup: c.caps.texts_topup,
+                labels_topup: c.caps.labels_topup,
+            },
+            push_key: self.vapid.as_ref().map(|v| v.public_b64.clone()),
+            privacy_url: c.url("/legal/privacy"),
+            terms_url: c.url("/legal/terms"),
+        }
+    }
+}
+
+/// Run the timed work: lapses, warnings, deletions, reminders. Called
+/// once a minute by the server, and directly by tests.
+pub fn tick(state: &AppState) {
+    if state.hosted().is_none() {
+        return;
+    }
+    plans::tick(state);
+    extras::send_due(state);
+}

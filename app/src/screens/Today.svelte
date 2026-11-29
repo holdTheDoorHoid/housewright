@@ -25,11 +25,40 @@
     await call('mark_seen');
   }
 
+  // Housewright hosting's calm banner (D-199): from what this device last
+  // saw, no network; dismissed, the same words do not come back.
+  let banner = $state<string | null>(null);
+  call('hosting_banner')
+    .then((b) => {
+      let seen: string | null = null;
+      try {
+        seen = localStorage.getItem('hw-banner-seen');
+      } catch {
+        /* private mode */
+      }
+      banner = b.banner && b.banner !== seen ? b.banner : null;
+    })
+    .catch(() => (banner = null));
+  function hideBanner() {
+    try {
+      if (banner) localStorage.setItem('hw-banner-seen', banner);
+    } catch {
+      /* private mode */
+    }
+    banner = null;
+  }
+
   const showWelcome = $derived(!!today?.welcome_back && !dismissed && today.welcome_back.focus.length > 0);
 </script>
 
 <section aria-labelledby="today-h">
   <h1 id="today-h">Today</h1>
+  {#if banner}
+    <div class="card" role="status" data-testid="hosting-banner">
+      <p class="small">{banner}</p>
+      <p class="row"><a class="button" href="#/sync">See hosting</a> <button class="quiet" onclick={hideBanner}>OK</button></p>
+    </div>
+  {/if}
   {#if app.status?.all_properties}<Portfolio compact />{/if}
   {#if error}
     <p role="alert">{error}</p>
