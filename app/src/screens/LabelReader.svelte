@@ -33,6 +33,40 @@
   let family = $state<FamilyHit | null>(null);
   let suggestion = $state<LibraryMatch | null>(null);
   let declined = $state(false);
+  // AI label reading on Housewright hosting (D-207): offered only when the
+  // household switched it on, and only after showing the one photo that
+  // would be sent.
+  let aiOn = $state(false);
+  let photo = $state<Uint8Array | null>(null);
+  let photoUrl = $state<string | null>(null);
+  let askAi = $state(false);
+  call('hosting_banner')
+    .then((b) => (aiOn = b.extras.includes('ai_labels')))
+    .catch(() => (aiOn = false));
+
+  function show(r: LabelRead) {
+    read = r;
+    family = null;
+    declined = false;
+    suggestion = r.family.families.length ? r.family : null;
+    make = r.brand ?? '';
+    model = r.model ?? '';
+    serial = r.serial ?? '';
+  }
+
+  async function readWithAi() {
+    if (!photo) return;
+    busy = true;
+    error = null;
+    try {
+      show(await upload('read_label_ai', {}, photo));
+      askAi = false;
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
 
   // Fixing the make or model asks the library again.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,15 +100,13 @@
     busy = true;
     error = null;
     read = null;
+    askAi = false;
     try {
-      const r = await upload('read_label', {}, await readFile(f));
-      read = r;
-      family = null;
-      declined = false;
-      suggestion = r.family.families.length ? r.family : null;
-      make = r.brand ?? '';
-      model = r.model ?? '';
-      serial = r.serial ?? '';
+      const bytes = await readFile(f);
+      photo = bytes;
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = URL.createObjectURL(f);
+      show(await upload('read_label', {}, bytes));
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -104,7 +136,11 @@
     <input id="label-photo" class="hidden" type="file" accept="image/*" capture="environment" onchange={pick} disabled={busy} />
     {#if busy}<p class="small muted" role="status">This can take a few seconds.</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if aiOn && photo && !busy}<p><button type="button" onclick={() => (askAi = true)}>Read it with AI instead</button></p>{/if}
   {:else}
+    {#if read.ai_confidence}
+      <p class="small" data-testid="ai-read">Read by AI ({read.ai_confidence === "high" ? "fairly sure" : read.ai_confidence === "medium" ? "not completely sure" : "unsure"}). Check every character before using it.</p>
+    {/if}
     <p><strong>Check what was read.</strong> Fix anything that is wrong; labels are hard to read and 0 and O look alike.</p>
     <label for="lr-make">Make</label>
     <input id="lr-make" bind:value={make} placeholder="Not found" />
@@ -136,11 +172,28 @@
     <div class="row">
       <button type="button" class="primary" onclick={use}>Use these</button>
       <button type="button" class="quiet" onclick={() => (read = null)}>Try another photo</button>
+      {#if aiOn && photo && !read.ai_confidence}<button type="button" class="quiet" onclick={() => (askAi = true)}>Read it with AI instead</button>{/if}
+    </div>
+  {/if}
+  {#if askAi && photoUrl}
+    <div class="card ai" data-testid="ai-confirm">
+      <img src={photoUrl} alt="The label photo that would be sent" />
+      <p class="small">This one photo will be sent to Housewright hosting and read by Anthropic's Claude. Nothing else is sent. The photo and what is read are not kept, and not used to train AI. You check the result before anything is saved.</p>
+      <p class="row">
+        <button type="button" class="primary" onclick={readWithAi} disabled={busy}>{busy ? "Reading…" : "Send this photo"}</button>
+        <button type="button" class="quiet" onclick={() => (askAi = false)}>Cancel</button>
+      </p>
+      {#if error && read}<p role="alert">{error}</p>{/if}
     </div>
   {/if}
 </div>
 
 <style>
+  .ai img {
+    max-width: 100%;
+    max-height: 14rem;
+    border-radius: 8px;
+  }
   .reader {
     margin: 0.5rem 0 1rem;
   }

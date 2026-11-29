@@ -533,6 +533,11 @@ pub struct DeleteAccount {
     pub email: String,
 }
 
+/// The version of the extras' disclosure screens (D-204): the app shows
+/// them, the server accepts only this version. Bump both together
+/// whenever an extra would share more.
+pub const EXTRAS_DISCLOSURE_VERSION: u32 = 1;
+
 /// `PUT /v1/s/{space}/extras/{extra}`: switch an extra on, naming the
 /// version of the disclosure screen the owner saw.
 #[derive(Clone, Debug, Serialize, Deserialize)]

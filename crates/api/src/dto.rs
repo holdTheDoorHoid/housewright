@@ -856,4 +856,7 @@ pub struct LabelReadOut {
     /// Appliance library families that fit the brand and model read
     /// (D-148); only a suggestion, the person confirms.
     pub family: crate::library::MatchOut,
+    /// Set when AI label reading (hosting) read it: how sure it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_confidence: Option<String>,
 }

@@ -1,0 +1,29 @@
+// Housewright hosting in the app (Phase 11). The service's address is set
+// at build time (VITE_HOSTING_URL, docs/GO-LIVE.md); until the owner has a
+// domain it is a placeholder, and Settings, Sync lets a tester type
+// another (for example a local test server).
+export const DEFAULT_HOSTING: string = import.meta.env.VITE_HOSTING_URL || 'https://hosting.housewright.example';
+
+/** "3.2 GB", "450 MB". */
+export function storageText(n: number): string {
+  const gb = n / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb >= 10 ? Math.round(gb) : gb.toFixed(1)} GB`;
+  const mb = n / (1024 * 1024);
+  if (mb >= 1) return `${Math.round(mb)} MB`;
+  return `${Math.max(0, Math.round(n / 1024))} KB`;
+}
+
+/** "14 January 2027" from milliseconds. */
+export function dayText(ms: number | null | undefined): string {
+  if (!ms) return '';
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+export const PLAN_WORDS: Record<string, string> = {
+  none: 'Not started',
+  trial: 'Free trial',
+  active: 'Paid plan',
+  past_due: 'Paid plan (payment being retried)',
+  read_only: 'Paused (read-only)',
+  deleted: 'Ended',
+};

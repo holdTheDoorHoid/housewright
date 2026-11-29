@@ -289,6 +289,9 @@ pub struct LinksStatusOut {
     pub last_error: Option<String>,
     /// Submissions refused on this device so far (forged, damaged, wrong).
     pub refused: usize,
+    /// The tenant page on a hosted server did not match its release
+    /// (D-205): new links are paused.
+    pub page_warning: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -533,6 +536,7 @@ impl Api {
                         .meta(LINKS_REFUSED)?
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(0),
+                    page_warning: self.page_warning(),
                 })
             }
             "reports" => {
@@ -1081,6 +1085,9 @@ impl Api {
     ) -> Result<LinkOut, ApiError> {
         let me = self.need_writer()?;
         let server = self.need_link_server()?;
+        // On Housewright hosting the page the link opens must be the
+        // published release (Owner, Q-42; D-205).
+        self.hosted_page_gate(&server)?;
         let secret = LinkSecret::generate()?;
         let key = LinkKey::generate()?;
         let now = self.store.now();

@@ -17,6 +17,8 @@
   import { openFile } from '../lib/files';
   import { when } from '../lib/format';
   import { onSyncStatus, syncNow, syncSettingsChanged } from '../lib/sync';
+  import Hosting from './Hosting.svelte';
+  import type { RecoveryKeyOut } from '../lib/api';
 
   const me = app.status?.me;
   const isOwner = me?.role === 'owner';
@@ -83,6 +85,13 @@
     } finally {
       busy = false;
     }
+  }
+
+  // Hosting started the trial (Phase 11): the same recovery key screen.
+  function hostingKey(r: RecoveryKeyOut) {
+    recoveryKey = r.recovery_key;
+    status = r.status;
+    syncSettingsChanged(r.status);
   }
 
   async function printSealed() {
@@ -265,11 +274,13 @@
     </p>
     <p class="muted small">
       Everything is encrypted on this device before it is sent. The server stores only data it cannot read:
-      not your tasks, notes, photos or codes. There is no account and no password; each device has its own key.
+      not your tasks, notes, photos or codes. Each device has its own key; there is never a password. (Housewright hosting has an e-mail sign-in, only to know who pays.)
     </p>
     {#if !isOwner}
       <p class="muted">Ask the household's owner to set up sync and add this device.</p>
     {:else}
+      <p class="small">Three ways, all equally good: Housewright hosting, your own server, or this device only.</p>
+      <Hosting {isOwner} syncOn={false} {deviceName} onkey={hostingKey} />
       <div class="card">
         <h2>Your own server</h2>
         <p class="muted small">
@@ -285,9 +296,9 @@
           <button class="primary wide" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Turn on sync'}</button>
         </form>
       </div>
-      <div class="card muted">
-        <h2>Housewright hosting</h2>
-        <p class="small">Coming later: sync without running a server. It will be paid, and just as encrypted.</p>
+      <div class="card">
+        <h2>This device only</h2>
+        <p class="small">Nothing to set up: this is how the app works now. You can choose hosting or your own server at any time.</p>
       </div>
     {/if}
   {:else if status.removed}
@@ -322,6 +333,9 @@
       </p>
       <button onclick={now} disabled={busy}>Sync now</button>
     </div>
+
+    <Hosting {isOwner} syncOn={true} {deviceName} onkey={hostingKey} />
+    <p><a href="#/extras">Extras: reminders by e-mail, push or text, and AI label reading</a></p>
 
     {#if !status.recovery_confirmed && isOwner}
       <div class="card">

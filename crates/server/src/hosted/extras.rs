@@ -47,7 +47,7 @@ pub const EXTRAS: [&str; 4] = [
 /// The disclosure screen's version the app must have shown (D-204). A
 /// new screen (because more would be shared) bumps it, and the server
 /// then refuses the old one.
-pub const DISCLOSURE_VERSION: u32 = 1;
+pub const DISCLOSURE_VERSION: u32 = housewright_crypto::wire::EXTRAS_DISCLOSURE_VERSION;
 /// Largest label photo (decoded): the app shrinks photos well below this.
 pub const LABEL_BYTES: usize = 5 * 1024 * 1024;
 pub const LABEL_BODY: usize = LABEL_BYTES * 4 / 3 + 4096;

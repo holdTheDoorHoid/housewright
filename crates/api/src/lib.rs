@@ -13,6 +13,7 @@ mod alerts;
 mod binder;
 mod contractors;
 mod dto;
+mod hosting;
 mod insurance;
 mod inventory;
 mod landlord;
@@ -45,6 +46,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub use dto::*;
+pub use hosting::{DISCLOSURES, EXTRAS_DISCLOSURE_VERSION, HOSTING_COMMANDS};
 pub use records::{DOWNLOAD_COMMANDS, UPLOAD_COMMANDS};
 pub use sync::{SYNC_COMMANDS, SyncStatusOut};
 
@@ -167,6 +169,27 @@ pub const COMMANDS: &[&str] = &[
     "sync_new_recovery_key",
     "sync_stop",
     "sync_dismiss_notices",
+    "hosting_info",
+    "hosting_status",
+    "hosting_signin_start",
+    "hosting_signin_poll",
+    "hosting_start",
+    "hosting_checkout",
+    "hosting_blocks",
+    "hosting_portal",
+    "hosting_cancel",
+    "hosting_resume",
+    "hosting_download",
+    "hosting_delete_account",
+    "hosting_signout",
+    "hosting_page_check",
+    "hosting_banner",
+    "extras_status",
+    "extras_set",
+    "extras_add_destination",
+    "extras_verify",
+    "extras_remove",
+    "extras_upload_reminders",
     "library",
     "library_set_updates",
     "library_check",
@@ -345,6 +368,7 @@ impl Api {
                 ok(self.import(&a.json)?)
             }
             c if c.starts_with("sync_") => self.sync_call(c, a),
+            c if c.starts_with("hosting_") || c.starts_with("extras_") => self.hosting_call(c, a),
             _ if self.store.meta("household_id")?.is_none() => Err(ApiError {
                 code: "not_initialized".into(),
                 message: "set up a household first".into(),

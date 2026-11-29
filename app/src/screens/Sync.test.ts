@@ -1,9 +1,23 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import Sync from './Sync.svelte';
-import { useBackend, type SyncStatus } from '../lib/api';
+import { useBackend, type HostingStatus, type SyncStatus } from '../lib/api';
 import { FakeBackend } from '../lib/api/fake';
 import { app } from '../lib/state.svelte';
+
+const hostingOff: HostingStatus = {
+  available: true,
+  hosted: false,
+  server: null,
+  signed_in: false,
+  email: null,
+  signin_pending: false,
+  account: null,
+  plan: null,
+  banner: null,
+  page_check: null,
+  error: null,
+};
 
 function status(over: Partial<SyncStatus> = {}): SyncStatus {
   return {
@@ -39,13 +53,20 @@ describe('Sync screen', () => {
     currency: 'USD',
   };
 
-  it('is off by default, offers your own server, and hosting only as coming later', async () => {
-    useBackend(new FakeBackend({ sync_status: () => status() }));
+  it('is off by default and offers hosting, your own server and this device only, with no password', async () => {
+    useBackend(
+      new FakeBackend({
+        sync_status: () => status(),
+        hosting_status: () => hostingOff,
+        hosting_info: () => { throw { code: 'offline', message: 'offline' }; },
+      }),
+    );
     render(Sync);
     expect(await screen.findByText(/Sync is off/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Turn on sync' })).toBeTruthy();
-    expect(screen.getByText(/Coming later/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /sign up/i })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Send me a sign-in link' })).toBeTruthy();
+    expect(screen.getByText(/This device only/)).toBeTruthy();
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
   });
 
   it('shows the recovery key once and needs a confirmation', async () => {
