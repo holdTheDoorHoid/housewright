@@ -299,6 +299,10 @@
   </p>
 
   <h2>Your data</h2>
+  <p>
+    <a class="button" href="#/import-history" data-testid="import-history-link">Bring in old records</a>
+    <span class="muted small">From a notebook or spreadsheet of past jobs.</span>
+  </p>
   <p class="muted small">Stored {currentBackend()?.storage() ?? 'on this device'}.</p>
   <p class="muted small">
     An export is one file with everything, including the full history. It can be restored on a new

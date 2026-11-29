@@ -17,6 +17,7 @@
   import Things from './screens/Things.svelte';
   import PlanTab from './screens/PlanTab.svelte';
   import More from './screens/More.svelte';
+  import ImportHistory from './screens/ImportHistory.svelte';
   import Thing from './screens/Thing.svelte';
   import AddThing from './screens/AddThing.svelte';
   import History from './screens/History.svelte';
@@ -178,6 +179,7 @@
     {:else if app.route.name === 'add'}<AddThing />
     {:else if app.route.name === 'history'}<History />
     {:else if app.route.name === 'settings'}<Settings />
+    {:else if app.route.name === 'import-history'}<ImportHistory />
     {:else if app.route.name === 'sync'}<Sync />
     {:else if app.route.name === 'extras'}<Extras />
     {:else if app.route.name === 'home-assistant'}<HomeAssistant />

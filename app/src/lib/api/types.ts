@@ -929,6 +929,8 @@ type None = Record<string, never> | undefined;
 
 /** Every command: [arguments, result]. */
 export interface Commands {
+  history_import_preview: [{ csv: string }, HistoryPreview];
+  history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
   status: [None, Status];
   init: [
     { household_name?: string; property_name: string; your_name: string; time_zone: string },
@@ -1835,6 +1837,35 @@ export interface UploadCommands {
 }
 
 /** Commands that return bytes: their arguments. */
+// -- bringing old records in (D-318) -------------------------------------------
+
+export type HistoryOutcome =
+  | { kind: 'completion'; task: string; task_title: string }
+  | { kind: 'note_on_thing'; item: string; thing_name: string }
+  | { kind: 'note_on_house' }
+  | { kind: 'already_recorded' }
+  | { kind: 'skipped'; reason: string };
+
+export interface HistoryRow {
+  line: number;
+  date: DateStr | null;
+  date_text: string;
+  what: string;
+  thing: string | null;
+  cost_minor: number | null;
+  notes: string[];
+  outcome: HistoryOutcome;
+}
+
+export interface HistoryPreview {
+  rows: HistoryRow[];
+  completions: number;
+  notes: number;
+  already: number;
+  skipped: number;
+  extra_columns: string[];
+}
+
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
   full_backup: None;
@@ -1918,6 +1949,8 @@ export const COMMANDS: Command[] = [
   'starting_plan',
   'all_suggested',
   'answer_suggestion',
+  'history_import_preview',
+  'history_import',
   'attachments',
   'delete_attachment',
   'update_item',
