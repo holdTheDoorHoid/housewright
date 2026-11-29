@@ -1,5 +1,5 @@
 //! The outside services hosting uses, each behind a trait with a local
-//! fake (D-206):
+//! fake (D-210):
 //!
 //! | Trait | Default | Why |
 //! |---|---|---|
@@ -7,7 +7,7 @@
 //! | [`Mailer`] | Postmark | Transactional mail only (no marketing lists), a simple HTTPS API, good deliverability for sign-in links. SES is cheaper at volume and drops in behind the same trait. |
 //! | [`Sms`] | Twilio | The US default with 10DLC registration handled in one place; a plain HTTPS API. |
 //! | [`Push`] | Web Push (VAPID) | The standard; no account with anyone. |
-//! | [`Labels`] | Claude API | Vision and structured output in one request (D-207). |
+//! | [`Labels`] | Claude API | Vision and structured output in one request (D-211). |
 //!
 //! Fakes record what would have been sent (in memory, and as JSON lines
 //! in `outbox/outbox.jsonl` when configured) and never touch the network.
@@ -861,7 +861,7 @@ impl Push for WebPush {
 
 /// Label reading with the Claude API (Messages, raw HTTPS: there is no
 /// official Rust SDK). One photo in, a JSON draft out (structured output),
-/// nothing kept. Model and prompt: D-207.
+/// nothing kept. Model and prompt: D-211.
 pub struct ClaudeLabels {
     agent: ureq::Agent,
     key: String,

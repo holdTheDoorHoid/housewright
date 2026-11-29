@@ -113,7 +113,7 @@ impl AppState {
         let hosted = match cfg.hosted.clone() {
             Some(setup) => {
                 // A deleted household's rows are overwritten, not left in
-                // free pages (D-202). Hosted only: self-hosted is unchanged.
+                // free pages (D-213). Hosted only: self-hosted is unchanged.
                 conn.execute_batch("PRAGMA secure_delete = ON;")
                     .map_err(|e| format!("database: {e}"))?;
                 Some(hosted::Hosted::open(setup, &cfg.data_dir)?)

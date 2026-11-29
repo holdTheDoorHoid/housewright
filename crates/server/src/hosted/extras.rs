@@ -1,7 +1,7 @@
 //! The paid extras (Owner, D-198; D-16): reminders by e-mail, web push and
 //! text message, and AI label reading. Each is switched on per household
 //! by an owner after a screen that lists exactly what will be shared
-//! (D-204), and only that is accepted here: the request types refuse
+//! (D-214), and only that is accepted here: the request types refuse
 //! unknown fields, titles are refused for a destination set up without
 //! them, and nothing else about the household ever reaches the server
 //! unencrypted. Turning an extra off deletes what was shared with it.
@@ -44,7 +44,7 @@ pub const EXTRAS: [&str; 4] = [
     "text_reminders",
     "ai_labels",
 ];
-/// The disclosure screen's version the app must have shown (D-204). A
+/// The disclosure screen's version the app must have shown (D-214). A
 /// new screen (because more would be shared) bumps it, and the server
 /// then refuses the old one.
 pub const DISCLOSURE_VERSION: u32 = housewright_crypto::wire::EXTRAS_DISCLOSURE_VERSION;
@@ -70,7 +70,7 @@ fn extra_for(channel: &str) -> Option<&'static str> {
 }
 
 fn json<T: DeserializeOwned>(body: &[u8]) -> R<T> {
-    // Unknown fields are refused by the types (D-204): a client cannot
+    // Unknown fields are refused by the types (D-214): a client cannot
     // send more than the disclosure screen listed.
     serde_json::from_slice(body).map_err(|e| ApiErr::bad(format!("bad request body: {e}")))
 }
@@ -613,7 +613,7 @@ pub async fn put_reminders(
     .await
 }
 
-/// `POST /v1/s/{space}/extras/labels`: read one photo (D-207). The photo
+/// `POST /v1/s/{space}/extras/labels`: read one photo (D-211). The photo
 /// is never stored or logged; the draft is returned and forgotten.
 pub async fn read_label(
     State(s): State<AppState>,

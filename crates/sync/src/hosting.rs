@@ -1,4 +1,4 @@
-//! Housewright hosting from a device (Phase 11, D-195 to D-212).
+//! Housewright hosting from a device (Phase 11, D-195 to D-220).
 //!
 //! Two kinds of request:
 //!
@@ -11,7 +11,7 @@
 //!   encrypted download.
 //!
 //! Plus the check of the tenant page a hosted server serves (Q-42,
-//! D-205): every file and the Content Security Policy header, against
+//! D-216): every file and the Content Security Policy header, against
 //! this app's own release or a release signed by a key it trusts.
 
 use std::collections::BTreeMap;
@@ -301,7 +301,19 @@ impl SyncClient {
         from_json(&r)
     }
 
-    // -- the tenant page (Q-42, D-205) ----------------------------------
+    /// Point this device at a new address for the same household (after
+    /// moving it with `import-archive`, D-217). The new server must already
+    /// hold this household and this device: a signed request proves it.
+    pub fn move_server(&mut self, store: &Store, server: &str) -> Result<()> {
+        let server = check_server_url(server)?;
+        let mut st = State::load(store)?;
+        let path = format!("/v1/s/{}/devices", st.config.space);
+        self.call(store, &server, Some(&st.secret), "GET", &path, vec![])?;
+        st.config.server = server;
+        st.save(store)
+    }
+
+    // -- the tenant page (Q-42, D-216) ----------------------------------
 
     /// Fetch the tenant page a server serves and judge it.
     pub fn check_link_page(&mut self, server: &str) -> Result<PageCheck> {

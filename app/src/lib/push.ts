@@ -1,4 +1,4 @@
-// Web push on the web build (Phase 11, D-203): register the service worker
+// Web push on the web build (Phase 11, D-215): register the service worker
 // and subscribe with the hosting server's VAPID key. Android does not use
 // this: the app there schedules its own notifications (D-62).
 import { currentBackend, type PushSubscriptionKeys } from './api';

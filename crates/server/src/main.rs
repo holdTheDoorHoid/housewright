@@ -21,7 +21,12 @@ struct Args {
     #[arg(long, env = "HW_LISTEN", default_value = "127.0.0.1:8787")]
     listen: SocketAddr,
     /// Where the database and encrypted files are kept.
-    #[arg(long, env = "HW_DATA_DIR", default_value = "./housewright-data")]
+    #[arg(
+        long,
+        env = "HW_DATA_DIR",
+        default_value = "./housewright-data",
+        global = true
+    )]
     data_dir: PathBuf,
     /// TLS certificate chain (PEM). With --tls-key, serve HTTPS directly.
     #[arg(long, env = "HW_TLS_CERT", requires = "tls_key")]
@@ -73,7 +78,7 @@ struct Args {
 #[derive(clap::Subcommand)]
 enum Cmd {
     /// Print the tenant page's release record (its file hashes and digest);
-    /// with --sign-key, signed with the offline release key (D-205).
+    /// with --sign-key, signed with the offline release key (D-216).
     PageRelease {
         #[arg(long)]
         sign_key: Option<PathBuf>,

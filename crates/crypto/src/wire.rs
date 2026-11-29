@@ -358,7 +358,7 @@ pub struct ReplyList {
     pub replies: Vec<ReplyItem>,
 }
 
-// -- Housewright hosting (Phase 11, D-195 to D-212) --------------------------
+// -- Housewright hosting (Phase 11, D-195 to D-220) --------------------------
 //
 // Account requests carry a session token (`authorization: Bearer ...`);
 // household requests are device-signed like sync. Nothing here is
@@ -533,7 +533,7 @@ pub struct DeleteAccount {
     pub email: String,
 }
 
-/// The version of the extras' disclosure screens (D-204): the app shows
+/// The version of the extras' disclosure screens (D-214): the app shows
 /// them, the server accepts only this version. Bump both together
 /// whenever an extra would share more.
 pub const EXTRAS_DISCLOSURE_VERSION: u32 = 1;

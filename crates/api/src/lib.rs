@@ -169,6 +169,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_new_recovery_key",
     "sync_stop",
     "sync_dismiss_notices",
+    "sync_move_server",
     "hosting_info",
     "hosting_status",
     "hosting_signin_start",

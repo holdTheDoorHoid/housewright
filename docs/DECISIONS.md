@@ -1976,6 +1976,222 @@ did not take are sent again at the next check. A device passes over,
 without acknowledging, a report received after its own copy of the link's
 expiry, leaving it for a device with a newer record.
 
+## Phase 11: hosting and paid extras (Owner, 2026-11-28)
+
+The owner's answers to Q-03, Q-04, Q-28, Q-33 and Q-42, and the shape of
+the hosted service. Implemented on branch `phase-11-hosting` (D-207 to
+D-220 are the build's own proposals).
+
+**D-195 Payments through a merchant of record (Owner, 2026-11-28).**
+Paddle sells the plan, takes payment and handles US sales tax and VAT.
+The code keeps billing behind a provider trait so Lemon Squeezy (or
+another merchant of record) could be swapped in.
+
+**D-196 Price (Owner, 2026-11-28).** Answers Q-03. Per household, not
+per person or property: $5 a month or $50 a year, with 25 GB of storage.
+Extra storage is sold in blocks (D-207).
+
+**D-197 Sign-up by e-mail link, no password (Owner, 2026-11-28).** The
+account only identifies who pays. The e-mail address and billing
+records are kept apart from the household's encrypted space and linked
+only by an opaque id (D-213).
+
+**D-198 The extras in the first release (Owner, 2026-11-28).** E-mail
+reminders, web push reminders (including a contentless "You have
+something due" option), text-message reminders and AI label reading.
+Each is opt-in per household under D-16, and the app shows exactly
+what each one shares before it is switched on (D-214).
+
+**D-199 When a household stops paying (Owner, 2026-11-28).** The server
+copy goes read-only for 60 days. Devices keep working on their own
+copies and the server offers a full download. Two warning e-mails, then
+the encrypted copy is deleted.
+
+**D-200 Allowances, never surprise bills (Owner, 2026-11-28).** Texts and
+AI label readings are included up to monthly caps, with paid top-ups
+(numbers in D-208). Past a cap the app falls back: reminders go by
+e-mail or push, labels are typed. Nobody is ever charged for going over.
+
+**D-201 The trial (Owner, 2026-11-28).** 30 days, no card, up to 2 GB.
+
+**D-202 Where it runs (Owner, 2026-11-28).** One Hetzner server in the
+US, with encrypted off-site backups to Backblaze B2 (D-219).
+
+**D-203 The seller (Owner, 2026-11-28).** Answers Q-04. A business the
+owner has or will form; the same entity publishes on the app stores. Until
+it exists, code, receipts and legal pages use the placeholder
+`{{SELLER_NAME}}` (and `{{SUPPORT_EMAIL}}`, `{{SELLER_ADDRESS}}`).
+
+**D-204 The tenant page on hosting (Owner, 2026-11-28).** Answers Q-42.
+The `/l/` page is published as a fixed, checkable, signed release. The
+household app checks that the hosted copy matches (by hash, or by a
+signature it trusts) and warns if it ever differs; hosted links are
+offered only while it matches (D-216).
+
+**D-205 Outside ratings (Owner, 2026-11-28).** Answers Q-28. Not now; the
+look-up links of D-156 stay.
+
+**D-206 Recall alerts on hosting (Owner, 2026-11-28).** Answers Q-33.
+Included at no extra cost, from the server's feed (D-154); matching stays
+on the device.
+
+## Phase 11 build (proposed by the Phase 11 build, 2026-11-28)
+
+**D-207 Storage blocks (Proposed).** Owner D-196 left the size and price
+open. Proposed: blocks of 50 GB at $2 a month or $20 a year (following
+the plan's own period, as Paddle needs), at most 20 per household
+without asking. Hetzner volume storage costs about $2.40 per 50 GB a
+month and B2 about $0.30 more, so the block about covers its cost at
+first; the price leaves room to move to cheaper disks. Q-45.
+
+**D-208 The allowances and top-ups (Proposed).** Implements D-200. A
+paid plan includes 50 texts and 30 AI label readings a calendar month
+(UTC); the trial includes 10 texts and 5 readings (enough to try, not
+enough to farm). Top-ups: 100 texts for $3, 50 readings for $2, bought
+through Paddle on paid plans only, kept until used. A confirmation code
+sent by text counts as a text; a label reading counts only when it
+worked. Past the cap: a text reminder goes to the same person's e-mail
+address if they set one up, else their push destination, else nothing
+(the device's own notification remains), and the month is marked so
+the app can say so calmly. Q-46.
+
+**D-209 Plan states (Proposed).** Implements D-199 and D-201. States:
+`trial`, `active`, `past_due`, `read_only`, `deleted`. `past_due` (Paddle
+retrying a failed payment) keeps full service: a card expiring is not
+"stopped paying". Read-only starts when the trial ends unpaid or Paddle
+reports the subscription cancelled or paused. While read-only: pulls,
+downloads, removing devices and turning extras off still work; pushes,
+new files, new links and replies are refused with a calm message;
+extras stop; tenant reports to existing links are still accepted (a
+lapse should never silence a tenant reporting a leak). The first warning
+goes when read-only starts, the second seven days before deletion. One
+trial per account: after a deletion the account stays and starts again
+with a plan. Paying at any point before deletion restores everything.
+
+**D-210 Default providers (Proposed).** Implements D-195 and D-198.
+Postmark for e-mail (transactional only, no tracking pixels or link
+rewriting, switched off in the request); Twilio for texts, through a
+Messaging Service, US mobile numbers only for now (D-06; Q-49); Web
+Push with VAPID, implemented here from RFC 8291 and RFC 8292 with the
+same RustCrypto crates as the link encryption (the existing web push
+crates pull in OpenSSL), checked against the RFC's own test vector;
+Claude API for label reading (D-211). Each sits behind a trait with a
+fake that records what would be sent, for tests and demos; the server
+prints "TEST MODE" for every fake at start.
+
+**D-211 AI label reading (Proposed).** Implements D-29 and D-198. The
+server sends the one photo the person chose (JPEG, PNG or WebP, at
+most 5 MB) to the Claude Messages API with a short fixed instruction
+and a JSON schema (brand, model, serial, kind, date, short notes,
+confidence), structured output, effort `low`, and Anthropic's
+server-side refusal fallback. The model is `claude-opus-5-5`, the
+reference default; at about one cent a photo, 30 a month cost about
+30 cents per household. A much cheaper model would do for most labels
+(Q-44). The result is returned as the same draft the on-device reader
+gives (D-74) and the person corrects and confirms it. Neither the photo
+nor the result is stored or logged by the server; the API key lives in
+a file on the server, never in the repository.
+
+**D-212 Signing in (Proposed).** Implements D-197. The app sends an
+address; the answer and the e-mail are the same whether or not an
+account exists (no enumeration), and no account is made until a
+sign-in is confirmed. The e-mail holds a link (the token in the URL
+fragment, never in a log) and an 8-character code. The link's page
+shows a four-digit number that the app shows too, and confirms only on
+a button press (mail scanners that open links sign nobody in; someone
+else's sign-in request is easy to spot). Tokens, codes, poll secrets and
+sessions are random, stored only as SHA-256 hashes, single use; links
+and codes last 15 minutes, codes allow five tries, sessions 90 days.
+Rate limits: 5 starts per address then one every two minutes, and 3 per
+mailbox an hour (keyed by a hash of the address).
+
+**D-213 What the operator can read lives in its own database
+(Proposed).** Implements D-197. `accounts.db`, beside the unchanged
+`housewright-server.db`, holds e-mail addresses, sign-in and session
+hashes, plans, Paddle references, usage counts and what extras were
+given. The household's encrypted space is joined to its plan only
+through `households.space`. Both databases run with SQLite's
+`secure_delete` in hosted mode and are checkpointed after a deletion, so
+deleted rows do not linger in free pages; a test checks that no byte of
+a deleted household's ciphertext is left in the data folder.
+
+**D-214 Disclosure, and only what was disclosed (Proposed).** Implements
+D-16 and D-198. The disclosure screens are written once, in Rust
+(`crates/api/src/hosting.rs`), and carry a version; the server refuses
+to switch an extra on for any other version, so a future extra that
+shares more needs a new screen. Every extras request type refuses
+unknown fields. Reminders are shared per person and per device: a
+destination (e-mail, number or browser) belongs to the device that added
+it, e-mail and text destinations are confirmed with a six-digit code
+first, and titles are off unless ticked for that destination (the server
+refuses a title for a destination set up without them). Each device
+shares only its own person's reminders for the next 60 days, as due
+times (and titles where chosen), and only when they change. Turning an
+extra off (any owner) deletes every destination and reminder of it at
+once; removing a destination deletes its reminders.
+
+**D-215 Web push (Proposed).** Implements D-198. Subscriptions may point
+only at known push services (Google, Mozilla, Apple, Microsoft), so the
+server can never be made to fetch an arbitrary address. Contentless
+means an empty push body: the service worker shows "You have something
+due". With titles, the title is encrypted for that browser (RFC 8291)
+before it leaves the server. A browser that unsubscribed (HTTP 404/410)
+is forgotten. The Android app does not offer push: it already schedules
+its own notifications (D-62).
+
+**D-216 The tenant page release (Proposed).** Implements D-204. The page
+has no build step, so its release is its bytes: a manifest of the
+SHA-256 of each file and of the exact Content Security Policy header,
+hashed into one digest, optionally signed with an Ed25519 key kept
+offline by the owner (`housewright-server release-key`, `page-release
+--sign-key`). Both the server and every household app compile the same
+files in, so an app knows its own release's digest without trusting
+anyone. The app fetches the served files and `/l/release.json` and
+accepts the page if it is byte for byte its own release, or a newer
+release signed by a key compiled into the app
+(`TRUSTED_RELEASE_KEYS`, empty until the owner makes one). It checks
+before every new link on a hosted server and about daily during sync; if
+the page differs, new links are refused and the Links screen says so.
+Self-hosted servers are the household's own and are not checked.
+
+**D-217 The full download (Proposed).** Implements D-199. "Download
+everything" offers two things: the app's readable backup (D-73) from the
+device, and the server's encrypted copy, as a plain tar file (rosters,
+envelopes, anchor, device keys, batches, file copies), streamed from a
+one-time address that a household device asks for with a signed request
+(browsers cannot sign). `housewright-server import-archive` loads it
+into a self-hosted server, and the household's devices carry on there
+by changing only the server address. Links are left out.
+
+**D-218 Cancelling and deleting (Proposed).** Implements the owner's
+"cancelling must be as easy as signing up". Cancel is one button and
+one confirmation, with no questions or offers; the plan runs to the end
+of the paid period and can be resumed until then. "Manage billing" opens
+Paddle's own portal. Deleting the account needs the address typed again,
+cancels the subscription immediately (if the payment service cannot be
+reached nothing is deleted, so nobody is billed for a deleted account),
+then deletes the household's encrypted copy, everything extras were
+given, the sessions and the account. Stopping sync on a device keeps its
+hosting sign-in so the payer can still cancel or delete from it.
+
+**D-219 The hosted deployment (Proposed).** Implements D-202. One Hetzner
+Cloud server (Ashburn or Hillsboro) set up by `deploy/hosted/cloud-init.yaml`:
+the server under systemd with secrets as systemd credentials, Caddy for
+TLS, nftables allowing only 22 (from an address the owner sets), 80 and
+443, and a daily restic backup of a consistent snapshot
+(`housewright-server snapshot`) and `blobs/` to Backblaze B2, encrypted by
+restic, kept 7 daily, 4 weekly and 3 monthly copies (so a deleted
+household is gone from backups within about 90 days; Q-48). No
+Terraform: the owner creates the server in Hetzner's console with the
+cloud-init file (docs/GO-LIVE.md).
+
+**D-220 The hosting address in the app (Proposed).** Set at build time
+(`VITE_HOSTING_URL`); until the owner has a domain it is the placeholder
+`https://hosting.housewright.example`. Settings, Sync has a small
+"Hosting address" field for testers. Hosting is one of three equal
+choices on the Sync screen (hosting, your own server, this device only);
+nothing in the app pushes people towards paying.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -1984,7 +2200,9 @@ expiry, leaving it for a device with a newer record.
   others reuse it, with credit), separate from the AGPL code.
   *Closed 2026-11-28: CC BY 4.0 (D-128, Owner).*
 - **Q-03** Paid tier price and storage limits.
+  *Closed 2026-11-28: per household, $5 a month or $50 a year, 25 GB, more in blocks (D-196, Owner; blocks D-207).*
 - **Q-04** Who is the publisher on the app stores (personal name or an entity)?
+  *Closed 2026-11-28: a business the owner has or will form, also the seller of hosting; `{{SELLER_NAME}}` until then (D-203, Owner).*
 - **Q-05** Should the template library live in its own repository from the start,
   or in this one until it has contributors? Proposed: in this repo under
   `templates/` until v0.1, then split.
@@ -2081,6 +2299,7 @@ expiry, leaving it for a device with a newer record.
   terms that limit storing and showing their data. Proposed: leave it as
   links until the hosted service (Phase 11) exists, then decide whether
   it is worth paying for and how it would be billed.
+  *Closed 2026-11-28: not now; keep the link-outs (D-205, Owner).*
 - **Q-29** The recall feed is checked for shape, size, links and damage
   (D-158), but a server that lies could still invent a recall (whose link
   would lead to a page that does not exist on cpsc.gov) or hold one back.
@@ -2102,6 +2321,7 @@ expiry, leaving it for a device with a newer record.
   a paid server-run extra, but the feed is now part of every
   self-hosted server. Proposed: include it in hosted sync at no extra
   charge.
+  *Closed 2026-11-28: included at no extra cost; matching stays on the device (D-206, Owner).*
 - **Q-34** Supplies and the binder: a "Supplies to keep on hand" page
   (filter sizes, batteries, bulbs) was asked for "only if cheap". It is
   not built; the shopping list and the Tools and supplies screen cover
@@ -2137,5 +2357,39 @@ expiry, leaving it for a device with a newer record.
   tenant types (SECURITY.md). Is that acceptable as a promise, or should
   the page be published with a fixed hash (subresource integrity from a
   separate host, or a signed release) before hosted links are offered?
+  *Closed 2026-11-28: a fixed, checkable, signed release that the household app verifies before offering hosted links (D-204, Owner; D-216).*
 - **Q-43** Units: should costs and tasks be per unit too (D-185), for
   landlords who report per apartment?
+- **Q-44** AI label reading's model (D-211): built with `claude-opus-5-5`
+  (the reference default, about one cent a photo). Claude Haiku 5.5 is
+  about twenty times cheaper and probably good enough for most labels.
+  Choose, or ask for a small comparison on real label photos first.
+- **Q-45** Storage blocks (D-207): 50 GB for $2 a month or $20 a year?
+- **Q-46** Allowances and top-ups (D-208): 50 texts and 30 label
+  readings a month, 10 and 5 in the trial; top-ups of 100 texts for $3
+  and 50 readings for $2. Confirm, or set other numbers.
+- **Q-47** Refunds: Paddle, as merchant of record, has its own refund
+  rules. Offer refunds for the unused part of a yearly plan? The terms
+  draft leaves `{{REFUND_POLICY}}` for this and the lawyer.
+- **Q-48** Backups keep a deleted household's ciphertext until the copy
+  that holds it expires (about 90 days with D-219's retention). Shorter
+  (30 days, less history to restore from) or as proposed? The privacy
+  draft says `{{BACKUP_RETENTION_DAYS}}`.
+- **Q-49** Texts outside the US (D-210 accepts only +1 numbers): Canada
+  next, or wait for demand?
+- **Q-50** Anthropic retention: ask Anthropic for zero data retention on
+  the label-reading key, so photos are not kept for safety review either?
+  Needs the owner's Anthropic account (docs/GO-LIVE.md).
+- **Q-51** The tenant page release key (D-216): who holds the offline
+  key, and where its backup lives. Until it exists only the page each app
+  was built with is accepted, so updating the page on the server means
+  waiting for every app to update.
+- **Q-52** Losing the e-mail account: a payer who can no longer receive
+  mail at the sign-in address cannot sign in. Proposed: a support
+  process (prove control of the household by pairing a support-chosen
+  code from an owner device), not built.
+- **Q-53** One household per account (D-196 is per household; landlords
+  keep several properties in one household, D-179). Should one account
+  be able to pay for more than one household?
+- **Q-54** Opt-in research data (Q-11): now that hosting exists, send it
+  to the hosted server, or keep it off hosting entirely?

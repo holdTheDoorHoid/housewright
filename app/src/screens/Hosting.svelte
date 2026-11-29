@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Housewright hosting (Phase 11, D-195 to D-212): sign up or sign in by
+  // Housewright hosting (Phase 11, D-195 to D-220): sign up or sign in by
   // e-mail (no password), the trial and plan, storage, billing, the full
   // download and deleting the account. Cancelling is one tap and one
-  // confirmation, the same effort as signing up (D-211). No countdowns,
+  // confirmation, the same effort as signing up (D-218). No countdowns,
   // no nagging: the plan is shown here, and a banner appears only when
   // something needs doing (D-199).
   import { onDestroy } from 'svelte';
@@ -18,6 +18,7 @@
     syncOn,
     deviceName,
     onkey,
+    onsyncchanged = () => {},
   }: {
     isOwner: boolean;
     /** Sync is already on (with hosting or another server). */
@@ -25,6 +26,8 @@
     deviceName: string;
     /** The trial started: show the recovery key (once). */
     onkey: (r: RecoveryKeyOut) => void;
+    /** Sync was turned off here (the account and its server copy were deleted). */
+    onsyncchanged?: () => void;
   } = $props();
 
   let hs = $state<HostingStatus | null>(null);
@@ -172,6 +175,7 @@
     try {
       hs = await call('hosting_delete_account', { email: deleteEmail });
       deleting = false;
+      onsyncchanged();
       toast({ text: 'Your account and the server copy are deleted. Everything is still on this device.' }, 6000);
     } catch (err) {
       error = errorText(err);

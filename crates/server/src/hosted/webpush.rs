@@ -1,4 +1,4 @@
-//! Web Push (Phase 11, D-203): message encryption (RFC 8291, `aes128gcm`
+//! Web Push (Phase 11, D-215): message encryption (RFC 8291, `aes128gcm`
 //! from RFC 8188) and the server's VAPID identity (RFC 8292).
 //!
 //! Built from the same audited-family primitives as the rest of

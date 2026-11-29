@@ -120,6 +120,7 @@ Every flag also reads an environment variable.
 | `--link-quota-mb` | `HW_LINK_QUOTA_MB` | 256 | The most one household's report and job links may hold (Phase 12). Separate from the quota above. |
 | `--no-recall-feed` | `HW_NO_RECALL_FEED` | off (the feed is on) | Do not download the US recall list for your households' devices; they then download it themselves (see below). |
 | `--recall-every-minutes` | `HW_RECALL_EVERY_MINUTES` | 60 | How often to download new recalls (at least 5). |
+| `--hosted` | `HW_HOSTED` | none | Run as Housewright hosting with this settings file (Phase 11; `deploy/hosted/hosted.example.toml`). **Leave it out for a self-hosted server**: without it the server behaves exactly as described on this page, no hosting routes exist and no accounts database is made. |
 
 ## The recall feed
 
@@ -177,10 +178,33 @@ and the server then drops its contents. A stopped or expired link and
 everything sent to it is deleted 90 days later. Logs never show link ids
 or tokens.
 
+## Commands besides running the server (Phase 11)
+
+| Command | What it does |
+|---|---|
+| `housewright-server snapshot --data-dir D --out DIR` | Consistent copies of the databases (safe while the server runs), for backups; back up `blobs/` beside them. |
+| `housewright-server import-archive --data-dir D FILE` | Load a household's encrypted copy, downloaded from Housewright hosting, into this server (stop the server first). |
+| `housewright-server page-release [--sign-key FILE]` | Print the tenant page's release record (file hashes and digest), signed with an offline key if given. |
+| `housewright-server release-key --out FILE` | Make an offline key for signing tenant page releases. |
+
+## Moving from Housewright hosting
+
+1. On the hosted household's owner device: Settings, Sync, "Download
+   everything", "The server's encrypted copy". It is a plain `.tar` of
+   encrypted data only.
+2. Set up your server as above, stop it, then
+   `housewright-server import-archive --data-dir /var/lib/housewright housewright-encrypted-copy.tar`
+   and start it again.
+3. On each device: Settings, Sync and devices, "The household moved to
+   another server", and type the new address. The device proves to the new
+   server that it belongs to the household, then carries on syncing there;
+   nothing on the devices changes. (Or restore a fresh device with the
+   recovery key.) Cancel the hosting plan afterwards.
+
 ## Backups of the server
 
-Back up the data folder (stop the server, or copy `housewright-server.db`
-with `sqlite3 .backup`, plus `blobs/`). A server backup is encrypted data
+Back up the data folder (stop the server, or run `housewright-server snapshot`
+for a consistent copy of the database while it runs, plus `blobs/`). A server backup is encrypted data
 only: on its own it is useless to anyone without a device or a recovery
 key, and it is not a substitute for the app's own full backup. Restoring an
 old server backup can lose changes made after it (see SECURITY.md, known

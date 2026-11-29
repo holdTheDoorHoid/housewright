@@ -1,4 +1,4 @@
-//! A household's plan (D-196, D-198, D-201, D-202): trial, paid, past due,
+//! A household's plan (D-196, D-198, D-201, D-213): trial, paid, past due,
 //! read-only after a lapse, deleted; the quota that follows from it; the
 //! timed work (trials ending, warnings, deletion); and deleting a
 //! household's encrypted copy for real.
@@ -398,7 +398,7 @@ pub(crate) fn delete_household(state: &AppState, r: &str) -> Result<(), ApiErr> 
 }
 
 /// Delete what a household shared with extras: all of it, or one
-/// channel's destinations and reminders (turning an extra off, D-204).
+/// channel's destinations and reminders (turning an extra off, D-214).
 pub(crate) fn forget_extras(
     conn: &Connection,
     r: &str,

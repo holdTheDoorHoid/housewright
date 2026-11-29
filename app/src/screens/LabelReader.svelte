@@ -33,7 +33,7 @@
   let family = $state<FamilyHit | null>(null);
   let suggestion = $state<LibraryMatch | null>(null);
   let declined = $state(false);
-  // AI label reading on Housewright hosting (D-207): offered only when the
+  // AI label reading on Housewright hosting (D-211): offered only when the
   // household switched it on, and only after showing the one photo that
   // would be sent.
   let aiOn = $state(false);

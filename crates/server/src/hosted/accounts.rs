@@ -595,7 +595,7 @@ pub async fn portal(State(s): State<AppState>, headers: HeaderMap) -> R<Json<Ope
     .await
 }
 
-/// `POST /v1/account/cancel`: one request, no questions (D-211). The plan
+/// `POST /v1/account/cancel`: one request, no questions (D-218). The plan
 /// runs to the end of the period already paid for.
 pub async fn cancel(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCode> {
     blocking(move || {

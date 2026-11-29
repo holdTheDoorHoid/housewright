@@ -198,7 +198,7 @@ impl Default for ClaudeConfig {
     fn default() -> Self {
         Self {
             api_key_file: None,
-            // From the claude-api reference (D-207).
+            // From the claude-api reference (D-211).
             model: "claude-opus-5-5".into(),
         }
     }
@@ -319,4 +319,33 @@ pub fn read_secret(p: &Option<PathBuf>, what: &str) -> Result<String, String> {
         return Err(format!("{} is empty", p.display()));
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_settings_file_is_valid() {
+        let c: HostedConfig = toml::from_str(include_str!(
+            "../../../../deploy/hosted/hosted.example.toml"
+        ))
+        .unwrap();
+        c.check().unwrap();
+        assert_eq!(c.providers.billing, "paddle");
+        assert_eq!(c.paddle.environment, "sandbox");
+        assert_eq!(c.claude.model, "claude-opus-5-5");
+        assert!(c.push.host_allowed("fcm.googleapis.com"));
+        assert!(c.push.host_allowed("wns2-bn3p.notify.windows.com"));
+        assert!(!c.push.host_allowed("notify.windows.com.evil.example"));
+        assert!(!c.push.host_allowed("evil.example"));
+    }
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        let mut c = HostedConfig::fake("http://example.org");
+        assert!(c.check().is_err());
+        c.public_url = "http://127.0.0.1:8787".into();
+        assert!(c.check().is_ok());
+    }
 }

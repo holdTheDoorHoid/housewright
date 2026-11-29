@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The paid extras (Phase 11, D-16, D-198, D-204): each is off until an
+  // The paid extras (Phase 11, D-16, D-198, D-214): each is off until an
   // owner reads its screen of exactly what it shares and switches it on.
   // Turning one off deletes what was shared. Allowances are shown plainly;
   // going over never costs anything (D-200).
@@ -128,7 +128,7 @@
     <p>Extras come with Housewright hosting: reminders by e-mail, push or text, and AI label reading. Everything else in the app is free and works without them.</p>
     <p><a class="button" href="#/sync">Set up hosting</a></p>
   {:else if reading}
-    <!-- The disclosure screen (D-204): exactly what is shared. -->
+    <!-- The disclosure screen (D-214): exactly what is shared. -->
     <div class="card" data-testid="disclosure">
       <h2>{reading.title}</h2>
       <p>{reading.summary}</p>

@@ -1,5 +1,5 @@
 //! Housewright hosting and its extras, as commands (Phase 11, D-195 to
-//! D-212).
+//! D-220).
 //!
 //! The session token of the person who pays is kept in this device's own
 //! sync state (never exported, never synced), under `hosting:session`.
@@ -8,7 +8,7 @@
 //!
 //! The extras' disclosure screens are written here, once, so the web app
 //! and the Android app show the same words, and the version the server
-//! checks (`EXTRAS_DISCLOSURE_VERSION`) moves with them (D-204).
+//! checks (`EXTRAS_DISCLOSURE_VERSION`) moves with them (D-214).
 
 use housewright_crypto::page::PageCheck;
 use housewright_crypto::wire::{
@@ -87,7 +87,7 @@ struct CachedPage {
     check: PageCheck,
 }
 
-/// One extra's disclosure screen (D-204).
+/// One extra's disclosure screen (D-214).
 #[derive(Clone, Serialize)]
 pub struct Disclosure {
     pub extra: &'static str,
@@ -426,7 +426,7 @@ impl Api {
         Ok(plan)
     }
 
-    /// The tenant page check, fresh (D-205); remembered for the warning.
+    /// The tenant page check, fresh (D-216); remembered for the warning.
     fn page_check_now(&mut self, server: &str) -> Result<PageCheck, ApiError> {
         let c = self.sync.as_mut().ok_or_else(unavailable)?;
         let check = c.check_link_page(server)?;
@@ -499,7 +499,7 @@ impl Api {
     /// Share this device's person's upcoming reminders with each of this
     /// device's confirmed destinations, only when they changed. Exactly a
     /// due time per reminder, plus the title where the person chose
-    /// titles for that destination (D-204).
+    /// titles for that destination (D-214).
     pub(crate) fn upload_reminders(&mut self) -> Result<usize, ApiError> {
         let store = &self.store;
         let c = self.sync.as_mut().ok_or_else(unavailable)?;
@@ -635,7 +635,7 @@ impl Api {
         })
     }
 
-    /// AI label reading (D-207): the one photo, then the same draft the
+    /// AI label reading (D-211): the one photo, then the same draft the
     /// on-device reader gives, for the person to confirm.
     pub(crate) fn read_label_ai(
         &mut self,

@@ -87,7 +87,7 @@ test('set up sync, pair a second profile, edit on both, converge, photo, remove'
   await goHash(a, '#/settings');
   await expect(a.getByText(/Off\. Everything stays on this device/)).toBeVisible();
   await a.getByRole('link', { name: 'Sync and devices' }).click();
-  await expect(a.getByText('Coming later')).toBeVisible();
+  await expect(a.getByRole('button', { name: 'Send me a sign-in link' })).toBeVisible();
   // A wrong address is explained plainly.
   await a.getByLabel('Server address').fill('http://example.org');
   await a.getByRole('button', { name: 'Turn on sync' }).click();

@@ -1127,6 +1127,8 @@ export interface Commands {
   sync_new_recovery_key: [{ recovery_key: string }, RecoveryKeyOut];
   sync_stop: [None, SyncStatus];
   sync_dismiss_notices: [None, SyncStatus];
+  /** Same household, new server address (after moving it, D-217). */
+  sync_move_server: [{ server: string }, SyncStatus];
   // -- Housewright hosting and extras (Phase 11) --
   hosting_info: [{ server: string }, { server: string; info: HostingInfo }];
   hosting_status: [None, HostingStatus];
@@ -1792,7 +1794,7 @@ export interface UploadCommands {
   ];
   scan_label: [None, { texts: string[]; items: ItemRow[] }];
   read_label: [None, LabelRead];
-  /** AI label reading on Housewright hosting (D-207): the one photo. */
+  /** AI label reading on Housewright hosting (D-211): the one photo. */
   read_label_ai: [{ media_type?: string }, LabelRead];
   restore_backup: [None, Status];
   /** A downloaded library bundle, checked against its release note. */
@@ -1955,6 +1957,7 @@ export const COMMANDS: Command[] = [
   'sync_new_recovery_key',
   'sync_stop',
   'sync_dismiss_notices',
+  'sync_move_server',
   'hosting_info',
   'hosting_status',
   'hosting_signin_start',

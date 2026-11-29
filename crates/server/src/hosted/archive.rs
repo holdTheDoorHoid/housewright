@@ -1,4 +1,4 @@
-//! "Download everything" (Owner, D-199; D-210): the household's encrypted
+//! "Download everything" (Owner, D-199; D-217): the household's encrypted
 //! copy as one plain tar file, streamed, and loaded into a self-hosted
 //! server with `housewright-server import-archive`.
 //!

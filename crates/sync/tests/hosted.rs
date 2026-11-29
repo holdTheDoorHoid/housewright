@@ -1133,6 +1133,7 @@ fn the_encrypted_download_moves_to_a_self_hosted_server() {
     // The owner's device pulls from the new server as if nothing happened.
     d.client =
         housewright_sync::SyncClient::new(Box::new(own.transport(Arc::new(AtomicBool::new(true)))));
+    d.client.move_server(&d.store, URL).unwrap();
     d.sync();
     d.room(12, "Shed");
     d.sync();
@@ -1166,4 +1167,64 @@ fn the_tenant_page_check_passes_on_an_honest_server() {
     assert!(h["hosting"]["push_key"].as_str().unwrap().len() > 80);
     assert_eq!(h["registration_open"], false);
     let _ = Ordering::SeqCst;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// The restore drill (docs/GO-LIVE.md), without restic: a snapshot taken
+/// while the server runs, plus `blobs/`, brought up on a new machine,
+/// serves the same households, accounts and files.
+#[test]
+fn a_backup_snapshot_restores_to_a_working_server() {
+    let lab = Lab::hosted("hosted-backup", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.room(21, "Pantry");
+    let att = d.attach_photo(&[7u8; 2000]);
+    d.sync();
+    let snap = lab.dir.join("snapshot");
+    housewright_server::snapshot(&lab.dir, &snap).unwrap();
+    assert!(snap.join("housewright-server.db").exists());
+    assert!(snap.join("accounts.db").exists());
+    assert!(snap.join("vapid-key").exists());
+
+    // A new machine: stop its server, put the backup in place, start.
+    let new = Lab::hosted("hosted-restored", |_| {});
+    *new.app.lock().unwrap() = axum::Router::new();
+    *new.state.lock().unwrap() = None;
+    for f in ["housewright-server.db", "accounts.db"] {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(new.dir.join(format!("{f}{ext}")));
+        }
+    }
+    copy_dir(&snap, &new.dir);
+    copy_dir(&lab.dir.join("blobs"), &new.dir.join("blobs"));
+    new.restart();
+
+    d.client =
+        housewright_sync::SyncClient::new(Box::new(new.transport(Arc::new(AtomicBool::new(true)))));
+    d.sync();
+    d.room(22, "Garage");
+    d.sync();
+    assert_eq!(d.client.account(URL, &session).unwrap().plan.state, "trial");
+    let mut e = new.device("B");
+    pair(&mut d, &mut e, housewright_sync::Invitee::MyDevice);
+    e.sync();
+    assert_eq!(e.room_name(21).as_deref(), Some("Pantry"));
+    assert_eq!(e.room_name(22).as_deref(), Some("Garage"));
+    assert_eq!(
+        e.client
+            .fetch_file(&e.store, &mut e.blobs, &att.sha256)
+            .unwrap(),
+        Some(vec![7u8; 2000])
+    );
 }

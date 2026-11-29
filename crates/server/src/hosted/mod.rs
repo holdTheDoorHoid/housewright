@@ -1,4 +1,4 @@
-//! Housewright hosting (Phase 11, D-195 to D-212): one deployment of the
+//! Housewright hosting (Phase 11, D-195 to D-220): one deployment of the
 //! sync server for many paying households.
 //!
 //! Off unless the server is started with `--hosted <settings.toml>`; a
@@ -116,7 +116,7 @@ impl Hosted {
 
 fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
-    // Deleted rows are overwritten, not left in free pages (D-202).
+    // Deleted rows are overwritten, not left in free pages (D-213).
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS accounts (
@@ -266,7 +266,7 @@ pub(crate) fn routes() -> axum::Router<AppState> {
         .route("/l/release.json", get(page_release))
 }
 
-/// `GET /l/release.json`: the tenant page's release record (Q-42, D-205).
+/// `GET /l/release.json`: the tenant page's release record (Q-42, D-216).
 async fn page_release(
     axum::extract::State(s): axum::extract::State<AppState>,
 ) -> axum::response::Response {

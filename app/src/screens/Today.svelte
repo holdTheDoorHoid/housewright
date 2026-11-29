@@ -27,7 +27,7 @@
 
   // Housewright hosting's calm banner (D-199): from what this device last
   // saw, no network; dismissed, the same words do not come back.
-  let banner = <string | null>(null);
+  let banner = $state<string | null>(null);
   call('hosting_banner')
     .then((b) => {
       let seen: string | null = null;

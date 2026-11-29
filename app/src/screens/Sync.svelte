@@ -231,6 +231,21 @@
     syncSettingsChanged(status);
   }
 
+  let moveTo = $state('');
+  async function moveServer(e: SubmitEvent) {
+    e.preventDefault();
+    busy = true;
+    try {
+      status = await call('sync_move_server', { server: moveTo });
+      syncSettingsChanged(status);
+      toast({ text: 'This device now syncs with the new server.' }, 5000);
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   const roleText: Record<string, string> = { owner: 'Owner', member: 'Member', limited: 'Limited' };
 </script>
 
@@ -334,7 +349,7 @@
       <button onclick={now} disabled={busy}>Sync now</button>
     </div>
 
-    <Hosting {isOwner} syncOn={true} {deviceName} onkey={hostingKey} />
+    <Hosting {isOwner} syncOn={true} {deviceName} onkey={hostingKey} onsyncchanged={load} />
     <p><a href="#/extras">Extras: reminders by e-mail, push or text, and AI label reading</a></p>
 
     {#if !status.recovery_confirmed && isOwner}
@@ -448,6 +463,15 @@
     {/if}
 
     <h2>This device</h2>
+    <details>
+      <summary class="small">The household moved to another server</summary>
+      <form onsubmit={moveServer}>
+        <p class="muted small">After its encrypted copy was loaded into a new server (for example your own, from Housewright hosting's download), point this device at it. Nothing on the device changes.</p>
+        <label for="moveto">New server address</label>
+        <input id="moveto" bind:value={moveTo} inputmode="url" required />
+        <button type="submit" disabled={busy}>Use this server</button>
+      </form>
+    </details>
     <p><button class="quiet" onclick={stop}>Stop syncing on this device</button></p>
   {/if}
 </section>

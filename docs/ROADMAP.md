@@ -19,7 +19,7 @@ assumption early. Status as of 2026-11-28.
 | — | Library hookup | The appliance library (D-127 to D-129) in the app: shipped offline, optional updates, matching from make and model, the manufacturer's section on a thing, manual saving | built on branch `library-hookup` (2026-11-28): see "Library hookup notes" below |
 | — | Tools and supplies | The owner's request of 2026-11-28 (D-166 to D-168): what each task needs, what the household has and where, a shopping list by kind of store with a "next hardware-store trip" snooze, the reminder's missing-supply clause and Home Assistant's shopping list | built on branch `tools-and-supplies` (2026-11-28): see "Tools and supplies notes" below |
 | 10 | iOS | Apple account, Mac/cloud builds, App Store | |
-| 11 | Hosted + extras | Paid hosting, opt-in disclosure extras (email/SMS reminders, recalls), AI label reading, share links for contractors and tenants | |
+| 11 | Hosted + extras | Paid hosting, opt-in disclosure extras (email/SMS reminders, recalls), AI label reading, share links for contractors and tenants | built on branch `phase-11-hosting` (2026-11-28), in test mode only: hosted mode for the server (magic-link accounts, plans, Paddle, read-only lapse and deletion, quotas), extras (e-mail, web push with a contentless option, texts, AI label reading) with disclosure, caps and top-ups, the signed tenant page release, the encrypted download, app screens, deployment files and the go-live checklist; nothing deployed, no accounts or keys; awaits an independent security review; see below |
 | 12 | Landlord depth | Multi-property dashboards, tenant problem reports, per-property costs | built on branch `phase-12-landlord` (2026-11-28): several properties everywhere, portfolio, costs per property and category with a tax-year CSV, tenant report links and contractor job links (end-to-end encrypted, D-179 to D-188), inspections; Rust and web (Playwright) checks; the link design awaits an independent review; see below |
 
 Label scanning on the device (D-29) landed with Phase 4 on Android and the web.
@@ -725,3 +725,51 @@ anything a tenant can do besides report and read replies, push
 notifications when a report arrives (it is fetched at each sync while the
 app is open), SMS or e-mail to tenants, a printed QR poster layout, and
 and an Android check of making a task and replying (the emulator check covered the switcher, the portfolio and receiving a report: [phase-12-evidence/android/](phase-12-evidence/android/README.md)).
+
+## Phase 11 notes
+
+Built (Owner D-195 to D-206, the build's D-207 to D-220, owner questions
+Q-44 to Q-54; design and what the operator sees in
+[SECURITY.md](SECURITY.md), "Phase 11: Housewright hosting"; what the
+owner must create and decide, in order, in [GO-LIVE.md](GO-LIVE.md)):
+
+- **Hosted mode** behind `--hosted` (`crates/server/src/hosted/`): e-mail
+  magic-link accounts with a match number and a code (D-212); plans
+  (`trial`, `active`, `past_due`, `read_only`, `deleted`, D-209) with
+  quotas of 2 GB, 25 GB and 50 GB blocks; Paddle checkout, portal, cancel,
+  resume, blocks and signed, replay-proof, idempotent webhooks; read-only
+  enforcement; the 60-day deletion with two warning e-mails; account
+  deletion; the operator-readable `accounts.db` apart from the encrypted
+  space (D-213). A self-hosted server is unchanged.
+- **Extras** (D-198, D-208, D-210, D-211, D-214, D-215): e-mail, web push
+  (contentless by default) and text reminders, and AI label reading;
+  disclosure screens written once in Rust and versioned; destinations
+  confirmed with codes; titles only when ticked; caps with fallbacks and
+  top-ups, never a surprise bill.
+- **The tenant page release** (D-204, D-216): manifest, digest, optional
+  Ed25519 signature; the app checks a hosted server's copy before every
+  link and daily.
+- **Download everything** (D-217): readable backup from the device, and
+  the server's encrypted copy as a tar; `import-archive` and "The
+  household moved to another server" carry a household to a self-hosted
+  server.
+- **App**: Settings, Sync offers hosting, your own server and this device
+  only as equals; the hosting card (sign-in, trial, plan, storage, billing,
+  cancel in one confirmation, download, delete); Extras; the AI option in
+  label reading after the photo is shown; a calm, dismissible banner on
+  Today only when something needs doing.
+- **Deployment as files** (`deploy/hosted/`): cloud-init, systemd units
+  with credentials, Caddy, nftables, restic to B2; restore drill tested in
+  code (`a_backup_snapshot_restores_to_a_working_server`); the restic and
+  B2 parts need the real bucket (GO-LIVE step 12).
+- **Legal drafts**: `docs/legal/privacy-policy.md` and
+  `terms-of-service.md`, marked "draft, needs legal review", with
+  `{{SELLER_NAME}}` placeholders, served by the hosted server at
+  `/legal/privacy` and `/legal/terms`.
+
+Verified: see the commands at the end of this section in the branch's
+report. Not done: anything live (no accounts, keys, domain or server);
+the restic/B2 half of the restore drill; push delivery through a real
+push service (the encryption is checked against RFC 8291's vector, the
+browser side only with a stubbed subscription); iOS; an independent
+review of the hosted design.

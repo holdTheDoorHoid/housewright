@@ -1,5 +1,5 @@
 // Housewright's service worker: web push reminders only (Phase 11,
-// D-203). It caches nothing and never reads the household's data: it
+// D-215). It caches nothing and never reads the household's data: it
 // shows what the push carries, which is either a task title the person
 // chose to share or nothing at all ("contentless": the push has no
 // payload, and the notification only says something is due).

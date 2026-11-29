@@ -36,7 +36,7 @@ lets the server stay unable to read anything (D-14).
 | `crates/crypto` | Device keys, the household key chain, HPKE key envelopes, encrypted signed batches and files, the roster, signed requests, pairing, the recovery key (D-15, D-89 to D-94). |
 | `crates/sync` | The sync client: push, pull, files, pairing, removal, recovery (D-97). Hybrid logical clocks and merge stay in the core. |
 | `crates/binder` | The house binder (D-40 to D-43, D-80 to D-88): gathers one property's data, redacts it for the main volume, builds the editions as a document model, typesets them with an embedded Typst (fonts compiled in, no file system or network), fingerprints sections for reprints. Also the insurance inventory PDF and CSV (D-143). |
-| `crates/server` | The sync relay: stores and relays ciphertext only (Phase 6); also downloads the public US recall list on a schedule and serves it as a feed by cursor (D-154, D-158, D-159); later share links and paid extras. |
+| `crates/server` | The sync relay: stores and relays ciphertext only (Phase 6); also downloads the public US recall list on a schedule and serves it as a feed by cursor (D-154, D-158, D-159); report and job links (Phase 12); with `--hosted`, Housewright hosting: accounts, plans, Paddle, extras, the encrypted download (Phase 11, `src/hosted/`). |
 | `crates/recalls` | The public recall list shared by devices and the server: the compact `Recall`, CPSC parsing and date windows, the feed's page format and checks, and when a device checks and from where (D-158, D-160). Pure; nothing about any household. |
 | `crates/cli` | A command-line front end over the core, for testing and for power users. |
 | `app/` | Svelte interface and Tauri 2 shell (Android, iOS, desktop); `app/src-tauri/plugins/reminders` holds Android reminders (D-62). |
@@ -454,6 +454,54 @@ links_check ◄──signed inbox──────────  link_reports(ct
   model.
 - The property in view is a device setting, not synced (D-179). The
   reminder plan always covers every property.
+
+## Housewright hosting (Phase 11)
+
+```
+ app (web, Android)                         hosted housewright-server
+ ───────────────────                        ─────────────────────────────────────────
+ Settings, Sync ── account (Bearer) ──────▶ accounts.rs  sign-in, plan, checkout,
+   Hosting.svelte                            cancel, delete     │
+   hosting_* commands                                           ▼
+   (crates/api/src/hosting.rs)              accounts.db  e-mail, sessions, plans,
+                                            (operator-readable)  usage, extras' data
+ sync (device-signed, unchanged) ─────────▶ handlers.rs  ──────▶ housewright-server.db
+   + plan view, extras, archive              quota_for, write_check   + blobs/ (ciphertext,
+   (crates/sync/src/hosting.rs)             extras.rs, archive.rs     unchanged)
+                                                   │
+ Extras.svelte, LabelReader (AI)            providers.rs ──▶ Paddle · Postmark · Twilio
+                                                             · Web Push · Claude API
+ Paddle ── signed webhook ────────────────▶ accounts::webhook       (fakes in tests)
+```
+
+- **One switch.** `--hosted <settings.toml>` turns it on
+  (`deploy/hosted/hosted.example.toml`); without it none of the routes
+  exist and the server is the self-hosted one, unchanged. Secrets are
+  files named in the settings (systemd credentials), never in them.
+- **Two databases** (D-213). The encrypted space (`housewright-server.db`,
+  `blobs/`) is untouched by hosting except for two hooks: the quota comes
+  from the plan (`AppState::quota_for`) and writes are refused while
+  read-only (`AppState::write_check`). Everything the operator can read
+  is in `accounts.db`, joined to a space only through `households.space`.
+- **Creating a household** reuses sync's setup: the account gets a
+  one-time claim, which the device passes as the registration token.
+- **Timed work** (`hosted::tick`, once a minute): trials ending, warnings,
+  deletions, and sending due reminders.
+- **Extras** are per household (an owner switches each on after its
+  disclosure screen, D-214) and per device (each device adds its own
+  person's destinations and shares its reminder plan, 60 days ahead, when
+  it changes, during sync). Providers sit behind traits with fakes
+  (`hosted/providers.rs`, D-210). Web push is our own RFC 8291/8292 code
+  (`hosted/webpush.rs`) and a service worker (`app/public/sw.js`).
+- **The tenant page release** (`crates/crypto/src/page.rs`, D-216): the
+  page's files are compiled into both server and app; the app compares
+  what a hosted server serves with its own release before making links.
+- **The download** (D-217): a tar of the space's ciphertext from a
+  one-time ticket; `import-archive` and `sync_move_server` move a
+  household to a self-hosted server without touching its devices' data.
+- **Deployment as files** (`deploy/hosted/`, D-219): cloud-init, systemd
+  units, Caddy, nftables, restic to B2; the steps are in
+  [GO-LIVE.md](GO-LIVE.md).
 
 ## Reminders
 
