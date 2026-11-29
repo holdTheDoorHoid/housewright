@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use housewright_core::store::{DeviceKey, Store};
 use housewright_crypto::batch::SealedBatch;
-use housewright_crypto::primitives::{open, seal, transcript};
 use housewright_crypto::encoding::{b64, unb64};
+use housewright_crypto::primitives::{open, seal, transcript};
 use housewright_crypto::roster::{DeviceRole, RosterBody, SignedRoster, verify_chain};
 use housewright_crypto::{DeviceId, DeviceSecret, KeyChain, SpaceId};
 use serde::{Deserialize, Serialize};

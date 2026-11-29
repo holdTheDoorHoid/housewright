@@ -93,7 +93,10 @@ fn the_right_key_opens_the_state_after_a_restart() {
     let mut b = lab.device("Ben");
     pair(&mut a, &mut b, Invitee::MyDevice);
     let before = a.store.sync_get("device_secret").unwrap();
-    assert_eq!(reopen(&lab, &mut a, &path, key(2)), DeviceKeyOutcome::Nothing);
+    assert_eq!(
+        reopen(&lab, &mut a, &path, key(2)),
+        DeviceKeyOutcome::Nothing
+    );
     assert_eq!(a.store.sync_get("device_secret").unwrap(), before);
     a.room(3, "Hall");
     a.sync();
@@ -110,7 +113,9 @@ fn a_copy_on_another_phone_keeps_the_data_and_no_identity() {
     a.room(1, "Kitchen");
     a.sync();
     housewright_sync::put_secret(&a.store, "hosting:session", SESSION).unwrap();
-    a.store.sync_set("hosting:hosted:https://x.example", "1").unwrap();
+    a.store
+        .sync_set("hosting:hosted:https://x.example", "1")
+        .unwrap();
     let secret = a.store.sync_get("device_secret").unwrap().unwrap();
     let chain = a.store.sync_get("chain").unwrap().unwrap();
 
@@ -125,8 +130,18 @@ fn a_copy_on_another_phone_keeps_the_data_and_no_identity() {
     assert_eq!(a.room_name(2).as_deref(), Some("Porch"));
     // Sync is off: no identity, no settings, no hosting sign-in.
     assert!(!SyncClient::is_set_up(&a.store).unwrap());
-    for name in ["config", "device_secret", "chain", "hosting:session", "rosters"] {
-        assert_eq!(a.store.sync_get(name).unwrap(), None, "{name} is still there");
+    for name in [
+        "config",
+        "device_secret",
+        "chain",
+        "hosting:session",
+        "rosters",
+    ] {
+        assert_eq!(
+            a.store.sync_get(name).unwrap(),
+            None,
+            "{name} is still there"
+        );
     }
     // The hosting servers' security state stays, as with "stop syncing".
     assert!(
@@ -207,9 +222,15 @@ fn plain_state_from_an_earlier_build_is_sealed_and_the_plain_copy_is_gone() {
     a.store.sync_set("hosting:session", SESSION).unwrap();
     let secret = a.store.sync_get("device_secret").unwrap().unwrap();
     let chain = a.store.sync_get("chain").unwrap().unwrap();
-    assert!(!secret.starts_with("hwdk1:"), "an earlier build stored it plain");
+    assert!(
+        !secret.starts_with("hwdk1:"),
+        "an earlier build stored it plain"
+    );
     a.store.sync_scrub();
-    assert!(contains(&file_bytes(&path), &secret), "the test needs the plain copy first");
+    assert!(
+        contains(&file_bytes(&path), &secret),
+        "the test needs the plain copy first"
+    );
 
     assert_eq!(
         reopen(&lab, &mut a, &path, key(6)),
@@ -217,7 +238,11 @@ fn plain_state_from_an_earlier_build_is_sealed_and_the_plain_copy_is_gone() {
     );
     for name in ["device_secret", "chain", "hosting:session"] {
         assert!(
-            a.store.sync_get(name).unwrap().unwrap().starts_with("hwdk1:"),
+            a.store
+                .sync_get(name)
+                .unwrap()
+                .unwrap()
+                .starts_with("hwdk1:"),
             "{name} was not sealed"
         );
     }
@@ -228,7 +253,10 @@ fn plain_state_from_an_earlier_build_is_sealed_and_the_plain_copy_is_gone() {
         ("key chain", chain.as_str()),
         ("hosting session", "SESSION-TOKEN-0123456789abcdef"),
     ] {
-        assert!(!contains(&bytes, s), "the old plain {what} is still in the file");
+        assert!(
+            !contains(&bytes, s),
+            "the old plain {what} is still in the file"
+        );
     }
     // And it still syncs as the same device.
     let mut b = lab.device("Ben");
