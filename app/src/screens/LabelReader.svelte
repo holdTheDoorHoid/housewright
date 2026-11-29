@@ -59,7 +59,7 @@
     busy = true;
     error = null;
     try {
-      show(await upload('read_label_ai', {}, photo));
+      show(await upload('read_label_ai', {}, photo.slice()));
       askAi = false;
     } catch (err) {
       error = errorText(err);
@@ -103,7 +103,8 @@
     askAi = false;
     try {
       const bytes = await readFile(f);
-      photo = bytes;
+      // A copy: sending the bytes to the worker hands them over.
+      photo = bytes.slice();
       if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoUrl = URL.createObjectURL(f);
       show(await upload('read_label', {}, bytes));
@@ -177,7 +178,7 @@
   {/if}
   {#if askAi && photoUrl}
     <div class="card ai" data-testid="ai-confirm">
-      <img src={photoUrl} alt="The label photo that would be sent" />
+      <img src={photoUrl} alt="The label, as it would be sent" />
       <p class="small">This one photo will be sent to Housewright hosting and read by Anthropic's Claude. Nothing else is sent. The photo and what is read are not kept, and not used to train AI. You check the result before anything is saved.</p>
       <p class="row">
         <button type="button" class="primary" onclick={readWithAi} disabled={busy}>{busy ? "Reading…" : "Send this photo"}</button>

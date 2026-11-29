@@ -194,6 +194,9 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
   await expect(page.getByText('Sync is on')).toBeVisible();
   await expect(page.getByTestId('plan-state')).toContainText('Free trial until');
   await expect(page.getByTestId('plan-state')).toContainText('Nothing is charged');
+  // The tenant page check ran during the first sync (D-216), through the
+  // browser, across origins.
+  await expect(page.getByTestId('page-check')).toContainText('matches the published release');
   await page.screenshot({ path: 'test-results/hosting-trial.png', fullPage: true });
 
   // Extras: e-mail reminders, after the disclosure screen.
@@ -282,11 +285,12 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
 
   // Download everything: the encrypted copy opens as a one-time address.
   await goHash(page, '#/sync');
-  const dl = ctx.waitForEvent('page');
+  const dl = ctx.waitForEvent('response', (r) => r.url().includes('/v1/archive/'));
   await card.getByRole('button', { name: "The server's encrypted copy" }).click();
-  const dlPage = await dl;
-  expect(dlPage.url()).toContain('/v1/archive/');
-  await dlPage.close().catch(() => {});
+  const archive = await dl;
+  expect(archive.status()).toBe(200);
+  expect(archive.headers()['content-type']).toBe('application/x-tar');
+  for (const p of ctx.pages()) if (p !== page) await p.close().catch(() => {});
 
   // Deleting the account: the address typed again; the device keeps it all.
   await card.getByRole('button', { name: /Delete my hosting account/ }).click();

@@ -213,6 +213,13 @@
       <p class="small">Storage: {storageText(plan.used_bytes)} of {storageText(plan.quota_bytes)}</p>
       <div class="bar" role="progressbar" aria-valuenow={usedPct} aria-valuemin="0" aria-valuemax="100" aria-label="Storage used"><span style:width="{usedPct}%"></span></div>
     {/if}
+    {#if hs.page_check}
+      <p class="small muted" data-testid="page-check">
+        {hs.page_check.matches
+          ? "The tenant page this server serves matches the published release, so report and job links are offered."
+          : `The tenant page this server serves does not match the published release (${hs.page_check.differing.join(", ")}). New report and job links are paused.`}
+      </p>
+    {/if}
     {#if hs.signed_in}
       <p class="small muted">Signed in as {hs.email}. <button class="quiet" onclick={signout}>Sign out</button></p>
       {#if plan && ['trial', 'read_only', 'deleted', 'none'].includes(plan.state)}

@@ -465,10 +465,20 @@ pub fn router(state: AppState) -> Router {
         .allow_origin(tower_http::cors::Any)
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers(tower_http::cors::Any)
-        .expose_headers([
-            axum::http::HeaderName::from_static(H_SERVER_TIME),
-            axum::http::HeaderName::from_static("hw-copies"),
-        ]);
+        .expose_headers({
+            let mut h = vec![
+                axum::http::HeaderName::from_static(H_SERVER_TIME),
+                axum::http::HeaderName::from_static("hw-copies"),
+            ];
+            // Hosted: the web app checks the tenant page's CSP header (D-216),
+            // which a browser hides from another origin unless exposed.
+            if state.hosted().is_some() {
+                h.push(axum::http::HeaderName::from_static(
+                    "content-security-policy",
+                ));
+            }
+            h
+        });
     let link_send = Router::new()
         .route("/v1/l/{id}/reports", post(links::submit_report))
         .layer(DefaultBodyLimit::max(links::SUBMIT_BODY));

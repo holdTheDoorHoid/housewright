@@ -16,7 +16,8 @@ export function storageText(n: number): string {
 /** "14 January 2027" from milliseconds. */
 export function dayText(ms: number | null | undefined): string {
   if (!ms) return '';
-  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  // UTC, like the server's e-mails and the app's banner, so every date agrees.
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
 export const PLAN_WORDS: Record<string, string> = {

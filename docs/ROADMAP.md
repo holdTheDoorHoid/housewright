@@ -767,9 +767,18 @@ owner must create and decide, in order, in [GO-LIVE.md](GO-LIVE.md)):
   `{{SELLER_NAME}}` placeholders, served by the hosted server at
   `/legal/privacy` and `/legal/terms`.
 
-Verified: see the commands at the end of this section in the branch's
-report. Not done: anything live (no accounts, keys, domain or server);
+Verified (2026-11-28): `cargo fmt --all --check`; `cargo clippy --workspace
+--all-targets --locked -- -D warnings` and the WebAssembly clippy; `cargo
+test` for every workspace package (run package by package for disk space),
+including 13 hosted security tests in `crates/sync/tests/hosted.rs`, the
+API test `crates/api/tests/hosting.rs` over a real socket, RFC 8291's web
+push vector and the page release tests; `cargo deny check advisories
+licenses sources`; `npm run wasm`, `npm run check`, vitest (91), the web
+build, and the full Playwright suite (24, including the new
+`app/tests/hosting.spec.ts` against a local hosted server with fake
+providers). Screenshots in `docs/phase-11-evidence/`. Not done: anything live (no accounts, keys, domain or server);
 the restic/B2 half of the restore drill; push delivery through a real
 push service (the encryption is checked against RFC 8291's vector, the
 browser side only with a stubbed subscription); iOS; an independent
-review of the hosted design.
+review of the hosted design; the Android emulator (not run for this phase:
+the hosting screens are the same Svelte code, and push is web-only).
