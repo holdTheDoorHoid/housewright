@@ -347,6 +347,7 @@ impl SyncClient {
                 kind: *kind,
                 contact: None,
                 reminders: None,
+                helper: false,
             };
             if store.get::<Member>(&inv.member)?.is_none() {
                 store.put(&member)?;

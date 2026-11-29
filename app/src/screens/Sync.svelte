@@ -10,6 +10,7 @@
     type Invitation,
     type PairState,
     type Role,
+    type Member,
     type SyncDevice,
     type SyncStatus,
   } from '../lib/api';
@@ -42,7 +43,11 @@
   // Adding a device or person.
   let adding = $state<'choose' | 'device' | 'person' | 'home_assistant' | null>(null);
   let personName = $state('');
-  let personRole = $state<Role>('member');
+  let personRole = $state<Role | 'helper'>('member');
+  // Members by id, for the "helps from afar" switch (D-314).
+  let members = $state<Record<string, Member>>({});
+  // A helper being invited: marked once they have joined.
+  let pendingHelper = $state<string | null>(null);
   let invite = $state<Invitation | null>(null);
   let pair = $state<PairState | null>(null);
   // The recovery key and a pairing code are kept out of screenshots (SH-8).
@@ -58,6 +63,8 @@
       if (status.enabled && !status.removed) {
         devices = await call('sync_devices').catch(() => null);
       }
+      const ms = await call('members').catch(() => []);
+      members = Object.fromEntries(ms.map((m) => [m.id, m]));
     } catch (e) {
       error = errorText(e);
     }
@@ -154,11 +161,14 @@
   }
 
   async function startInvite(who: 'device' | 'person' | 'home_assistant') {
+    pendingHelper = who === 'person' && personRole === 'helper' ? personName.trim() : null;
     error = null;
     try {
       invite = await call(
         'sync_invite',
-        who === 'person' ? { who, name: personName, role: personRole } : { who },
+        who === 'person'
+          ? { who, name: personName, role: personRole === 'helper' ? 'member' : personRole }
+          : { who },
       );
       pair = { state: 'waiting' };
       stopPolling();
@@ -191,6 +201,12 @@
       if (pair.state === 'done') {
         toast({ text: 'Added. The other device is getting everything now.' }, 5000);
         await load();
+        if (pendingHelper) {
+          const name = pendingHelper;
+          pendingHelper = null;
+          const m = Object.values(members).find((x) => x.name === name && x.role === 'member' && !x.helper);
+          if (m) await setHelper(m.id, true);
+        }
       }
     } catch (err) {
       error = errorText(err);
@@ -206,6 +222,15 @@
     pair = null;
     adding = null;
     personName = '';
+  }
+
+  async function setHelper(memberId: string, helper: boolean) {
+    try {
+      const m = await call('set_member_helper', { member_id: memberId, helper });
+      members = { ...members, [m.id]: m };
+    } catch (err) {
+      toast({ text: errorText(err) });
+    }
   }
 
   async function remove(d: SyncDevice) {
@@ -412,9 +437,20 @@
             <div>
               <strong>{d.name}</strong>{#if d.this_device} <span class="pill">this device</span>{/if}{#if d.home_assistant} <span class="pill">Home Assistant bridge</span>{/if}
               <p class="small muted">
-                {d.member_name} · {roleText[d.role] ?? d.role}
+                {d.member_name} · {members[d.member]?.helper ? 'Helper' : (roleText[d.role] ?? d.role)}
                 {#if d.last_seen} · last seen {when(d.last_seen)}{/if}
               </p>
+              {#if isOwner && !d.home_assistant && d.role === 'member' && members[d.member]}
+                <label class="check small">
+                  <input
+                    type="checkbox"
+                    checked={members[d.member].helper ?? false}
+                    onchange={(e) => setHelper(d.member, (e.currentTarget as HTMLInputElement).checked)}
+                    data-testid="helper-switch"
+                  />
+                  Helps from afar: told weekly about jobs left waiting
+                </label>
+              {/if}
             </div>
             {#if isOwner && !d.this_device}
               <button class="quiet" onclick={() => remove(d)} disabled={busy}>Remove</button>
@@ -445,7 +481,15 @@
               <select id="pr" bind:value={personRole}>
                 <option value="member">Member: sees and edits the whole plan</option>
                 <option value="limited">Limited: sees only tasks given to them</option>
+                <option value="helper">Helper: family who helps from afar</option>
               </select>
+              {#if personRole === 'helper'}
+                <p class="muted small">
+                  A member who sees the whole plan and can add tasks and contractors, and is told once a
+                  week about jobs that have been left waiting. They cannot add or remove people, or print
+                  the sealed volume with codes and accounts.
+                </p>
+              {/if}
               {#if personRole === 'limited'}
                 <p class="muted small">
                   “Limited” is about what the app shows them. Their device still holds the household's data, so

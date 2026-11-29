@@ -95,6 +95,7 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "set_member_helper",
     "attachments",
     "delete_attachment",
     "update_item",
@@ -493,6 +494,27 @@ impl Api {
                 let a: AnswerArgs = args(a)?;
                 ok(self.answer_suggestion(a)?)
             }
+            "set_member_helper" => {
+                // D-314: only an owner says who helps from afar.
+                let me = self.me()?;
+                if me.role != Role::Owner {
+                    return Err(ApiError::invalid(
+                        "only an owner can change this".to_string(),
+                    ));
+                }
+                let id = a.get("member_id").and_then(Value::as_str).unwrap_or("");
+                let helper = a.get("helper").and_then(Value::as_bool).unwrap_or(false);
+                let mut m: Member = self.store.fetch(id)?;
+                if !m.kind.is_person() || m.role != Role::Member {
+                    return Err(ApiError::invalid(
+                        "only a member can be a helper (not an owner, a limited member or Home Assistant)"
+                            .to_string(),
+                    ));
+                }
+                m.helper = helper;
+                self.store.put(&m)?;
+                ok(Self::member_dto(&m))
+            }
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,
                 None => match self.binder_call(other, a.clone()) {
@@ -712,6 +734,7 @@ impl Api {
             role: m.role,
             reminders: m.reminders.clone().unwrap_or_default(),
             is_person: m.kind.is_person(),
+            helper: m.helper,
         }
     }
 
