@@ -16,4 +16,13 @@ describe('format', () => {
     expect(dueText(card({ due: '2026-12-05', state: 'snoozed' }), t)).toBe('Moved to Dec 5');
     expect(shortDate('2027-01-03', t)).toBe('Jan 3, 2027');
   });
+  it('never calls a task late while its window is still open', () => {
+    const t = '2026-11-27';
+    // A seasonal task switched on mid-season: due Sep 1, window open to Dec 15.
+    expect(dueText(card({ due: '2026-09-01', state: 'due', overdue_after: '2026-12-15' }), t)).toBe(
+      'Due now · any time before Dec 15',
+    );
+    expect(dueText(card({ due: '2026-11-20', state: 'due', overdue_after: null }), t)).toBe('Due now');
+    expect(dueText(card({ due: '2026-09-01', state: 'overdue' }), t)).toBe('Was due Sep 1');
+  });
 });
