@@ -78,6 +78,7 @@
   let winDays = $state<Weekday[]>(prefs.maintenance_window?.days ?? ['saturday', 'sunday']);
   let winStart = $state(prefs.maintenance_window?.start.slice(0, 5) ?? '10:00');
   let winEnd = $state(prefs.maintenance_window?.end.slice(0, 5) ?? '12:00');
+  let digestOn = $state(prefs.weekly_digest !== false);
   let permission = $state<Permission>('unsupported');
   let planned = $state<number | null>(null);
 
@@ -94,6 +95,7 @@
         prefs: {
           quiet_hours: quietOn ? { start: quietStart, end: quietEnd } : null,
           maintenance_window: windowOn ? { days: winDays, start: winStart, end: winEnd } : null,
+          weekly_digest: digestOn ? null : false,
         },
       });
       if (app.status) app.status.me = m;
@@ -194,6 +196,11 @@
       </div>
       <p class="muted small">Reminders arrive at the start of this time, on the first of these days after a task is due.</p>
     {/if}
+    <label class="check"><input type="checkbox" bind:checked={digestOn} data-testid="digest-on" /> A weekly list of what's still waiting</label>
+    <p class="muted small">
+      Each task gets one reminder and at most one follow-up. After that it goes on this list, once a week
+      {windowOn && winDays.length ? 'on your usual day' : 'on Sunday'}, so nothing is forgotten and nothing nags.
+    </p>
     <button class="primary" type="submit">Save reminder times</button>
   </form>
 

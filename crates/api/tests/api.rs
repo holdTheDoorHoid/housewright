@@ -229,6 +229,58 @@ fn reminder_plan_respects_quiet_hours() {
 }
 
 #[test]
+fn a_weekly_digest_follows_up_once_a_tasks_own_reminders_run_out() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let title = call(&mut a, "today", Value::Null)["tasks"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    let digests: Vec<&Value> = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["task_id"].as_str().unwrap().starts_with("digest:"))
+        .collect();
+    assert!(!digests.is_empty(), "{plan:#}");
+    let d = digests[0];
+    assert_eq!(d["kind"], "notice");
+    assert_eq!(d["open"], "today");
+    assert!(d["body"].as_str().unwrap().contains(&title), "{d}");
+    // Its own due reminder comes first; the digest only after.
+    let first_own = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "due")
+        .map(|r| r["at_ms"].as_i64().unwrap());
+    if let Some(due_at) = first_own {
+        assert!(d["at_ms"].as_i64().unwrap() > due_at);
+    }
+
+    // Switched off, it is gone.
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"weekly_digest": false}}),
+    );
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 60}));
+    assert!(
+        !plan
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["task_id"].as_str().unwrap().starts_with("digest:"))
+    );
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

@@ -42,6 +42,8 @@ export interface MaintenanceWindow {
 export interface ReminderPrefs {
   quiet_hours?: TimeRange | null;
   maintenance_window?: MaintenanceWindow | null;
+  /** The weekly digest (P5); on unless false. */
+  weekly_digest?: boolean | null;
 }
 
 export interface ApiError {
