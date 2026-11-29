@@ -100,6 +100,24 @@ pub fn from_json(text: &str) -> Result<Export> {
     Ok(e)
 }
 
+/// The rows replaying a file's history should give, from the rows the file
+/// lists. A file written before households, members and properties became
+/// undeletable (review finding CO-1) may list one as deleted; replaying
+/// ignores that tombstone now, so expect it live (or absent, when only the
+/// tombstone ever touched it).
+fn expected_rows(kind: EntityKind, rows: &[RawEntity]) -> Vec<RawEntity> {
+    if kind.deletable() || kind.append_only() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|r| !(r.deleted && r.data.is_empty()))
+        .map(|r| RawEntity {
+            deleted: false,
+            ..r.clone()
+        })
+        .collect()
+}
+
 /// Import into an empty store. With an operation log, history is replayed
 /// exactly and the result is checked against the `entities` section. Without
 /// one, each entity is written as new operations authored by `as_member`.
@@ -138,9 +156,12 @@ pub fn import(store: &mut Store, e: &Export, as_member: Option<MemberId>) -> Res
         store.apply_remote_ops(&e.operations)?;
         let got = store.snapshot()?.entities;
         for kind in EntityKind::ALL {
-            let want = e.entities.get(&kind).map(Vec::as_slice).unwrap_or(&[]);
+            let want = expected_rows(
+                kind,
+                e.entities.get(&kind).map(Vec::as_slice).unwrap_or(&[]),
+            );
             let have = got.get(&kind).map(Vec::as_slice).unwrap_or(&[]);
-            if want != have {
+            if want.as_slice() != have {
                 return Err(Error::Import(format!(
                     "the operation log does not reproduce the {} entities in the file",
                     kind.as_str()

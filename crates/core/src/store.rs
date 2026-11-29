@@ -77,6 +77,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (8, migration_8),
     (9, migration_9),
     (10, migration_10),
+    (11, migration_11),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -204,6 +205,29 @@ fn migration_10(conn: &Connection) -> rusqlite::Result<()> {
         sql.push_str(&entity_table(kind));
     }
     conn.execute_batch(&sql)
+}
+
+/// Review finding CO-1: the household, members and properties can no
+/// longer be deleted ([`EntityKind::deletable`]); tombstones for them are
+/// logged and ignored. Bring a database that applied such a tombstone
+/// before the rule into the state the rule gives: the record is live again,
+/// and a row that only a tombstone ever touched (no field was ever written)
+/// is removed, as it would never have been created.
+fn migration_11(conn: &Connection) -> rusqlite::Result<()> {
+    for kind in [
+        EntityKind::Household,
+        EntityKind::Member,
+        EntityKind::Property,
+    ] {
+        let t = kind.as_str();
+        conn.execute_batch(&format!(
+            "DELETE FROM {t} WHERE deleted = 1 AND data = '{{}}' AND NOT EXISTS (
+                 SELECT 1 FROM field_clock f WHERE f.kind = '{t}' AND f.entity_id = {t}.id
+             );
+             UPDATE {t} SET deleted = 0 WHERE deleted = 1;"
+        ))?;
+    }
+    Ok(())
 }
 
 /// How far an operation's clock may be ahead of the reference time (the
@@ -485,10 +509,14 @@ impl Store {
     /// Delete (tombstone) an entity. Completions and snoozes cannot be deleted.
     pub fn delete(&mut self, kind: EntityKind, id: &str) -> Result<()> {
         if !kind.deletable() {
-            return Err(Error::Invalid(format!(
-                "{} records are never deleted; void them with a later record",
-                kind.as_str()
-            )));
+            return Err(Error::Invalid(if kind.append_only() {
+                format!(
+                    "{} records are never deleted; void them with a later record",
+                    kind.as_str()
+                )
+            } else {
+                format!("the {} cannot be deleted", kind.as_str())
+            }));
         }
         if self.raw(kind, id)?.is_none() {
             return Err(Error::NotFound(format!("{} {id}", kind.as_str())));
@@ -799,10 +827,12 @@ impl Store {
     }
 
     /// A live (not deleted) entity. Rows that are still incomplete (some of
-    /// their field ops have not arrived yet) read as absent.
+    /// their field ops have not arrived yet) read as absent, except the
+    /// household, members and properties, which read leniently (see
+    /// [`decode`]).
     pub fn get<E: Entity>(&self, id: &str) -> Result<Option<E>> {
         match self.raw(E::KIND, id)? {
-            Some(r) if !r.deleted => Ok(serde_json::from_value(Value::Object(r.data)).ok()),
+            Some(r) if !r.deleted => Ok(decode(&r.id, r.data)),
             _ => Ok(None),
         }
     }
@@ -817,7 +847,7 @@ impl Store {
     pub fn list<E: Entity>(&self) -> Result<Vec<E>> {
         self.query(
             &format!(
-                "SELECT data FROM {} WHERE deleted = 0 ORDER BY id",
+                "SELECT id, data FROM {} WHERE deleted = 0 ORDER BY id",
                 E::KIND.as_str()
             ),
             [],
@@ -831,7 +861,7 @@ impl Store {
         }
         self.query(
             &format!(
-                "SELECT data FROM {} WHERE deleted = 0 AND json_extract(data, '$.{field}') = ?1 ORDER BY id",
+                "SELECT id, data FROM {} WHERE deleted = 0 AND json_extract(data, '$.{field}') = ?1 ORDER BY id",
                 E::KIND.as_str()
             ),
             [value],
@@ -840,14 +870,26 @@ impl Store {
 
     fn query<E: Entity, P: rusqlite::Params>(&self, sql: &str, p: P) -> Result<Vec<E>> {
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map(p, |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(p, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for row in rows {
-            if let Ok(e) = serde_json::from_str(&row?) {
+            let (id, data) = row?;
+            if let Ok(data) = serde_json::from_str::<Map<String, Value>>(&data)
+                && let Some(e) = decode(&id, data)
+            {
                 out.push(e);
             }
         }
         Ok(out)
+    }
+
+    /// The merge-order key of the earliest operation on one entity.
+    pub fn first_op_key(&self, kind: EntityKind, id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(order_key) FROM ops WHERE kind = ?1 AND entity_id = ?2",
+            params![kind.as_str(), id],
+            |r| r.get(0),
+        )?)
     }
 
     /// Every op, in merge order.
@@ -909,6 +951,60 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Snapshot { entities, clocks })
+    }
+}
+
+/// Decode a stored row. A row that does not decode reads as absent (it is
+/// incomplete, or written by a newer or faulty device), except for the
+/// kinds every screen needs ([`EntityKind::read_leniently`]: the household,
+/// members and properties). Those start from safe defaults and keep every
+/// stored field that still decodes, so one wrong-typed field from another
+/// device cannot make the household, a member or a property vanish and stop
+/// the app (review finding CO-1). The result depends only on the row, so
+/// every device reads the same thing.
+fn decode<E: Entity>(id: &str, data: Map<String, Value>) -> Option<E> {
+    if !E::KIND.read_leniently() || data.is_empty() {
+        return serde_json::from_value(Value::Object(data)).ok();
+    }
+    if let Ok(e) = serde_json::from_value(Value::Object(data.clone())) {
+        return Some(e);
+    }
+    let mut base = lenient_defaults(E::KIND, id)?;
+    serde_json::from_value::<E>(Value::Object(base.clone())).ok()?;
+    for (k, v) in data {
+        if k == "id" {
+            continue;
+        }
+        let mut trial = base.clone();
+        trial.insert(k, v);
+        if serde_json::from_value::<E>(Value::Object(trial.clone())).is_ok() {
+            base = trial;
+        }
+    }
+    serde_json::from_value(Value::Object(base)).ok()
+}
+
+/// The defaults a leniently read record starts from. A member whose role
+/// cannot be read is shown as a limited member: never more than they were
+/// given. A time zone that is not a real one is handled where it is used
+/// (UTC, [`crate::repo::zone_or_utc`]).
+fn lenient_defaults(kind: EntityKind, id: &str) -> Option<Map<String, Value>> {
+    let v = match kind {
+        EntityKind::Household => serde_json::json!({
+            "id": id, "name": "Household", "time_zone": "UTC"
+        }),
+        EntityKind::Member => serde_json::json!({
+            "id": id, "name": "Member", "role": "limited"
+        }),
+        EntityKind::Property => serde_json::json!({
+            "id": id, "name": "Home", "time_zone": "UTC",
+            "climate": serde_json::to_value(crate::schedule::Climate::default()).ok()?
+        }),
+        _ => return None,
+    };
+    match v {
+        Value::Object(m) => Some(m),
+        _ => None,
     }
 }
 

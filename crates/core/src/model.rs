@@ -255,6 +255,12 @@ impl EntityKind {
 
     /// Whether a tombstone may hide this kind. Completions are never deleted;
     /// a mistaken one is voided by a later completion record instead.
+    ///
+    /// The household, its members and its properties are never deleted
+    /// either: the app has no command that deletes them, and every screen
+    /// needs them, so a tombstone for one (from a faulty or hostile device)
+    /// would stop the app working for everyone. The rule depends only on
+    /// the operation's kind, so every device ignores the same tombstones.
     pub fn deletable(self) -> bool {
         !matches!(
             self,
@@ -264,6 +270,20 @@ impl EntityKind {
                 | EntityKind::CompletionDetail
                 | EntityKind::BinderPrint
                 | EntityKind::LinkReply
+                | EntityKind::Household
+                | EntityKind::Member
+                | EntityKind::Property
+        )
+    }
+
+    /// The kinds every screen depends on, read leniently: a record of one
+    /// of these whose fields no longer decode (a wrong type from a faulty
+    /// or newer device) reads with defaults for the bad fields instead of
+    /// disappearing (see [`crate::store::Store::get`]).
+    pub fn read_leniently(self) -> bool {
+        matches!(
+            self,
+            EntityKind::Household | EntityKind::Member | EntityKind::Property
         )
     }
 }
