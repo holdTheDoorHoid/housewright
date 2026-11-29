@@ -230,13 +230,18 @@ primitive is home-made. Versions as locked on 2026-11-28:
 |---|---|---|
 | `ed25519-dalek` | 3.0.0 | Ed25519 signatures (`verify_strict` everywhere) |
 | `hpke` (rust-hpke) | 0.15.2 | RFC 9180 HPKE, base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305 |
-| `x25519-dalek` / `curve25519-dalek` | 3.0.0 / 5.0.0 | inside `hpke` and `ed25519-dalek` |
+| `x25519-dalek` / `curve25519-dalek` | 3.0.0 / 5.1.0 | inside `hpke` and `ed25519-dalek` |
 | `chacha20poly1305` | 0.11.0 | XChaCha20-Poly1305 |
 | `hkdf` | 0.13.0 | HKDF-SHA256 |
 | `hmac` | 0.13.0 | HMAC-SHA256 |
 | `sha2` | 0.11.2 | SHA-256 |
 | `zeroize` | 1.9 | wiping secrets from memory |
 | `getrandom` | 0.4.3 | the operating system's random number generator (Web Crypto `getRandomValues` in the browser) |
+
+`curve25519-dalek` was raised from 5.0.0 to 5.1.0 on 2026-11-29, the day
+RUSTSEC-2026-0620 was published: wrong results from one optional
+processor-specific code path (AVX-512), which no Housewright build switched
+on. The dependency checks in CI caught it within hours of publication.
 
 Earlier versions of the dalek crates and of `chacha20poly1305` were audited
 (Quarkslab 2019 for curve25519-dalek/ed25519-dalek; NCC Group 2020 for the
