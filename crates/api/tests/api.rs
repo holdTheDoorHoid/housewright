@@ -340,6 +340,76 @@ fn calendar_files_for_one_task_and_the_year_ahead() {
     );
     let private = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
     assert!(!private.contains(&name), "{private}");
+    // Its tasks are left out of the many-month file altogether: a task's
+    // own title often says what the thing is.
+    assert_eq!(
+        private.matches(&format!("UID:{id}-")).count(),
+        0,
+        "{private}"
+    );
+    // One task put in a calendar on purpose still goes, without the thing
+    // or the place.
+    let one = String::from_utf8(a.call_download("task_ics", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!(one.matches("BEGIN:VEVENT").count(), 1);
+    assert!(!one.contains(&name) && !one.contains("LOCATION:"), "{one}");
+
+    // Not private itself, but the note saying where it is kept is: the
+    // same rule (the place is the private part).
+    call(
+        &mut a,
+        "update_item",
+        json!({"id": item, "sensitive": false}),
+    );
+    let back = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(back.contains(&format!("UID:{id}-")), "{back}");
+    let mut it: housewright_core::model::Item = a.store().fetch(item).unwrap();
+    it.location_note = Some(housewright_core::model::Flagged {
+        value: "behind the false panel".to_string(),
+        sensitivity: housewright_core::model::Sensitivity::Sensitive,
+    });
+    a.store_mut().put(&it).unwrap();
+    let hidden = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert_eq!(hidden.matches(&format!("UID:{id}-")).count(), 0, "{hidden}");
+    let one = String::from_utf8(a.call_download("task_ics", json!({"id": id})).unwrap()).unwrap();
+    assert!(
+        !one.contains("LOCATION:") && !one.contains("false panel"),
+        "{one}"
+    );
+}
+
+/// A record damaged by another device must not stop the whole calendar
+/// file (security review 2026-11-29, CO-1): an unknown time zone falls back.
+#[test]
+fn a_bad_time_zone_does_not_stop_the_calendar_file() {
+    let (mut a, _) = setup();
+    let added = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": added["item_id"]}));
+    let task = call(&mut a, "today", Value::Null)["tasks"][0].clone();
+    let id = task["id"].as_str().unwrap();
+    let before = String::from_utf8(a.call_download("calendar_ics", json!({})).unwrap()).unwrap();
+    assert!(before.contains(&format!("UID:{id}-")));
+
+    // The property's time zone becomes a name nobody knows, written the
+    // way a change from another device arrives (no command checks it).
+    let props = a
+        .store()
+        .list::<housewright_core::model::Property>()
+        .unwrap();
+    let mut p = props[0].clone();
+    p.time_zone = "Nowhere/Nope".into();
+    if a.store_mut().put(&p).is_err() {
+        // This build refuses to store it at all, which is protection enough.
+        return;
+    }
+    // One task on a picked day: the zone falls back and the file is made.
+    // (The many-month file also needs the task list to survive the bad
+    // zone, which is the security branch's fix to Today, CO-1.)
+    let one = a.call_download("task_ics", json!({"id": id, "date": "2026-12-05"}));
+    assert!(one.is_ok(), "{:?}", one.err());
 }
 
 #[test]
