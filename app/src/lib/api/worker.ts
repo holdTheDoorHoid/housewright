@@ -15,6 +15,7 @@ import init, {
   has_ocr,
 } from '../../../../web/pkg/housewright_web.js';
 import type { FromWorker, ToWorker } from './protocol';
+import { MAX_SYNC_ANSWER } from '../limited';
 import { guardedRunner, isTrap } from './worker-guard';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -42,6 +43,10 @@ declare const self: DedicatedWorkerGlobalScope;
     throw String((e as Error)?.message ?? e);
   }
   if (x.status === 0) throw 'no answer from the server';
+  // A synchronous request cannot be stopped part way, so this is checked
+  // as soon as it arrives, before the bytes are copied or given to the core.
+  const got = (x.response as ArrayBuffer | null)?.byteLength ?? 0;
+  if (got > MAX_SYNC_ANSWER) throw 'the server sent more than expected';
   return {
     status: x.status,
     headers: x.getAllResponseHeaders(),

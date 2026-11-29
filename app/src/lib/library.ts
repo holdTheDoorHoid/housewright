@@ -6,6 +6,7 @@
 // requests are the same for everyone: no cookies, no referrer, nothing
 // about the home. The core checks the file's size and checksum against the
 // release note and runs every library check before using it (D-148).
+import { readLimited, readLimitedText, MAX_LIBRARY_BUNDLE, MAX_LIBRARY_MANIFEST } from './limited';
 import { call, currentBackend, upload, type LibraryStatus, type ManualSource } from './api';
 
 const NO_STORE: RequestInit = {
@@ -31,12 +32,12 @@ export async function checkLibrary(): Promise<UpdateResult> {
     return { status, updated: false, message: 'No library updates have been published yet.' };
   }
   if (!res.ok) throw new Error(`The library site answered ${res.status}. Try again later.`);
-  const manifest = await res.text();
+  const manifest = await readLimitedText(res, MAX_LIBRARY_MANIFEST);
   const c = await call('library_check', { manifest });
   if (!c.newer || !c.bundle_url) return { status: await call('library'), updated: false, message: c.message };
   const b = await fetch(c.bundle_url, NO_STORE);
   if (!b.ok) throw new Error(`The library site answered ${b.status}. Try again later.`);
-  const bytes = new Uint8Array(await b.arrayBuffer());
+  const bytes = await readLimited(b, MAX_LIBRARY_BUNDLE);
   status = await upload('library_import', { manifest }, bytes);
   return { status, updated: true, message: `The appliance library is now version ${status.version}.` };
 }
