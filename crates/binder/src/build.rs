@@ -264,9 +264,25 @@ fn emergency_section(c: &Ctx<'_>) -> Section {
 /// Life-safety text is never cut short: paper cannot be expanded, and
 /// "painted bl…" is no help with water on the floor. A crowded page
 /// carries on overleaf instead (see `hw-emergency`).
+///
+/// One bound remains, far above anything a person writes here: the text
+/// comes from the household's shared records, and another device could
+/// write a whole book into one entry and turn the emergency page into
+/// hundreds of sheets (security review of this branch, 2026-11-29). Past
+/// [`EMERGENCY_ENTRY_MAX`] characters an entry ends with a pointer to the
+/// full text, which is still in the binder's own sections.
 fn clip(s: &str, _max: usize) -> String {
-    s.to_string()
+    if s.chars().count() <= EMERGENCY_ENTRY_MAX {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(EMERGENCY_ENTRY_MAX).collect();
+    t.push_str("… (the rest is further on in this binder)");
+    t
 }
+
+/// The longest one entry on the emergency page may be: about 150 words,
+/// several times the longest real shutoff or contact note.
+const EMERGENCY_ENTRY_MAX: usize = 1000;
 
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
@@ -1205,4 +1221,27 @@ pub fn sealed_volume(d: &HouseData, edition: Edition, opts: Options) -> Option<D
         title,
         sections: vec![cover, recovery, codes, accounts, private],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_text_is_whole_unless_it_is_a_book() {
+        // Far longer than the old cut-off of 60 to 140 characters: kept whole.
+        let long =
+            "Main water shutoff: ".to_string() + &"turn the red lever a quarter turn. ".repeat(12);
+        assert!(long.chars().count() > 400);
+        assert_eq!(clip(&long, 80), long);
+        // A whole book in one entry ends with a pointer, not hundreds of pages.
+        let book = "é".repeat(50_000);
+        let cut = clip(&book, 80);
+        assert!(
+            cut.chars().count() < EMERGENCY_ENTRY_MAX + 60,
+            "{}",
+            cut.chars().count()
+        );
+        assert!(cut.ends_with("(the rest is further on in this binder)"));
+    }
 }
