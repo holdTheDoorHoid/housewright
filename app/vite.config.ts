@@ -30,10 +30,39 @@ function ocrModels(): Plugin {
   };
 }
 
+// The web build's Content Security Policy (security review H1): only this
+// origin's scripts (plus WebAssembly), no inline script, no plugins, no
+// forms or <base> elsewhere. Sync servers are reached over https (or http
+// to this computer in development). Tauri has its own CSP in
+// src-tauri/tauri.conf.json, so this is added only to the web build.
+const WEB_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",
+  "img-src 'self' data: blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+function webCsp(): Plugin {
+  return {
+    name: 'housewright-web-csp',
+    transformIndexHtml(html) {
+      return html.replace(
+        '<meta charset="UTF-8" />',
+        `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${WEB_CSP}" />`,
+      );
+    },
+  };
+}
+
 // Modes: default = Tauri (native core through invoke); `web` = the core as
 // WebAssembly in a worker with SQLite on OPFS; `test` = vitest with a fake.
 export default defineConfig(({ mode }) => ({
-  plugins: mode === 'web' ? [svelte(), ocrModels()] : [svelte()],
+  plugins: mode === 'web' ? [svelte(), ocrModels(), webCsp()] : [svelte()],
   define: {
     __BACKEND__: JSON.stringify(mode === 'web' ? 'wasm' : mode === 'test' ? 'test' : 'tauri'),
   },

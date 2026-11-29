@@ -82,6 +82,9 @@ enum Cmd {
     PageRelease {
         #[arg(long)]
         sign_key: Option<PathBuf>,
+        /// The release number to sign (monotonic; defaults to this build's).
+        #[arg(long)]
+        release: Option<u64>,
     },
     /// Make a new offline release key (32 random bytes) and print its
     /// public half, to compile into the app.
@@ -104,7 +107,7 @@ enum Cmd {
 fn run_cmd(cmd: Cmd, data_dir: &std::path::Path) -> Result<(), String> {
     use housewright_crypto::page::{PageManifest, PageRelease};
     match cmd {
-        Cmd::PageRelease { sign_key } => {
+        Cmd::PageRelease { sign_key, release } => {
             let m = PageManifest::current();
             let r = match sign_key {
                 Some(p) => {
@@ -112,7 +115,11 @@ fn run_cmd(cmd: Cmd, data_dir: &std::path::Path) -> Result<(), String> {
                     let seed: [u8; 32] = b
                         .try_into()
                         .map_err(|_| "the release key must be 32 bytes".to_string())?;
-                    PageRelease::sign(m, &seed)
+                    PageRelease::sign(
+                        m,
+                        release.unwrap_or(housewright_crypto::page::PAGE_RELEASE),
+                        &seed,
+                    )
                 }
                 None => PageRelease::unsigned(m),
             };
@@ -132,7 +139,7 @@ fn run_cmd(cmd: Cmd, data_dir: &std::path::Path) -> Result<(), String> {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600));
             }
-            let r = PageRelease::sign(PageManifest::current(), &seed);
+            let r = PageRelease::sign(PageManifest::current(), 0, &seed);
             println!("{}", r.key.unwrap_or_default());
         }
         Cmd::Snapshot { out } => housewright_server::snapshot(data_dir, &out)?,

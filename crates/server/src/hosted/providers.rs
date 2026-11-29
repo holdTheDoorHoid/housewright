@@ -90,18 +90,24 @@ pub struct BillingEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BillingKind {
     Subscription {
-        household: String,
+        /// What the event's custom data says (only a hint, review M2).
+        household: Option<String>,
         subscription: String,
+        /// The transaction that created it (Paddle's `transaction_id`).
+        transaction: Option<String>,
         customer: Option<String>,
-        /// `active`, `past_due`, `ended` (cancelled or paused).
+        /// `active`, `past_due`, `trialing`, `ended` (cancelled or paused).
         status: String,
+        /// `month` or `year` when the items hold exactly one plan price;
+        /// `None` when they hold none (or several): not a plan.
         period: Option<String>,
         blocks: u32,
         /// Set when a cancellation is scheduled for the end of the period.
         ends_ms: Option<u64>,
     },
     Purchase {
-        household: String,
+        /// The transaction (matched against the server's own checkouts).
+        transaction: String,
         /// `texts` or `labels`.
         what: String,
         quantity: u32,
@@ -119,9 +125,21 @@ pub enum WebhookError {
     Malformed(String),
 }
 
+/// A checkout made by the server: where to send the person, and the
+/// reference the payment service will name in its events (review M2).
+pub struct Checkout {
+    pub url: String,
+    pub reference: String,
+}
+
 pub trait Billing: Send + Sync {
-    /// An address for the checkout page.
-    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<String, String>;
+    /// Create a checkout (server-side, so the server records its own
+    /// reference before anyone pays).
+    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<Checkout, String>;
+    /// The payment service's own word on a subscription's status
+    /// (`active`, `past_due`, `canceled`, `paused`, ...), for when the
+    /// server's record may be stale (review L3).
+    fn subscription_status(&self, subscription: &str) -> Result<String, String>;
     /// An address for the customer's own billing page (cards, invoices).
     fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String>;
     /// Cancel at the end of the period, or now (account deletion).
@@ -162,6 +180,9 @@ pub struct OutboxItem {
     /// For push and label reading: the bytes sent, and their hash.
     pub bytes: usize,
     pub sha256: String,
+    /// For a checkout: the server-made reference (Paddle's transaction id).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reference: String,
 }
 
 /// What the fake providers would have sent.
@@ -215,6 +236,7 @@ fn item(kind: &str, to: &str, subject: &str, text: &str, bytes: &[u8]) -> Outbox
         text: text.into(),
         bytes: bytes.len(),
         sha256: housewright_crypto::encoding::hex(&housewright_crypto::primitives::sha256(bytes)),
+        reference: String::new(),
     }
 }
 
@@ -282,14 +304,28 @@ pub struct FakeBilling {
 }
 
 impl Billing for FakeBilling {
-    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<String, String> {
-        self.outbox
-            .push(item("billing", p.household, "checkout", p.what, &[]));
-        Ok(format!(
-            "{}/a/test-checkout#{}",
-            self.public_url.trim_end_matches('/'),
-            p.what
-        ))
+    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<Checkout, String> {
+        let reference = format!("txn_test_{}", super::random_hex::<12>());
+        let mut it = item("billing", p.household, "checkout", p.what, &[]);
+        it.reference = reference.clone();
+        self.outbox.push(it);
+        Ok(Checkout {
+            url: format!(
+                "{}/a/test-checkout#{}",
+                self.public_url.trim_end_matches('/'),
+                p.what
+            ),
+            reference,
+        })
+    }
+    /// Test subscriptions named `sub_gone...` have already ended at the
+    /// payment service (and refuse to be cancelled), to test stale state.
+    fn subscription_status(&self, subscription: &str) -> Result<String, String> {
+        Ok(if subscription.starts_with("sub_gone") {
+            "canceled".into()
+        } else {
+            "active".into()
+        })
     }
     fn portal(&self, customer: &str, _s: Option<&str>) -> Result<String, String> {
         self.outbox
@@ -300,6 +336,9 @@ impl Billing for FakeBilling {
         ))
     }
     fn cancel(&self, subscription: &str, now: bool) -> Result<(), String> {
+        if subscription.starts_with("sub_gone") {
+            return Err("Paddle answered HTTP 400".into());
+        }
         self.outbox.push(item(
             "billing",
             subscription,
@@ -451,16 +490,12 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
         })
         .unwrap_or_default();
     let kind = if kind.starts_with("subscription.") {
-        let Some(household) = household else {
-            return Ok(BillingEvent {
-                id,
-                occurred_ms,
-                kind: BillingKind::Ignored,
-            });
-        };
         let status = match d["status"].as_str().unwrap_or("") {
-            "active" | "trialing" => "active",
+            "active" => "active",
             "past_due" => "past_due",
+            // A Paddle trial is not a payment (review M2); hosting's own
+            // trial needs no card, so none is configured in Paddle.
+            "trialing" => "trialing",
             "canceled" | "paused" => "ended",
             other => {
                 return Err(WebhookError::Malformed(format!(
@@ -468,16 +503,24 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
                 )));
             }
         };
-        let blocks = items
-            .iter()
-            .filter(|(p, _)| !p.is_empty() && (*p == prices.block_month || *p == prices.block_year))
-            .map(|(_, q)| *q)
-            .sum();
-        let period = match d["billing_cycle"]["interval"].as_str() {
-            Some("month") => Some("month".to_string()),
-            Some("year") => Some("year".to_string()),
+        let is = |p: &str, want: &str| !want.is_empty() && p == want;
+        let months = items.iter().filter(|(p, _)| is(p, &prices.month)).count();
+        let years = items.iter().filter(|(p, _)| is(p, &prices.year)).count();
+        // Exactly one plan price, or it is not a hosting plan (review M2).
+        let period = match (months, years) {
+            (1, 0) => Some("month".to_string()),
+            (0, 1) => Some("year".to_string()),
             _ => None,
         };
+        let block_price = match period.as_deref() {
+            Some("year") => &prices.block_year,
+            _ => &prices.block_month,
+        };
+        let blocks = items
+            .iter()
+            .filter(|(p, _)| is(p, block_price))
+            .map(|(_, q)| *q)
+            .sum();
         let ends_ms = if d["scheduled_change"]["action"].as_str() == Some("cancel") {
             rfc3339_ms(&d["scheduled_change"]["effective_at"])
         } else {
@@ -486,6 +529,7 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
         BillingKind::Subscription {
             household,
             subscription: d["id"].as_str().unwrap_or("").to_string(),
+            transaction: d["transaction_id"].as_str().map(str::to_string),
             customer: d["customer_id"].as_str().map(str::to_string),
             status: status.into(),
             period,
@@ -493,29 +537,24 @@ pub fn paddle_event(body: &[u8], prices: &PaddlePrices) -> Result<BillingEvent, 
             ends_ms,
         }
     } else if kind == "transaction.completed" {
-        match household {
-            Some(household) => {
-                let mut what = None;
-                let mut quantity = 0;
-                for (p, q) in &items {
-                    if !p.is_empty() && *p == prices.texts {
-                        what = Some("texts");
-                        quantity += q;
-                    } else if !p.is_empty() && *p == prices.labels {
-                        what = Some("labels");
-                        quantity += q;
-                    }
-                }
-                match what {
-                    Some(w) => BillingKind::Purchase {
-                        household,
-                        what: w.into(),
-                        quantity,
-                    },
-                    None => BillingKind::Ignored,
-                }
+        let mut what = None;
+        let mut quantity = 0;
+        for (p, q) in &items {
+            if !p.is_empty() && *p == prices.texts {
+                what = Some("texts");
+                quantity += q;
+            } else if !p.is_empty() && *p == prices.labels {
+                what = Some("labels");
+                quantity += q;
             }
-            None => BillingKind::Ignored,
+        }
+        match (what, d["id"].as_str()) {
+            (Some(w), Some(t)) => BillingKind::Purchase {
+                transaction: t.to_string(),
+                what: w.into(),
+                quantity,
+            },
+            _ => BillingKind::Ignored,
         }
     } else {
         BillingKind::Ignored
@@ -606,7 +645,7 @@ impl Paddle {
 }
 
 impl Billing for Paddle {
-    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<String, String> {
+    fn checkout(&self, p: &CheckoutParams<'_>) -> Result<Checkout, String> {
         let price = match p.what {
             "month" => &self.prices.month,
             "year" => &self.prices.year,
@@ -624,10 +663,35 @@ impl Billing for Paddle {
         }
         let _ = p.email; // Paddle's checkout asks for the e-mail itself.
         let v = self.call("POST", "/transactions", body)?;
-        v["data"]["checkout"]["url"]
+        let url = v["data"]["checkout"]["url"]
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| "Paddle gave no checkout address (set a default payment link)".into())
+            .ok_or_else(|| {
+                "Paddle gave no checkout address (set a default payment link)".to_string()
+            })?;
+        let reference = v["data"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Paddle gave no transaction id".to_string())?;
+        Ok(Checkout { url, reference })
+    }
+    fn subscription_status(&self, subscription: &str) -> Result<String, String> {
+        let (status, b) = send(
+            &self.agent,
+            "GET",
+            &format!("{}/subscriptions/{subscription}", self.base),
+            &[("authorization", format!("Bearer {}", self.key))],
+            None,
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(format!("Paddle answered HTTP {status}"));
+        }
+        let v: Value = serde_json::from_slice(&b)
+            .map_err(|_| "Paddle sent something unexpected".to_string())?;
+        v["data"]["status"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Paddle gave no status".into())
     }
     fn portal(&self, customer: &str, subscription: Option<&str>) -> Result<String, String> {
         let body = match subscription {
@@ -823,7 +887,15 @@ pub struct WebPush {
 impl WebPush {
     pub fn new(vapid: Arc<Vapid>, contact: &str) -> Self {
         WebPush {
-            agent: agent(20),
+            // No redirects: a push service never needs one, and following
+            // them would let an endpoint send the server elsewhere (M1).
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(std::time::Duration::from_secs(20)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .user_agent("Housewright hosted server")
+                .build()
+                .new_agent(),
             vapid,
             contact: contact.into(),
         }
@@ -1109,7 +1181,7 @@ mod tests {
                 ends_ms,
                 ..
             } => {
-                assert_eq!(household, "h1");
+                assert_eq!(household.as_deref(), Some("h1"));
                 assert_eq!(status, "active");
                 assert_eq!(period.as_deref(), Some("year"));
                 assert_eq!(blocks, 2);
@@ -1117,8 +1189,29 @@ mod tests {
             }
             k => panic!("{k:?}"),
         }
+        // Review M2: no plan price (a block alone), or two, is not a plan.
+        for items in [
+            json!([{"price": {"id": "pri_bm"}, "quantity": 1}]),
+            json!([{"price": {"id": "pri_m"}}, {"price": {"id": "pri_y"}}]),
+        ] {
+            let mut v = sub.clone();
+            v["data"]["items"] = items;
+            match paddle_event(v.to_string().as_bytes(), &prices)
+                .unwrap()
+                .kind
+            {
+                BillingKind::Subscription { period, .. } => assert_eq!(period, None),
+                k => panic!("{k:?}"),
+            }
+        }
+        let mut t = sub.clone();
+        t["data"]["status"] = json!("trialing");
+        assert!(matches!(
+            paddle_event(t.to_string().as_bytes(), &prices).unwrap().kind,
+            BillingKind::Subscription { ref status, .. } if status == "trialing"
+        ));
         let tx = json!({"event_id": "evt_b", "event_type": "transaction.completed",
-            "data": {"custom_data": {"household": "h1"}, "items": [{"price": {"id": "pri_t"}, "quantity": 1}]}});
+            "data": {"id": "txn_1", "custom_data": {"household": "h1"}, "items": [{"price": {"id": "pri_t"}, "quantity": 1}]}});
         assert!(matches!(
             paddle_event(tx.to_string().as_bytes(), &prices).unwrap().kind,
             BillingKind::Purchase { ref what, quantity: 1, .. } if what == "texts"

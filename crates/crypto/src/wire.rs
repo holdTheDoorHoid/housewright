@@ -416,8 +416,8 @@ pub struct SigninStarted {
     pub signin: String,
     /// Kept by the app; needed to poll or to type the code.
     pub poll_secret: String,
-    /// A number the e-mailed page shows too, so the person confirms the
-    /// sign-in that this device asked for.
+    /// A number to show on this device; the person types it on the page
+    /// the e-mail opens, which proves the sign-in is theirs (D-225).
     pub match_number: String,
     pub expires_ms: u64,
 }
@@ -440,15 +440,25 @@ pub struct SigninState {
     pub session: Option<String>,
 }
 
-/// `POST /v1/account/signin/look` and `/signin/confirm`, from the page the
+/// `POST /v1/account/signin/look` and `/signin/cancel`, from the page the
 /// e-mail opens.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SigninToken {
     pub token: String,
 }
 
+/// The link is still waiting (the number to type is on the device that
+/// asked; it is never shown by the server to the e-mail's reader).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SigninLook {
+    pub pending: bool,
+}
+
+/// `POST /v1/account/signin/confirm`: the token and the number the person
+/// typed from their device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigninConfirm {
+    pub token: String,
     pub match_number: String,
 }
 

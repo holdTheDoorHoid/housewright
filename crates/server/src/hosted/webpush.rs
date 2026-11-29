@@ -81,12 +81,9 @@ impl Vapid {
 }
 
 fn url_origin(endpoint: &str) -> Option<String> {
-    let rest = endpoint.strip_prefix("https://")?;
-    let host = rest.split('/').next()?;
-    if host.is_empty() {
-        return None;
-    }
-    Some(format!("https://{host}"))
+    // The parsed origin (review M1), never a split of the text.
+    let u = url::Url::parse(endpoint).ok()?;
+    (u.scheme() == "https" && u.host_str().is_some()).then(|| u.origin().ascii_serialization())
 }
 
 fn random_secret() -> Result<SecretKey, String> {

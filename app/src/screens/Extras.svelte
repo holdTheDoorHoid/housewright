@@ -213,6 +213,8 @@
           {#if ex.owner}
             <p><button class="quiet" onclick={() => switchOff(d)}>Turn off for the household</button></p>
           {/if}
+        {:else if (d.extra === 'text_reminders' || d.extra === 'ai_labels') && !ex.paid}
+          <p class="small muted" data-testid="paid-only">Comes with a paid plan. The free trial has e-mail and push reminders.</p>
         {:else if ex.owner}
           <button onclick={() => (reading = d)}>What it shares, and switch on…</button>
         {:else}

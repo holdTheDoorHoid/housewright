@@ -27,39 +27,55 @@ async function start() {
     return;
   }
   try {
-    const { match_number } = await post('../v1/account/signin/look', { token });
-    say('Your device should be showing this number:');
-    const n = document.createElement('p');
-    n.className = 'number';
-    n.textContent = match_number;
-    const q = document.createElement('p');
-    q.textContent = 'Only sign in if it matches the number on your device. If you did not ask to sign in, close this page; nothing happens.';
+    await post('../v1/account/signin/look', { token });
+    // The number is on the device that asked, never in the e-mail or on
+    // this page: typing it proves this sign-in is yours (D-225).
+    say('Type the four-digit number your Housewright app is showing.');
+    const form = document.createElement('form');
+    const label = document.createElement('label');
+    label.htmlFor = 'num';
+    label.textContent = 'Number shown in the app';
+    const input = document.createElement('input');
+    input.id = 'num';
+    input.inputMode = 'numeric';
+    input.autocomplete = 'off';
+    input.maxLength = 4;
     const yes = document.createElement('button');
-    yes.textContent = 'Yes, sign me in';
+    yes.type = 'submit';
+    yes.textContent = 'Sign me in';
     const no = document.createElement('button');
-    no.textContent = 'No, this was not me';
+    no.type = 'button';
     no.className = 'secondary';
-    yes.addEventListener('click', async () => {
+    no.textContent = 'This was not me';
+    const help = document.createElement('p');
+    help.textContent = 'If no app of yours is showing a number, you did not ask to sign in: choose "This was not me" and the link stops working.';
+    form.append(label, input, yes, no);
+    const done = (text) => {
+      form.remove();
+      help.remove();
+      say(text);
+    };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
       yes.disabled = no.disabled = true;
       try {
-        await post('../v1/account/signin/confirm', { token });
-        n.remove();
-        q.remove();
-        yes.remove();
-        no.remove();
-        say('Signed in. Go back to the Housewright app; it carries on by itself. You can close this page.');
-      } catch (e) {
-        say(e.message);
+        await post('../v1/account/signin/confirm', { token, match_number: input.value });
+        done('Signed in. Go back to the Housewright app; it carries on by itself. You can close this page.');
+      } catch (err) {
+        say(err.message);
+        yes.disabled = no.disabled = false;
       }
     });
-    no.addEventListener('click', () => {
-      n.remove();
-      q.remove();
-      yes.remove();
-      no.remove();
-      say('Nothing was done. The link stops working in 15 minutes.');
+    no.addEventListener('click', async () => {
+      yes.disabled = no.disabled = true;
+      try {
+        await post('../v1/account/signin/cancel', { token });
+      } catch {
+        /* already gone */
+      }
+      done('Thank you. This link no longer works, and nobody was signed in.');
     });
-    main.append(n, q, yes, no);
+    main.append(form, help);
   } catch (e) {
     say(e.message);
   }

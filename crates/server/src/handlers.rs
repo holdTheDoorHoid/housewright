@@ -184,7 +184,11 @@ fn create_space_sync(
     headers: HeaderMap,
     body: Bytes,
 ) -> R<StatusCode> {
-    s.limit("create", &ip.0)?;
+    // Hosted: a valid claim is a single-use secret, so only wrong claims
+    // spend a (per-address) budget, below (review M5).
+    if s.hosted().is_none() {
+        s.limit("create", &ip.0)?;
+    }
     let req: CreateSpace = json(&body)?;
     // Hosted: the token is the account's one-time claim, checked below.
     if s.hosted().is_none()
@@ -236,7 +240,13 @@ fn create_space_sync(
         return insert_space(&s, &req, &genesis);
     };
     let claim = req.registration_token.clone().unwrap_or_default();
-    let plan = crate::hosted::plans::claim(h, &claim, &req.space.to_string())?;
+    let plan = match crate::hosted::plans::claim(h, &claim, &req.space.to_string()) {
+        Ok(p) => p,
+        Err(e) => {
+            s.limit("create-bad", &ip.0)?;
+            return Err(e);
+        }
+    };
     let out = insert_space(&s, &req, &genesis);
     if out.is_err() {
         crate::hosted::plans::unclaim(h, &plan, &claim);

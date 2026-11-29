@@ -152,7 +152,7 @@ impl SyncClient {
                 blocks: None,
             }),
         )?;
-        Ok(from_json::<OpenUrl>(&r)?.url)
+        check_open_url(&from_json::<OpenUrl>(&r)?.url, &check_server_url(server)?)
     }
 
     pub fn set_blocks(&mut self, server: &str, session: &str, blocks: u32) -> Result<()> {
@@ -171,7 +171,7 @@ impl SyncClient {
 
     pub fn billing_portal(&mut self, server: &str, session: &str) -> Result<String> {
         let r = self.account_call(server, Some(session), "POST", "/v1/account/portal", vec![])?;
-        Ok(from_json::<OpenUrl>(&r)?.url)
+        check_open_url(&from_json::<OpenUrl>(&r)?.url, &check_server_url(server)?)
     }
 
     pub fn cancel_plan(&mut self, server: &str, session: &str) -> Result<()> {
@@ -298,7 +298,10 @@ impl SyncClient {
 
     pub fn archive_ticket(&mut self, store: &Store) -> Result<ArchiveTicket> {
         let r = self.call_signed(store, "POST", "/v1/s/{space}/archive", vec![])?;
-        from_json(&r)
+        let mut t: ArchiveTicket = from_json(&r)?;
+        let server = State::load(store)?.config.server;
+        t.url = check_open_url(&t.url, &server)?;
+        Ok(t)
     }
 
     /// Point this device at a new address for the same household (after
@@ -316,7 +319,7 @@ impl SyncClient {
     // -- the tenant page (Q-42, D-216) ----------------------------------
 
     /// Fetch the tenant page a server serves and judge it.
-    pub fn check_link_page(&mut self, server: &str) -> Result<PageCheck> {
+    pub fn check_link_page(&mut self, server: &str, min_release: u64) -> Result<PageCheck> {
         let server = check_server_url(server)?;
         let mut files = BTreeMap::new();
         let mut csp: Option<String> = None;
@@ -367,7 +370,61 @@ impl SyncClient {
             &csp,
             release.as_ref(),
             TRUSTED_RELEASE_KEYS,
+            min_release,
         ))
+    }
+}
+
+/// Hosts (besides the hosting server itself) whose addresses the app may
+/// open when the server hands one over: Paddle's checkout and customer
+/// portal (review H1). The seller's own payment-link domain is added at
+/// build time with `HW_OPEN_HOSTS` (comma-separated; docs/GO-LIVE.md).
+pub const PAYMENT_HOSTS: &[&str] = &[
+    "buy.paddle.com",
+    "sandbox-buy.paddle.com",
+    "checkout.paddle.com",
+    "sandbox-checkout.paddle.com",
+    "pay.paddle.io",
+    "sandbox-pay.paddle.io",
+    "customer-portal.paddle.com",
+    "sandbox-customer-portal.paddle.com",
+];
+
+fn extra_open_hosts() -> Vec<&'static str> {
+    option_env!("HW_OPEN_HOSTS")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// Check an address a hosting server asked the app to open (review H1):
+/// the server's own origin, or `https://` on an allowed payment host. Never
+/// any other scheme (`javascript:`, `data:`, ...), user info or IP literal.
+pub fn check_open_url(url: &str, server: &str) -> Result<String> {
+    let bad =
+        || SyncError::Invalid("The hosting server sent an address the app will not open.".into());
+    let u = url::Url::parse(url).map_err(|_| bad())?;
+    let srv = url::Url::parse(server).map_err(|_| bad())?;
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(bad());
+    }
+    if u.origin() == srv.origin() && matches!(u.scheme(), "https" | "http") {
+        return Ok(u.to_string());
+    }
+    let host = match u.host() {
+        Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
+        _ => return Err(bad()),
+    };
+    let allowed = PAYMENT_HOSTS.contains(&host.as_str())
+        || extra_open_hosts()
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&host));
+    if u.scheme() == "https" && u.port().is_none() && allowed {
+        Ok(u.to_string())
+    } else {
+        Err(bad())
     }
 }
 
@@ -380,5 +437,43 @@ fn path_part(s: &str) -> Result<&str> {
         Ok(s)
     } else {
         Err(SyncError::Invalid("bad name".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_safe_addresses_are_opened() {
+        let srv = "https://hosting.example.org";
+        for ok in [
+            "https://hosting.example.org/v1/archive/abc",
+            "https://sandbox-customer-portal.paddle.com/cpl_1",
+            "https://buy.paddle.com/checkout?_ptxn=txn_1",
+        ] {
+            assert!(check_open_url(ok, srv).is_ok(), "{ok}");
+        }
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "http://hosting.example.org/x",
+            "https://evil.example/x",
+            "https://buy.paddle.com.evil.example/x",
+            "https://user@buy.paddle.com/x",
+            "https://buy.paddle.com:8443/x",
+            "https://93.184.216.34/x",
+            "file:///etc/passwd",
+        ] {
+            assert!(check_open_url(bad, srv).is_err(), "{bad}");
+        }
+        // A local test server's own addresses (plain HTTP on this machine).
+        assert!(
+            check_open_url(
+                "http://127.0.0.1:9/a/test-checkout#month",
+                "http://127.0.0.1:9"
+            )
+            .is_ok()
+        );
     }
 }

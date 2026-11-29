@@ -53,6 +53,9 @@ pub const LABEL_BYTES: usize = 5 * 1024 * 1024;
 pub const LABEL_BODY: usize = LABEL_BYTES * 4 / 3 + 4096;
 const MAX_REMINDERS: usize = 400;
 const MAX_TITLE: usize = 120;
+/// How far ahead reminders may be shared: the 60 days the disclosure
+/// screen says, plus a day of slack (review N2).
+const HORIZON_MS: u64 = 61 * 86_400_000;
 const PER_DEVICE: i64 = 5;
 const PER_HOUSEHOLD: i64 = 30;
 const CODE_MS: u64 = 15 * 60 * 1000;
@@ -152,6 +155,9 @@ pub async fn extra_on(
             ));
         }
         let h = s.hosted().ok_or_else(ApiErr::not_found)?;
+        if matches!(extra.as_str(), "text_reminders" | "ai_labels") && !paid(&p) {
+            return Err(paid_only());
+        }
         if extra == "push_reminders" && h.vapid.is_none() {
             return Err(ApiErr::conflict("Push reminders are not offered by this server."));
         }
@@ -263,23 +269,28 @@ pub async fn list_destinations(
     .await
 }
 
-/// US numbers in E.164 (D-06; Q-49 for other countries).
+/// US numbers in E.164, area codes of the 50 states and DC only (D-06,
+/// D-222; review H2).
 pub(crate) fn phone_ok(p: &str) -> bool {
-    p.len() == 12
-        && p.starts_with("+1")
-        && p[2..].bytes().all(|b| b.is_ascii_digit())
-        && !p[2..].starts_with(['0', '1'])
+    super::nanp::us_mobile_ok(p)
 }
 
 fn push_ok(h: &Hosted, sub: &PushSubscription) -> bool {
-    let Some(rest) = sub.endpoint.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    sub.endpoint.len() <= 1024
-        && !host.contains(['@', ':'])
-        && h.cfg.push.host_allowed(host)
+    h.cfg.push.endpoint_ok(&sub.endpoint).is_some()
         && super::webpush::check_keys(&sub.p256dh, &sub.auth)
+}
+
+/// Texts and AI label reading come with a paid plan (D-221, review H2).
+fn paid(p: &Plan) -> bool {
+    matches!(p.state.as_str(), "active" | "past_due")
+}
+
+fn paid_only() -> ApiErr {
+    ApiErr::new(
+        StatusCode::CONFLICT,
+        "paid_plan_needed",
+        "Texts and AI label reading come with a paid plan. The free trial has e-mail and push reminders.",
+    )
 }
 
 fn new_code() -> R<String> {
@@ -305,6 +316,9 @@ pub async fn add_destination(
         let extra = extra_for(&req.channel).ok_or_else(|| ApiErr::bad("unknown channel"))?;
         if !plans::extras_run(&p) {
             return Err(plans::read_only_err());
+        }
+        if req.channel == "sms" && !paid(&p) {
+            return Err(paid_only());
         }
         s.limit("destination", &ip.0)?;
         let now = s.now();
@@ -350,6 +364,7 @@ pub async fn add_destination(
         };
         let id = random_hex::<16>();
         let code = if push.is_none() { Some(new_code()?) } else { None };
+        let mut spent = None;
         {
             let conn = h.db();
             if !is_on(&conn, &p.r#ref, extra)? {
@@ -368,12 +383,45 @@ pub async fn add_destination(
             if mine >= PER_DEVICE || all >= PER_HOUSEHOLD {
                 return Err(ApiErr::conflict("That is as many reminder addresses as one household can have. Remove one first."));
             }
-            if req.channel == "sms" && !plans::can_spend(&conn, &h.cfg, &p, "texts", now)? {
-                return Err(ApiErr::new(
-                    StatusCode::CONFLICT,
-                    "texts_used_up",
-                    "This month's texts are used up, so we can't send the confirmation code now. Try again next month, or use e-mail or push meanwhile.",
-                ));
+            // Review M3: codes go to strangers' addresses too, so they are
+            // limited per recipient, per household and service-wide, with
+            // counters that survive removing and adding again.
+            if let Some(a) = &address {
+                let lim = &h.cfg.limits;
+                let rcpt = format!("rcpt:{}", hash(a));
+                if !plans::bump_if_under(&conn, &rcpt, now, lim.codes_per_recipient_day)? {
+                    return Err(ApiErr::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "rate_limited",
+                        "That address has been sent as many codes as it can get today. Try again tomorrow.",
+                    ));
+                }
+                if !plans::bump_if_under(&conn, &format!("adds:{}", p.r#ref), now, lim.adds_per_household_day)? {
+                    plans::unbump(&conn, &rcpt, now)?;
+                    return Err(ApiErr::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "rate_limited",
+                        "This household has added as many reminder addresses as it can today. Try again tomorrow.",
+                    ));
+                }
+                if req.channel == "email" && !plans::bump_if_under(&conn, "svc:code_mail", now, lim.daily_code_mail)? {
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "busy",
+                        "Housewright hosting has sent as many codes as it can today. Please try again tomorrow.",
+                    ));
+                }
+            }
+            // The code text is reserved before it is sent (review L4).
+            if req.channel == "sms" {
+                spent = plans::spend(&conn, &h.cfg, &p, "texts", now)?;
+                if spent.is_none() {
+                    return Err(ApiErr::new(
+                        StatusCode::CONFLICT,
+                        "texts_used_up",
+                        "No texts are left to send the confirmation code now. Try again next month, or use e-mail or push meanwhile.",
+                    ));
+                }
             }
             conn.execute(
                 "INSERT INTO destinations (id, household, device, channel, address, endpoint, p256dh, auth, include_title, verified, code_hash, code_expires_ms, created_ms)
@@ -394,9 +442,6 @@ pub async fn add_destination(
                     now as i64
                 ],
             )?;
-            if req.channel == "sms" {
-                plans::spend(&conn, &h.cfg, &p, "texts", now)?;
-            }
         }
         if let (Some(c), Some(a)) = (&code, &address) {
             let sent = if req.channel == "email" {
@@ -416,7 +461,11 @@ pub async fn add_destination(
             };
             if let Err(e) = sent {
                 eprintln!("housewright-server: confirmation code failed: {e}");
-                h.db().execute("DELETE FROM destinations WHERE id = ?1", [&id])?;
+                let conn = h.db();
+                conn.execute("DELETE FROM destinations WHERE id = ?1", [&id])?;
+                if let Some(sp) = spent {
+                    plans::refund(&conn, &p, "texts", sp, now)?;
+                }
                 return Err(ApiErr::new(
                     StatusCode::BAD_GATEWAY,
                     "send_failed",
@@ -576,7 +625,7 @@ pub async fn put_reminders(
         }
         let mut rows = Vec::with_capacity(req.reminders.len());
         for r in &req.reminders {
-            if r.due_ms + STALE_MS < now || r.due_ms > now + 400 * 86_400_000 {
+            if r.due_ms + STALE_MS < now || r.due_ms > now + HORIZON_MS {
                 return Err(ApiErr::bad("a reminder's time is out of range"));
             }
             let title = match &r.title {
@@ -630,6 +679,9 @@ pub async fn read_label(
         if !plans::extras_run(&p) {
             return Err(plans::read_only_err());
         }
+        if !paid(&p) {
+            return Err(paid_only());
+        }
         s.limit("labels", &ip.0)?;
         let req: LabelPhoto = json(&body)?;
         if !matches!(req.media_type.as_str(), "image/jpeg" | "image/png" | "image/webp") {
@@ -640,30 +692,43 @@ pub async fn read_label(
             return Err(ApiErr::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "That photo is too large."));
         }
         let now = s.now();
-        {
+        // Reserved before the call, atomically, and given back if it fails
+        // (review L4): concurrent requests cannot overspend.
+        let spent = {
             let conn = h.db();
             if !is_on(&conn, &p.r#ref, "ai_labels")? {
                 return Err(ApiErr::conflict("An owner needs to switch on AI label reading first."));
             }
-            if !plans::can_spend(&conn, &h.cfg, &p, "labels", now)? {
-                return Err(ApiErr::new(
-                    StatusCode::CONFLICT,
-                    "labels_used_up",
-                    "This month's AI label readings are used up. You can type the details in, or read the label on this device; the allowance resets on the first of the month.",
-                ));
+            match plans::spend(&conn, &h.cfg, &p, "labels", now)? {
+                Some(sp) => sp,
+                None if plans::service_full(&conn, &h.cfg, "labels", now)? => {
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "labels_busy",
+                        "AI label reading has reached its limit for today. You can type the details in, or read the label on this device, and try again tomorrow.",
+                    ));
+                }
+                None => {
+                    return Err(ApiErr::new(
+                        StatusCode::CONFLICT,
+                        "labels_used_up",
+                        "This month's AI label readings are used up. You can type the details in, or read the label on this device; the allowance resets on the first of the month.",
+                    ));
+                }
+            }
+        };
+        match h.providers.labels.read(&req.media_type, &image) {
+            Ok(draft) => Ok(Json(draft)),
+            Err(e) => {
+                eprintln!("housewright-server: label reading failed: {e}");
+                plans::refund(&h.db(), &p, "labels", spent, now)?;
+                Err(ApiErr::new(
+                    StatusCode::BAD_GATEWAY,
+                    "label_failed",
+                    "The label couldn't be read just now. Nothing was counted; try again, or type the details in.",
+                ))
             }
         }
-        let draft = h.providers.labels.read(&req.media_type, &image).map_err(|e| {
-            eprintln!("housewright-server: label reading failed: {e}");
-            ApiErr::new(
-                StatusCode::BAD_GATEWAY,
-                "label_failed",
-                "The label couldn't be read just now. Nothing was counted; try again, or type the details in.",
-            )
-        })?;
-        // Counted only when it worked.
-        plans::spend(&h.db(), &h.cfg, &p, "labels", now)?;
-        Ok(Json(draft))
     })
     .await
 }
@@ -783,6 +848,18 @@ fn send_push(
         p256dh,
         auth,
     } = to;
+    // Checked again at send time (review M1): the list may have changed,
+    // and the parsed URL is what is requested.
+    let Some(parsed) = h.cfg.push.endpoint_ok(endpoint) else {
+        let conn = h.db();
+        let _ = conn.execute(
+            "DELETE FROM reminders WHERE destination = ?1",
+            [destination],
+        );
+        let _ = conn.execute("DELETE FROM destinations WHERE id = ?1", [destination]);
+        return Err("push endpoint no longer allowed; forgotten".into());
+    };
+    let endpoint = parsed.as_str();
     let payload = title.map(|t| serde_json::json!({ "title": t }).to_string().into_bytes());
     let out = h.providers.push.send(
         &PushMessage {
@@ -830,15 +907,19 @@ fn send_one(state: &AppState, h: &Hosted, d: &Due, now: u64) -> Result<(), Strin
                 .ok_or("no plan")?;
             let spent =
                 plans::spend(&h.db(), &h.cfg, &plan, "texts", now).map_err(|e| e.to_string())?;
-            if spent {
+            if let Some(sp) = spent {
                 let text = match title {
                     Some(t) => format!("Housewright: due now: {t}. Reply STOP to stop."),
                     None => "Housewright: you have something due. Reply STOP to stop.".into(),
                 };
-                return h
+                let sent = h
                     .providers
                     .sms
                     .send(d.address.as_deref().unwrap_or(""), &text);
+                if sent.is_err() {
+                    let _ = plans::refund(&h.db(), &plan, "texts", sp, now);
+                }
+                return sent;
             }
             fall_back(state, h, d, now)
         }

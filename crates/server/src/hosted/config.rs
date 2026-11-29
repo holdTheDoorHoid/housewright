@@ -26,6 +26,8 @@ pub struct HostedConfig {
     #[serde(default)]
     pub caps: CapsConfig,
     #[serde(default)]
+    pub limits: LimitsConfig,
+    #[serde(default)]
     pub prices: PriceLabels,
     #[serde(default)]
     pub providers: ProviderChoice,
@@ -98,10 +100,43 @@ impl Default for CapsConfig {
         Self {
             texts: 50,
             labels: 30,
-            trial_texts: 10,
-            trial_labels: 5,
+            // Texts and AI label reading come with a paid plan only
+            // (D-221, review H2): the trial has e-mail and push.
+            trial_texts: 0,
+            trial_labels: 0,
             texts_topup: 100,
             labels_topup: 50,
+        }
+    }
+}
+
+/// Service-wide daily ceilings and anti-abuse limits (review H2, M3). When
+/// a ceiling is reached the extras fall back calmly (texts go by e-mail or
+/// push, label reading asks to type); nothing is ever billed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LimitsConfig {
+    /// Texts sent by the whole service in one UTC day.
+    pub daily_texts: u32,
+    /// AI label readings by the whole service in one UTC day.
+    pub daily_labels: u32,
+    /// Confirmation-code e-mails by the whole service in one UTC day.
+    pub daily_code_mail: u32,
+    /// Codes one address or number may receive in a UTC day.
+    pub codes_per_recipient_day: u32,
+    /// Reminder addresses one household may add in a UTC day (removed
+    /// ones count too).
+    pub adds_per_household_day: u32,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            daily_texts: 2000,
+            daily_labels: 1000,
+            daily_code_mail: 2000,
+            codes_per_recipient_day: 3,
+            adds_per_household_day: 10,
         }
     }
 }
@@ -229,6 +264,31 @@ impl Default for PushConfig {
 }
 
 impl PushConfig {
+    /// A push endpoint the server may send to (review M1), parsed with a
+    /// real URL parser: `https`, a host name (never an IP literal) on the
+    /// allow-list, no user info, no port, no fragment. A query is allowed
+    /// (Microsoft's endpoints carry `?token=`); the host is the parsed one,
+    /// so `?` or `#` cannot smuggle another host past the list. Returns
+    /// the parsed URL, which is what is then requested.
+    pub fn endpoint_ok(&self, endpoint: &str) -> Option<url::Url> {
+        if endpoint.len() > 1024 {
+            return None;
+        }
+        let u = url::Url::parse(endpoint).ok()?;
+        let host = match u.host()? {
+            url::Host::Domain(d) => d.to_string(),
+            _ => return None,
+        };
+        let ok = u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.port().is_none()
+            && u.fragment().is_none()
+            && !endpoint.contains(['#', '@', '\\'])
+            && self.host_allowed(&host);
+        ok.then_some(u)
+    }
+
     pub fn host_allowed(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
         self.allowed_hosts.iter().any(|a| {
@@ -259,6 +319,7 @@ impl HostedConfig {
             from_email: d_from(),
             plan: PlanConfig::default(),
             caps: CapsConfig::default(),
+            limits: LimitsConfig::default(),
             prices: PriceLabels::default(),
             providers: ProviderChoice {
                 billing: "fake".into(),
@@ -339,6 +400,36 @@ mod tests {
         assert!(c.push.host_allowed("wns2-bn3p.notify.windows.com"));
         assert!(!c.push.host_allowed("notify.windows.com.evil.example"));
         assert!(!c.push.host_allowed("evil.example"));
+        // Review M1: what a naive split would let through.
+        for bad in [
+            "https://evil.example?.notify.windows.com/x",
+            "https://169.254.169.254#.notify.windows.com",
+            "https://evil.example#.notify.windows.com/x",
+            "https://fcm.googleapis.com@evil.example/x",
+            "https://evil.example\\@fcm.googleapis.com/x",
+            "https://fcm.googleapis.com:8443/x",
+            "https://127.0.0.1/x",
+            "https://[::1]/x",
+            "http://fcm.googleapis.com/x",
+            "https://notify.windows.com.evil.example/x",
+        ] {
+            assert!(c.push.endpoint_ok(bad).is_none(), "{bad}");
+        }
+        assert!(
+            c.push
+                .endpoint_ok("https://fcm.googleapis.com/fcm/send/abc")
+                .is_some()
+        );
+        assert!(
+            c.push
+                .endpoint_ok("https://wns2-bn3p.notify.windows.com/w/?token=x")
+                .is_some()
+        );
+        assert!(
+            c.push
+                .endpoint_ok("https://wns2-bn3p.notify.windows.com/w/abc")
+                .is_some()
+        );
     }
 
     #[test]

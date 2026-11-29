@@ -55,6 +55,13 @@ const PLAN: &str = "hosting:plan";
 const PAGE: &str = "hosting:page_check";
 const HOSTED: &str = "hosting:hosted:";
 const UPLOADED: &str = "hosting:uploaded:";
+/// The newest tenant page release accepted (review N5).
+const PAGE_MIN: &str = "hosting:page_min_release";
+/// The app's own hosting address (D-220), set at build time.
+const HOSTING_URL: &str = match option_env!("HW_HOSTING_URL") {
+    Some(u) => u,
+    None => "https://hosting.housewright.example",
+};
 /// How far ahead reminders are shared.
 const HORIZON_DAYS: i64 = 60;
 const DAY_MS: u64 = 86_400_000;
@@ -155,7 +162,7 @@ pub const DISCLOSURES: &[Disclosure] = &[
         ],
         off: "Turning this off deletes every number and every reminder shared for it, at once.",
         allowance: Some(
-            "Plans include 50 texts a month (the free trial includes 10). When they are used up, reminders go by e-mail or push instead if you set one up, until the 1st of the month. You are never charged for going over; top-ups are optional.",
+            "Comes with a paid plan (not the free trial). Plans include 50 texts a month. When they are used up, reminders go by e-mail or push instead if you set one up, until the 1st of the month. You are never charged for going over; top-ups are optional.",
         ),
     },
     Disclosure {
@@ -174,7 +181,7 @@ pub const DISCLOSURES: &[Disclosure] = &[
         ],
         off: "Turning this off stops it. Nothing is stored to delete.",
         allowance: Some(
-            "Plans include 30 label readings a month (the free trial includes 5). When they are used up, type the details or use this device's own reader; never charged for going over.",
+            "Comes with a paid plan (not the free trial). Plans include 30 label readings a month. When they are used up, type the details or use this device's own reader; never charged for going over.",
         ),
     },
 ];
@@ -291,6 +298,8 @@ struct ExtrasOut {
     destinations: Vec<housewright_crypto::wire::DestinationView>,
     usage: Option<housewright_crypto::wire::UsageView>,
     state: Option<String>,
+    /// Texts and AI label reading need a paid plan (D-221).
+    paid: bool,
     push_key: Option<String>,
 }
 
@@ -389,24 +398,34 @@ impl Api {
     /// Whether the household's sync server is a hosted one (asked once
     /// per server and remembered).
     pub(crate) fn is_hosted(&mut self) -> bool {
-        let Ok(Some(cfg)) = SyncClient::config(&self.store) else {
-            return false;
-        };
+        self.hosted_state() == Some(true)
+    }
+
+    /// Whether the household's server is a hosted one: `Some(true)` once it
+    /// has ever said so, or when it is the app's own hosting address (both
+    /// sticky: a server cannot talk its way out of the page check, review
+    /// L1); `Some(false)` when it answered that it is self-hosted; `None`
+    /// when it could not be asked.
+    fn hosted_state(&mut self) -> Option<bool> {
+        let cfg = SyncClient::config(&self.store).ok().flatten()?;
         let key = format!("{HOSTED}{}", cfg.server);
-        if let Ok(Some(v)) = self.store.sync_get(&key) {
-            return v == "1";
+        if cfg.server.trim_end_matches('/') == HOSTING_URL.trim_end_matches('/') {
+            let _ = self.store.sync_set(&key, "1");
+            return Some(true);
+        }
+        let known = self.store.sync_get(&key).ok().flatten();
+        if known.as_deref() == Some("1") {
+            return Some(true);
         }
         let store = &self.store;
-        let Some(c) = self.sync.as_mut() else {
-            return false;
-        };
+        let c = self.sync.as_mut()?;
         match c.health(store, &cfg.server) {
             Ok(h) => {
                 let hosted = h.hosting.is_some();
                 let _ = self.store.sync_set(&key, if hosted { "1" } else { "0" });
-                hosted
+                Some(hosted)
             }
-            Err(_) => false,
+            Err(_) => known.map(|k| k == "1"),
         }
     }
 
@@ -428,8 +447,17 @@ impl Api {
 
     /// The tenant page check, fresh (D-216); remembered for the warning.
     fn page_check_now(&mut self, server: &str) -> Result<PageCheck, ApiError> {
+        let min: u64 = self
+            .store
+            .sync_get(PAGE_MIN)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         let c = self.sync.as_mut().ok_or_else(unavailable)?;
-        let check = c.check_link_page(server)?;
+        let check = c.check_link_page(server, min)?;
+        if check.matches && check.release > min {
+            // Never accept an older signed page again (review N5).
+            self.store.sync_set(PAGE_MIN, &check.release.to_string())?;
+        }
         let now = self.now_ms();
         self.put_kv(
             PAGE,
@@ -442,24 +470,26 @@ impl Api {
         Ok(check)
     }
 
-    /// Before a link is made on a hosted server: the page it opens must be
-    /// the published one (Owner, Q-42). Self-hosted servers are the
-    /// household's own and are not checked.
+    /// Before a link is made: the page it opens must be the published one
+    /// (Owner, Q-42). The check runs on every server (review L1). On a
+    /// hosted server, or one that could not say what it is, a page that
+    /// differs or could not be fetched means "not verified" and no link is
+    /// made. A self-hosted server is the household's own: a different page
+    /// there (an older or modified version) is shown as a warning only.
     pub(crate) fn hosted_page_gate(&mut self, server: &str) -> Result<(), ApiError> {
-        if !self.is_hosted() {
-            return Ok(());
-        }
-        let check = self.page_check_now(server).map_err(|_| ApiError {
-            code: "page_unchecked".into(),
-            message: "Couldn't check the tenant page on Housewright hosting just now, so no link was made. Try again when you're online.".into(),
-        })?;
-        if check.matches {
-            Ok(())
-        } else {
-            Err(ApiError {
+        let hosted = self.hosted_state();
+        let check = self.page_check_now(server);
+        match (hosted, check) {
+            (_, Ok(c)) if c.matches => Ok(()),
+            (Some(false), _) => Ok(()),
+            (_, Ok(c)) => Err(ApiError {
                 code: "page_mismatch".into(),
-                message: page_warning(&check),
-            })
+                message: page_warning(&c),
+            }),
+            (_, Err(_)) => Err(ApiError {
+                code: "page_unchecked".into(),
+                message: "Couldn't check the tenant page on the sync server just now, so no link was made. Try again when you're online.".into(),
+            }),
         }
     }
 
@@ -609,6 +639,7 @@ impl Api {
                 destinations: vec![],
                 usage: None,
                 state: None,
+                paid: false,
                 push_key: None,
             });
         }
@@ -631,6 +662,7 @@ impl Api {
             destinations,
             usage: Some(plan.usage.clone()),
             state: Some(plan.state.clone()),
+            paid: matches!(plan.state.as_str(), "active" | "past_due"),
             push_key,
         })
     }
@@ -704,15 +736,20 @@ impl Api {
                 let store = &self.store;
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
                 let h = c.health(store, &server)?;
-                let info = h.hosting.ok_or_else(|| {
+                let srv = housewright_sync::check_server_url(&server)?;
+                let mut info = h.hosting.ok_or_else(|| {
                     ApiError::invalid(
                         "That server is a self-hosted Housewright server, not Housewright hosting.",
                     )
                 })?;
-                ok(InfoOut {
-                    server: housewright_sync::check_server_url(&server)?,
-                    info,
-                })
+                // Links the server gives are checked like any it hands over
+                // (review H1); a bad one is dropped, not opened.
+                info.privacy_url =
+                    housewright_sync::hosting::check_open_url(&info.privacy_url, &srv)
+                        .unwrap_or_default();
+                info.terms_url = housewright_sync::hosting::check_open_url(&info.terms_url, &srv)
+                    .unwrap_or_default();
+                ok(InfoOut { server: srv, info })
             }
             "hosting_status" => ok(self.hosting_status()?),
             "hosting_banner" => {

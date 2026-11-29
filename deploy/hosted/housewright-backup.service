@@ -1,6 +1,12 @@
 # Daily encrypted backup to Backblaze B2 (D-202, D-219). A consistent copy
 # of the databases (taken while the server runs) and the encrypted files,
-# encrypted again by restic. Keeps 7 daily, 4 weekly, 3 monthly.
+# encrypted again by restic.
+#
+# Append-only from this machine (review L5): the B2 key here cannot
+# delete, and this unit never runs `forget` or `prune`. Old snapshots are
+# removed by a separate run from the owner's own machine with a different
+# key (docs/GO-LIVE.md, "Pruning backups"), so someone who takes over the
+# server cannot destroy the backups.
 [Unit]
 Description=Housewright hosting backup to Backblaze B2
 After=network-online.target
@@ -8,13 +14,14 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# The snapshot holds accounts.db: readable by root only (review N7).
+UMask=0077
 User=root
 EnvironmentFile=/etc/housewright/backup.env
 LoadCredential=restic-password:/etc/housewright/secrets/restic-password
 ExecStartPre=/usr/bin/rm -rf /var/backups/housewright/snapshot
 ExecStartPre=/usr/local/bin/housewright-server snapshot --data-dir /var/lib/housewright --out /var/backups/housewright/snapshot
 ExecStart=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password backup --tag housewright /var/backups/housewright/snapshot /var/lib/housewright/blobs
-ExecStartPost=/usr/bin/restic --password-file ${CREDENTIALS_DIRECTORY}/restic-password forget --tag housewright --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
 ExecStartPost=/usr/bin/rm -rf /var/backups/housewright/snapshot
 Nice=10
 IOSchedulingClass=idle

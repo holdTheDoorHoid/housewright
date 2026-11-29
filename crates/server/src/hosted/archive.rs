@@ -40,6 +40,7 @@ const FORMAT: u32 = 1;
 /// `POST /v1/s/{space}/archive`: a one-time download address.
 pub async fn ticket(
     State(s): State<AppState>,
+    ip: ClientIp,
     UrlPath(space): UrlPath<String>,
     method: Method,
     uri: Uri,
@@ -47,6 +48,7 @@ pub async fn ticket(
     body: Bytes,
 ) -> R<Json<ArchiveTicket>> {
     let h = s.hosted().ok_or_else(ApiErr::not_found)?;
+    s.limit("archive", &ip.0)?;
     let sp = space.parse().map_err(|_| ApiErr::not_found())?;
     let me = device_of(&s, &method, &uri, &headers, &body, sp)?;
     if me.role == DeviceRole::Recovery {
@@ -396,6 +398,22 @@ fn name_ok(n: &str) -> bool {
 /// `housewright-server import-archive`: load an archive into this
 /// (self-hosted) server's data folder. Run with the server stopped.
 pub fn import_archive(state: &AppState, archive: &Path) -> Result<String, String> {
+    let mut space: Option<String> = None;
+    let out = import_inner(state, archive, &mut space);
+    // A failed import leaves nothing behind (review N4).
+    if out.is_err()
+        && let Some(sp) = &space
+    {
+        let _ = super::plans::purge_space(state, sp);
+    }
+    out
+}
+
+fn import_inner(
+    state: &AppState,
+    archive: &Path,
+    started: &mut Option<String>,
+) -> Result<String, String> {
     let mut f = std::io::BufReader::new(
         std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?,
     );
@@ -431,6 +449,7 @@ pub fn import_archive(state: &AppState, archive: &Path) -> Result<String, String
                 params![m.space, m.space_created_ms, m.roster_version, m.epoch],
             )
             .map_err(db)?;
+            *started = Some(m.space.clone());
             manifest = Some(m);
             return Ok(());
         }

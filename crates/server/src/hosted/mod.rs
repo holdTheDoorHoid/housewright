@@ -25,6 +25,7 @@ pub mod accounts;
 pub mod archive;
 pub mod config;
 pub mod extras;
+pub mod nanp;
 pub mod plans;
 pub mod providers;
 pub mod webpush;
@@ -124,8 +125,8 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS signins (
              id TEXT PRIMARY KEY, email TEXT NOT NULL, secret_hash TEXT NOT NULL,
              token_hash TEXT UNIQUE, code_hash TEXT NOT NULL, match_number TEXT NOT NULL,
-             attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
-             created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);
+             attempts INTEGER NOT NULL DEFAULT 0, page_attempts INTEGER NOT NULL DEFAULT 0,
+             state TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS sessions (
              token_hash TEXT PRIMARY KEY, account TEXT NOT NULL,
              created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL);
@@ -138,6 +139,15 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              paid_ever INTEGER NOT NULL DEFAULT 0, blocks INTEGER NOT NULL DEFAULT 0,
              customer TEXT, subscription TEXT, last_event_ms INTEGER NOT NULL DEFAULT 0,
              created_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS counters (
+             key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL,
+             PRIMARY KEY (key, day));
+         CREATE TABLE IF NOT EXISTS checkouts (
+             id TEXT PRIMARY KEY, household TEXT NOT NULL, what TEXT NOT NULL,
+             created_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS billing_flags (
+             id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, subscription TEXT,
+             note TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS webhook_events (
              id TEXT PRIMARY KEY, received_ms INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS usage (
@@ -215,6 +225,7 @@ pub(crate) fn routes() -> axum::Router<AppState> {
         .route("/v1/account/signin", post(accounts::signin_start))
         .route("/v1/account/signin/look", post(accounts::signin_look))
         .route("/v1/account/signin/confirm", post(accounts::signin_confirm))
+        .route("/v1/account/signin/cancel", post(accounts::signin_cancel))
         .route("/v1/account/signin/poll", post(accounts::signin_poll))
         .route("/v1/account/signin/code", post(accounts::signin_code))
         .route("/v1/account", get(accounts::account_view))

@@ -83,7 +83,12 @@ fn sign_in(lab: &Lab, d: &mut Device, email: &str) -> String {
         200
     );
     assert_eq!(
-        post(lab, "/v1/account/signin/confirm", json!({"token": t})).status,
+        post(
+            lab,
+            "/v1/account/signin/confirm",
+            json!({"token": t, "match_number": s.match_number})
+        )
+        .status,
         200
     );
     let st = d
@@ -136,18 +141,64 @@ fn webhook(lab: &Lab, body: &Value) -> HttpResponse {
     )
 }
 
-fn sub_event(id: &str, household: &str, status: &str, occurred: &str, blocks: u32) -> Value {
-    let mut items = vec![json!({"price": {"id": "pri_test_month"}, "quantity": 1})];
+/// A subscription event. `txn` names the checkout it came from; `hint` is
+/// what the custom data claims.
+#[allow(clippy::too_many_arguments)]
+fn sub_event(
+    id: &str,
+    sub: &str,
+    txn: Option<&str>,
+    hint: &str,
+    status: &str,
+    occurred: &str,
+    plan_price: Option<&str>,
+    blocks: u32,
+) -> Value {
+    let mut items = vec![];
+    if let Some(p) = plan_price {
+        items.push(json!({"price": {"id": p}, "quantity": 1}));
+    }
     if blocks > 0 {
         items.push(json!({"price": {"id": "pri_test_block_month"}, "quantity": blocks}));
     }
     json!({
         "event_id": id, "event_type": "subscription.updated", "occurred_at": occurred,
-        "data": {"id": "sub_1", "status": status, "customer_id": "ctm_1",
-                 "custom_data": {"household": household},
+        "data": {"id": sub, "status": status, "customer_id": "ctm_1", "transaction_id": txn,
+                 "custom_data": {"household": hint},
                  "billing_cycle": {"interval": "month", "frequency": 1},
                  "items": items}
     })
+}
+
+/// Open a checkout from the app and return the server's reference for it.
+fn checkout_ref(lab: &Lab, d: &mut Device, session: &str, plan: &str) -> String {
+    d.client.checkout(URL, session, plan).unwrap();
+    lab.outbox()
+        .items()
+        .into_iter()
+        .rev()
+        .find(|i| i.kind == "billing" && i.subject == "checkout")
+        .unwrap()
+        .reference
+}
+
+/// Pay for a monthly plan: checkout, then Paddle's (signed) event.
+fn pay(lab: &Lab, d: &mut Device, session: &str, sub: &str) {
+    let txn = checkout_ref(lab, d, session, "month");
+    let r = webhook(
+        lab,
+        &sub_event(
+            &format!("evt_pay_{sub}"),
+            sub,
+            Some(&txn),
+            "whatever",
+            "active",
+            "2027-01-15T10:00:00Z",
+            Some("pri_test_month"),
+            0,
+        ),
+    );
+    assert_eq!(r.status, 200);
 }
 
 fn space_of(d: &Device) -> String {
@@ -222,14 +273,44 @@ fn magic_links_are_single_use_expire_and_do_not_enumerate() {
         .unwrap();
     assert_eq!(n, 0);
 
-    // Reuse: the link works once.
+    // Review M4: the e-mail never shows the number; the page needs it
+    // typed from the device that asked.
     let s = d.client.signin_start(URL, "pat@example.org").unwrap();
+    let mail = emails_to(&lab, "pat@example.org").pop().unwrap();
+    assert!(!mail.text.contains(&format!(" {} ", s.match_number)));
+    assert!(!mail.text.contains("showing the number"));
     let t = link_token(&lab, "pat@example.org");
     assert_eq!(
-        post(&lab, "/v1/account/signin/confirm", json!({"token": t})).status,
+        j(&post(&lab, "/v1/account/signin/look", json!({"token": t}))),
+        json!({"pending": true}),
+        "the page learns nothing it could show"
+    );
+    let wrong = if s.match_number == "0000" {
+        "1111"
+    } else {
+        "0000"
+    };
+    let r = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": wrong}),
+    );
+    assert_eq!((r.status, code(&r)), (401, "wrong_number".into()));
+    // Reuse: the link works once.
+    assert_eq!(
+        post(
+            &lab,
+            "/v1/account/signin/confirm",
+            json!({"token": t, "match_number": s.match_number})
+        )
+        .status,
         200
     );
-    let again = post(&lab, "/v1/account/signin/confirm", json!({"token": t}));
+    let again = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": s.match_number}),
+    );
     assert_eq!((again.status, code(&again)), (404, "no_signin".into()));
     // The session is handed out once.
     let st = d
@@ -356,26 +437,27 @@ fn trial_claim_quota_and_payment() {
     let e = d.try_sync().unwrap_err();
     assert_eq!(e.code(), "quota");
 
-    // Paid (webhook): 1 GB, sync works.
-    let r = household_ref(&lab, "ana@example.org");
-    assert_eq!(
-        webhook(
-            &lab,
-            &sub_event("evt_1", &r, "active", "2027-01-15T10:00:00Z", 0)
-        )
-        .status,
-        200
-    );
+    // Paid (a checkout this server made, then Paddle's event): 1 GB.
+    pay(&lab, &mut d, &session, "sub_1");
     d.sync();
     let p = d.client.hosting_plan(&d.store).unwrap();
     assert_eq!(p.state, "active");
     assert_eq!(p.quota_bytes, 1 << 30);
     assert!(p.used_bytes > 0);
-    // Extra storage blocks follow the subscription.
+    // Extra storage blocks follow the subscription (now known by its id).
     assert_eq!(
         webhook(
             &lab,
-            &sub_event("evt_2", &r, "active", "2027-01-16T10:00:00Z", 2)
+            &sub_event(
+                "evt_2",
+                "sub_1",
+                None,
+                "x",
+                "active",
+                "2027-01-16T10:00:00Z",
+                Some("pri_test_month"),
+                2
+            )
         )
         .status,
         200
@@ -397,9 +479,18 @@ fn trial_claim_quota_and_payment() {
 #[test]
 fn webhooks_refuse_forgery_and_replay_and_apply_once_in_order() {
     let lab = Lab::hosted("hosted-webhook", |_| {});
-    let (mut d, _session) = hosted_household(&lab, "Ana", "ana@example.org");
-    let r = household_ref(&lab, "ana@example.org");
-    let ev = sub_event("evt_a", &r, "active", "2027-01-15T10:00:00Z", 0);
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    let txn = checkout_ref(&lab, &mut d, &session, "month");
+    let ev = sub_event(
+        "evt_a",
+        "sub_1",
+        Some(&txn),
+        "x",
+        "active",
+        "2027-01-15T10:00:00Z",
+        Some("pri_test_month"),
+        0,
+    );
     let body = ev.to_string();
     let now_s = lab.clock.now_ms() / 1000;
     // No signature, a wrong secret, a changed body: refused.
@@ -446,10 +537,10 @@ fn webhooks_refuse_forgery_and_replay_and_apply_once_in_order() {
     // Fresh and genuine: applied.
     assert_eq!(webhook(&lab, &ev).status, 200);
     assert_eq!(d.client.hosting_plan(&d.store).unwrap().state, "active");
-    // The same event again (Paddle retries): no change, even if it would
-    // now mean something else.
+    // The same event again (Paddle retries): no change.
+    let ttxn = checkout_ref(&lab, &mut d, &session, "texts");
     let topup = json!({"event_id": "evt_t", "event_type": "transaction.completed",
-        "data": {"custom_data": {"household": r}, "items": [{"price": {"id": "pri_test_texts"}, "quantity": 1}]}});
+        "data": {"id": ttxn, "custom_data": {"household": "x"}, "items": [{"price": {"id": "pri_test_texts"}, "quantity": 1}]}});
     assert_eq!(webhook(&lab, &topup).status, 200);
     assert_eq!(webhook(&lab, &topup).status, 200);
     assert_eq!(
@@ -461,21 +552,178 @@ fn webhooks_refuse_forgery_and_replay_and_apply_once_in_order() {
         100,
         "applied once"
     );
+    // A top-up for a transaction this server never made: ignored.
+    let fake = json!({"event_id": "evt_t2", "event_type": "transaction.completed",
+        "data": {"id": "txn_elsewhere", "custom_data": {"household": household_ref(&lab, "ana@example.org")},
+                 "items": [{"price": {"id": "pri_test_texts"}, "quantity": 1}]}});
+    assert_eq!(webhook(&lab, &fake).status, 200);
+    assert_eq!(
+        d.client
+            .hosting_plan(&d.store)
+            .unwrap()
+            .usage
+            .texts_topup_left,
+        100
+    );
     // An older event arriving late does not undo a newer one.
     assert_eq!(
         webhook(
             &lab,
-            &sub_event("evt_old", &r, "past_due", "2027-01-01T10:00:00Z", 0)
+            &sub_event(
+                "evt_old",
+                "sub_1",
+                None,
+                "x",
+                "past_due",
+                "2027-01-01T10:00:00Z",
+                Some("pri_test_month"),
+                0
+            )
         )
         .status,
         200
     );
     assert_eq!(d.client.hosting_plan(&d.store).unwrap().state, "active");
-    // A subscription event for another household's reference changes
-    // only that household.
-    let (mut e, _) = hosted_household(&lab, "Bo", "bo@example.org");
-    assert_eq!(e.client.hosting_plan(&e.store).unwrap().state, "trial");
     let _ = d.sync();
+}
+
+/// Review M2: only the plan's own price, from a checkout this server made,
+/// grants the plan; custom data never decides; a Paddle trial is not a
+/// payment; a second or orphaned subscription is cancelled (review L3).
+#[test]
+fn only_the_plan_price_from_our_own_checkout_grants_the_plan() {
+    let lab = Lab::hosted("hosted-m2", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    let (mut v, vsession) = hosted_household(&lab, "Vic", "vic@example.org");
+    let victim = household_ref(&lab, "vic@example.org");
+    let mine = household_ref(&lab, "ana@example.org");
+    // A block price alone (or any other product), even trialing, even
+    // naming the household: nothing.
+    let txn = checkout_ref(&lab, &mut d, &session, "month");
+    for (i, (status, price)) in [
+        ("trialing", Some("pri_test_month")),
+        ("active", None),
+        ("active", Some("pri_other_product")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let e = sub_event(
+            &format!("evt_m2_{i}"),
+            &format!("sub_x{i}"),
+            Some(&txn),
+            &mine,
+            status,
+            "2027-01-15T10:00:00Z",
+            price,
+            1,
+        );
+        assert_eq!(webhook(&lab, &e).status, 200);
+        assert_eq!(
+            d.client.hosting_plan(&d.store).unwrap().state,
+            "trial",
+            "{status} {price:?}"
+        );
+    }
+    // Custom data naming another household is ignored: the server's own
+    // checkout record decides.
+    let e = sub_event(
+        "evt_m2_ok",
+        "sub_ana",
+        Some(&txn),
+        &victim,
+        "active",
+        "2027-01-15T10:00:00Z",
+        Some("pri_test_month"),
+        0,
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(d.client.hosting_plan(&d.store).unwrap().state, "active");
+    assert_eq!(v.client.hosting_plan(&v.store).unwrap().state, "trial");
+    // No checkout at all (custom data only): ignored and flagged.
+    let e = sub_event(
+        "evt_m2_none",
+        "sub_vic_forged",
+        None,
+        &victim,
+        "active",
+        "2027-01-15T10:00:00Z",
+        Some("pri_test_month"),
+        0,
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert_eq!(v.client.hosting_plan(&v.store).unwrap().state, "trial");
+    let flags: i64 = accounts_db(&lab)
+        .query_row("SELECT COUNT(*) FROM billing_flags", [], |r| r.get(0))
+        .unwrap();
+    assert!(flags >= 4, "{flags}");
+    // A second paid subscription for the same household is cancelled.
+    let txn2 = {
+        // (a checkout opened before the first one was paid)
+        accounts_db(&lab)
+            .execute(
+                "INSERT INTO checkouts (id, household, what, created_ms) VALUES ('txn_second', ?1, 'month', 0)",
+                [&mine],
+            )
+            .unwrap();
+        "txn_second".to_string()
+    };
+    let e = sub_event(
+        "evt_m2_dup",
+        "sub_dup",
+        Some(&txn2),
+        &mine,
+        "active",
+        "2027-01-15T11:00:00Z",
+        Some("pri_test_month"),
+        0,
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert!(lab.outbox().items().iter().any(|i| i.kind == "billing"
+        && i.subject == "cancel"
+        && i.to == "sub_dup"
+        && i.text == "now"));
+    // A checkout left open by an account that was then deleted: its
+    // payment is cancelled, not kept.
+    let vtxn = checkout_ref(&lab, &mut v, &vsession, "month");
+    v.client
+        .delete_account(URL, &vsession, "vic@example.org")
+        .unwrap();
+    let e = sub_event(
+        "evt_m2_orphan",
+        "sub_orphan",
+        Some(&vtxn),
+        &victim,
+        "active",
+        "2027-01-15T12:00:00Z",
+        Some("pri_test_month"),
+        0,
+    );
+    assert_eq!(webhook(&lab, &e).status, 200);
+    assert!(
+        lab.outbox()
+            .items()
+            .iter()
+            .any(|i| i.subject == "cancel" && i.to == "sub_orphan")
+    );
+}
+
+/// Review L3: when the server's record is stale (Paddle already ended the
+/// subscription), cancelling and deleting still work.
+#[test]
+fn cancel_and_delete_work_when_the_local_state_is_stale() {
+    let lab = Lab::hosted("hosted-l3", |_| {});
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    pay(&lab, &mut d, &session, "sub_gone_1");
+    assert_eq!(d.client.hosting_plan(&d.store).unwrap().state, "active");
+    // The payment service refuses to cancel (it already ended): the server
+    // asks it, and takes its word.
+    d.client.cancel_plan(URL, &session).unwrap();
+    assert_eq!(d.client.hosting_plan(&d.store).unwrap().state, "read_only");
+    d.client
+        .delete_account(URL, &session, "ana@example.org")
+        .unwrap();
+    assert!(d.client.account(URL, &session).is_err());
 }
 
 #[test]
@@ -905,25 +1153,40 @@ fn push_is_limited_to_push_services_and_can_be_contentless() {
 #[test]
 fn caps_fall_back_never_bill_and_top_ups_count() {
     let lab = Lab::hosted("hosted-caps", |c| {
-        c.caps.trial_texts = 2;
-        c.caps.trial_labels = 1;
+        c.caps.texts = 2;
+        c.caps.labels = 1;
     });
-    let (mut d, _) = hosted_household(&lab, "Ana", "ana@example.org");
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
     d.sync();
+    // Review H2: no texts or AI label reading in the trial.
+    for extra in ["text_reminders", "ai_labels"] {
+        let e = d.client.extra_on(&d.store, extra, 1).unwrap_err();
+        assert_eq!(e.code(), "paid_plan_needed", "{extra}");
+    }
+    pay(&lab, &mut d, &session, "sub_caps");
     d.client.extra_on(&d.store, "text_reminders", 1).unwrap();
     d.client.extra_on(&d.store, "email_reminders", 1).unwrap();
     d.client.extra_on(&d.store, "ai_labels", 1).unwrap();
-    // Only US numbers.
+    // Only US numbers: not abroad, not the Caribbean, not Canada.
     let sms = |n: &str| NewDestination {
         channel: "sms".into(),
         address: Some(n.into()),
         push: None,
         include_title: true,
     };
+    for n in [
+        "+447700900123",
+        "+18765550123",
+        "+18095550123",
+        "+12845550123",
+        "+14165550123",
+        "+19005550123",
+    ] {
+        assert!(d.client.add_destination(&d.store, &sms(n)).is_err(), "{n}");
+    }
     assert!(
-        d.client
-            .add_destination(&d.store, &sms("+447700900123"))
-            .is_err()
+        lab.outbox().items().iter().all(|i| i.kind != "sms"),
+        "no code went out"
     );
     let text = d
         .client
@@ -1029,20 +1292,10 @@ fn caps_fall_back_never_bill_and_top_ups_count() {
     let all = std::fs::read(lab.dir.join("accounts.db")).unwrap();
     assert!(!all.windows(6).any(|w| w == b"WH-40E"));
 
-    // Paid, with a top-up: texts flow again; a new month resets.
-    let r = household_ref(&lab, "ana@example.org");
-    assert_eq!(
-        webhook(
-            &lab,
-            &sub_event("evt_p", &r, "active", "2027-01-15T10:00:00Z", 0)
-        )
-        .status,
-        200
-    );
-    let u = d.client.hosting_plan(&d.store).unwrap().usage;
-    assert_eq!(u.texts_cap, 50);
+    // A top-up from this server's own checkout.
+    let ltxn = checkout_ref(&lab, &mut d, &session, "labels");
     let topup = json!({"event_id": "evt_t1", "event_type": "transaction.completed",
-        "data": {"custom_data": {"household": r}, "items": [{"price": {"id": "pri_test_labels"}, "quantity": 1}]}});
+        "data": {"id": ltxn, "items": [{"price": {"id": "pri_test_labels"}, "quantity": 1}]}});
     assert_eq!(webhook(&lab, &topup).status, 200);
     assert_eq!(
         d.client
@@ -1054,17 +1307,102 @@ fn caps_fall_back_never_bill_and_top_ups_count() {
     );
 }
 
+/// Review H2: a service-wide daily ceiling on texts and AI calls; past it
+/// the extras fall back calmly, whatever households have left.
+#[test]
+fn the_service_wide_daily_ceiling_falls_back_calmly() {
+    let lab = Lab::hosted("hosted-ceiling", |c| {
+        c.limits.daily_texts = 1;
+        c.limits.daily_labels = 1;
+    });
+    let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.sync();
+    pay(&lab, &mut d, &session, "sub_ceiling");
+    d.client.extra_on(&d.store, "text_reminders", 1).unwrap();
+    d.client.extra_on(&d.store, "ai_labels", 1).unwrap();
+    let sms = |n: &str| NewDestination {
+        channel: "sms".into(),
+        address: Some(n.into()),
+        push: None,
+        include_title: false,
+    };
+    d.client
+        .add_destination(&d.store, &sms("+12155550123"))
+        .unwrap();
+    let e = d
+        .client
+        .add_destination(&d.store, &sms("+12155550124"))
+        .unwrap_err();
+    assert_eq!(e.code(), "texts_used_up");
+    let photo = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 1];
+    d.client.read_label(&d.store, "image/jpeg", &photo).unwrap();
+    let e = d
+        .client
+        .read_label(&d.store, "image/jpeg", &photo)
+        .unwrap_err();
+    assert_eq!(e.code(), "labels_busy");
+    assert!(e.plain().contains("type the details"));
+    // The next day it is open again.
+    lab.clock.advance(DAY);
+    d.client.read_label(&d.store, "image/jpeg", &photo).unwrap();
+}
+
+/// Review M3: codes are limited per recipient and per household, with
+/// counts that survive removing and adding again.
+#[test]
+fn codes_to_one_address_are_limited_even_after_remove_and_re_add() {
+    let lab = Lab::hosted("hosted-m3", |_| {});
+    let (mut d, _) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.sync();
+    d.client.extra_on(&d.store, "email_reminders", 1).unwrap();
+    let to = |a: &str| NewDestination {
+        channel: "email".into(),
+        address: Some(a.into()),
+        push: None,
+        include_title: false,
+    };
+    for _ in 0..3 {
+        let x = d
+            .client
+            .add_destination(&d.store, &to("stranger@victim.example"))
+            .unwrap();
+        d.client.remove_destination(&d.store, &x.id).unwrap();
+    }
+    let e = d
+        .client
+        .add_destination(&d.store, &to("stranger@victim.example"))
+        .unwrap_err();
+    assert_eq!(e.code(), "rate_limited");
+    assert_eq!(emails_to(&lab, "stranger@victim.example").len(), 3);
+    // Per household: 10 adds a day in all, removed ones included.
+    for i in 0..7 {
+        lab.clock.advance(60_000); // the per-address request limit refills
+        let x = d
+            .client
+            .add_destination(&d.store, &to(&format!("a{i}@example.org")))
+            .unwrap();
+        d.client.remove_destination(&d.store, &x.id).unwrap();
+    }
+    let e = d
+        .client
+        .add_destination(&d.store, &to("another@example.org"))
+        .unwrap_err();
+    assert_eq!(e.code(), "rate_limited");
+    lab.clock.advance(DAY);
+    assert!(
+        d.client
+            .add_destination(&d.store, &to("another@example.org"))
+            .is_ok()
+    );
+}
+
 #[test]
 fn deleting_the_account_removes_it_all_and_cancels_billing() {
     let lab = Lab::hosted("hosted-delete", |_| {});
     let (mut d, session) = hosted_household(&lab, "Ana", "ana@example.org");
     d.attach_photo(&[9u8; 5000]);
     d.sync();
-    let r = household_ref(&lab, "ana@example.org");
-    webhook(
-        &lab,
-        &sub_event("evt_1", &r, "active", "2027-01-15T10:00:00Z", 0),
-    );
+    pay(&lab, &mut d, &session, "sub_1");
     let space = space_of(&d);
     assert!(
         d.client
@@ -1155,7 +1493,8 @@ fn the_encrypted_download_moves_to_a_self_hosted_server() {
 fn the_tenant_page_check_passes_on_an_honest_server() {
     let lab = Lab::hosted("hosted-page", |_| {});
     let mut d = lab.device("A");
-    let c = d.client.check_link_page(URL).unwrap();
+    let c = d.client.check_link_page(URL, 0).unwrap();
+    assert_eq!(c.release, housewright_crypto::page::PAGE_RELEASE);
     assert!(c.matches, "{c:?}");
     assert_eq!(c.how, "same_as_app");
     let rel = j(&raw(&lab, "GET", "/l/release.json", &[], b""));
@@ -1227,4 +1566,223 @@ fn a_backup_snapshot_restores_to_a_working_server() {
             .unwrap(),
         Some(vec![7u8; 2000])
     );
+}
+
+/// Review M4: "This was not me" kills the link, and three wrong numbers do.
+#[test]
+fn a_sign_in_can_be_refused_from_the_e_mail() {
+    let lab = Lab::hosted("hosted-m4", |_| {});
+    let mut d = lab.device("A");
+    let s = d.client.signin_start(URL, "pat@example.org").unwrap();
+    let t = link_token(&lab, "pat@example.org");
+    assert_eq!(
+        post(&lab, "/v1/account/signin/cancel", json!({"token": t})).status,
+        200
+    );
+    let r = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": s.match_number}),
+    );
+    assert_eq!(r.status, 404);
+    assert_eq!(
+        d.client
+            .signin_poll(URL, &s.signin, &s.poll_secret, None)
+            .unwrap()
+            .state,
+        "expired"
+    );
+    // Guessing the number: three tries, then the link is dead.
+    let s = d.client.signin_start(URL, "pat@example.org").unwrap();
+    let t = link_token(&lab, "pat@example.org");
+    let wrong = if s.match_number == "0000" {
+        "1111"
+    } else {
+        "0000"
+    };
+    for _ in 0..3 {
+        assert_ne!(
+            post(
+                &lab,
+                "/v1/account/signin/confirm",
+                json!({"token": t, "match_number": wrong})
+            )
+            .status,
+            200
+        );
+    }
+    let r = post(
+        &lab,
+        "/v1/account/signin/confirm",
+        json!({"token": t, "match_number": s.match_number}),
+    );
+    assert_eq!(r.status, 404);
+}
+
+/// Review M5: junk from many addresses cannot lock everyone out; a
+/// mailbox is limited by links still waiting, so using one frees it.
+#[test]
+fn many_addresses_cannot_lock_everyone_out_of_signing_in() {
+    let lab = Lab::hosted("hosted-m5", |_| {});
+    lab.behind_proxy.store(true, Ordering::SeqCst);
+    lab.restart();
+    for i in 0..60 {
+        for _ in 0..5 {
+            let ip = format!("198.51.100.{i}");
+            raw(
+                &lab,
+                "POST",
+                "/v1/account/signin",
+                &[("x-forwarded-for", &ip)],
+                json!({"email": format!("junk{i}@example.org")})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+    }
+    let r = raw(
+        &lab,
+        "POST",
+        "/v1/account/signin",
+        &[("x-forwarded-for", "203.0.113.7")],
+        json!({"email": "real@example.org"}).to_string().as_bytes(),
+    );
+    assert_eq!(r.status, 200, "a new customer still gets in");
+    // The mailbox: three waiting links, then wait or use one.
+    for _ in 0..2 {
+        raw(
+            &lab,
+            "POST",
+            "/v1/account/signin",
+            &[("x-forwarded-for", "203.0.113.8")],
+            json!({"email": "real@example.org"}).to_string().as_bytes(),
+        );
+    }
+    let r = raw(
+        &lab,
+        "POST",
+        "/v1/account/signin",
+        &[("x-forwarded-for", "203.0.113.9")],
+        json!({"email": "real@example.org"}).to_string().as_bytes(),
+    );
+    assert_eq!(r.status, 429);
+    lab.clock.advance(16 * 60 * 1000);
+    let r = raw(
+        &lab,
+        "POST",
+        "/v1/account/signin",
+        &[("x-forwarded-for", "203.0.113.9")],
+        json!({"email": "real@example.org"}).to_string().as_bytes(),
+    );
+    assert_eq!(r.status, 200, "expired links stop counting");
+}
+
+/// Review L2 and N2: sent titles are gone after a week (even if the device
+/// never comes back), and the server takes reminders only 61 days ahead.
+#[test]
+fn shared_reminders_follow_the_documented_retention_and_horizon() {
+    let lab = Lab::hosted("hosted-l2", |_| {});
+    let (mut d, _) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.sync();
+    d.client.extra_on(&d.store, "email_reminders", 1).unwrap();
+    let dest = d
+        .client
+        .add_destination(
+            &d.store,
+            &NewDestination {
+                channel: "email".into(),
+                address: Some("ana@example.org".into()),
+                push: None,
+                include_title: true,
+            },
+        )
+        .unwrap();
+    let c: String = emails_to(&lab, "ana@example.org")
+        .pop()
+        .unwrap()
+        .subject
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    d.client.verify_destination(&d.store, &dest.id, &c).unwrap();
+    let now = lab.clock.now_ms();
+    let far = ReminderSchedule {
+        reminders: vec![SharedReminder {
+            due_ms: now + 62 * DAY,
+            title: None,
+        }],
+    };
+    assert!(
+        d.client.put_reminders(&d.store, &dest.id, &far).is_err(),
+        "beyond the 60 days disclosed"
+    );
+    let soon = ReminderSchedule {
+        reminders: vec![SharedReminder {
+            due_ms: now + 1000,
+            title: Some("Check the sump pump".into()),
+        }],
+    };
+    d.client.put_reminders(&d.store, &dest.id, &soon).unwrap();
+    lab.clock.advance(2000);
+    lab.tick();
+    let n = |lab: &Lab| -> i64 {
+        accounts_db(lab)
+            .query_row("SELECT COUNT(*) FROM reminders", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(n(&lab), 1, "kept a week after sending");
+    lab.clock.advance(8 * DAY);
+    lab.tick();
+    assert_eq!(n(&lab), 0, "then gone, without the device coming back");
+    let all = std::fs::read(lab.dir.join("accounts.db")).unwrap();
+    assert!(!all.windows(14).any(|w| w == b"Check the sump"));
+}
+
+/// Review M1: push endpoints are parsed, and tricks are refused.
+#[test]
+fn push_endpoints_cannot_smuggle_another_host() {
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    let lab = Lab::hosted("hosted-m1", |_| {});
+    let (mut d, _) = hosted_household(&lab, "Ana", "ana@example.org");
+    d.sync();
+    d.client.extra_on(&d.store, "push_reminders", 1).unwrap();
+    let ua = p256::SecretKey::from_slice(&[3u8; 32]).unwrap();
+    let p256dh = housewright_crypto::encoding::b64(ua.public_key().to_sec1_point(false).as_bytes());
+    let auth = housewright_crypto::encoding::b64(&[5u8; 16]);
+    for bad in [
+        "https://evil.example?.notify.windows.com/x",
+        "https://169.254.169.254#.notify.windows.com",
+        "https://fcm.googleapis.com@evil.example/x",
+        "https://127.0.0.1/x",
+    ] {
+        let r = d.client.add_destination(
+            &d.store,
+            &NewDestination {
+                channel: "push".into(),
+                address: None,
+                push: Some(PushSubscription {
+                    endpoint: bad.into(),
+                    p256dh: p256dh.clone(),
+                    auth: auth.clone(),
+                }),
+                include_title: false,
+            },
+        );
+        assert!(r.is_err(), "{bad}");
+    }
+}
+
+/// Review N1: the test checkout page exists only in test mode.
+#[test]
+fn the_test_checkout_page_is_only_for_the_test_provider() {
+    let lab = Lab::hosted("hosted-n1", |_| {});
+    assert_eq!(raw(&lab, "GET", "/a/test-checkout", &[], b"").status, 200);
+    let real = Lab::hosted("hosted-n1-real", |c| {
+        c.providers.billing = "paddle".into();
+        let dir = std::env::temp_dir().join(format!("hw-n1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("k"), "not-a-real-key").unwrap();
+        c.paddle.api_key_file = Some(dir.join("k"));
+    });
+    assert_eq!(raw(&real, "GET", "/a/test-checkout", &[], b"").status, 404);
 }

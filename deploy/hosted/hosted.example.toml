@@ -24,10 +24,21 @@ second_warning_days = 7
 [caps]
 texts = 50
 labels = 30
-trial_texts = 10
-trial_labels = 5
+# Texts and AI label reading come with a paid plan only (D-221).
+trial_texts = 0
+trial_labels = 0
 texts_topup = 100
 labels_topup = 50
+
+# Service-wide daily ceilings (review H2, M3). Reaching one makes the
+# extras fall back calmly; nothing is billed. Keep the provider-side spend
+# limits (GO-LIVE steps 7 and 8) at or below these.
+[limits]
+daily_texts = 2000
+daily_labels = 1000
+daily_code_mail = 2000
+codes_per_recipient_day = 3
+adds_per_household_day = 10
 
 # What the app shows. Must say the same as the prices in Paddle.
 [prices]

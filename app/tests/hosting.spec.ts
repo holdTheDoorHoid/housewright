@@ -27,6 +27,7 @@ interface Sent {
   subject: string;
   text: string;
   bytes: number;
+  reference?: string;
 }
 
 function outbox(): Sent[] {
@@ -59,7 +60,7 @@ async function webhook(event: object) {
   expect(r.status).toBe(200);
 }
 
-function subscription(id: string, household: string, status: string, occurred: string) {
+function subscription(id: string, txn: string | null, status: string, occurred: string) {
   return {
     event_id: id,
     event_type: 'subscription.updated',
@@ -68,7 +69,7 @@ function subscription(id: string, household: string, status: string, occurred: s
       id: 'sub_e2e',
       status,
       customer_id: 'ctm_e2e',
-      custom_data: { household },
+      transaction_id: txn,
       billing_cycle: { interval: 'month', frequency: 1 },
       items: [{ price: { id: 'pri_e2e_month' }, quantity: 1 }],
     },
@@ -177,11 +178,13 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
   // The e-mailed link opens a page that shows the same number and asks.
   const mail = await waitFor(() => outbox().find((m) => m.kind === 'email' && m.to === EMAIL), 'the sign-in e-mail');
   const link = /(http:\/\/\S+\/a\/#t=\S+)/.exec(mail.text)![1];
+  // Review M4: the number is never in the e-mail; the page asks for it.
+  expect(mail.text).not.toContain(` ${shown} `);
   const mailPage = await ctx.newPage();
   await mailPage.goto(link);
-  await expect(mailPage.locator('.number')).toHaveText(shown);
+  await mailPage.getByLabel('Number shown in the app').fill(shown);
   await mailPage.screenshot({ path: 'test-results/hosting-signin-page.png', fullPage: true });
-  await mailPage.getByRole('button', { name: 'Yes, sign me in' }).click();
+  await mailPage.getByRole('button', { name: 'Sign me in' }).click();
   await expect(mailPage.getByText(/Signed in\. Go back/)).toBeVisible();
   await mailPage.close();
 
@@ -225,7 +228,24 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
   await pushCard.getByRole('button', { name: 'Use push in this browser' }).click();
   await expect(pushCard.getByText(/this browser, without titles/)).toBeVisible();
 
+  // Texts and AI label reading wait for a paid plan (review H2).
+  await expect(page.getByTestId('extra-ai_labels').getByTestId('paid-only')).toBeVisible();
+  await expect(page.getByTestId('extra-text_reminders').getByTestId('paid-only')).toBeVisible();
+
+  // Paying: the checkout opens the payment page; the test webhook says paid.
+  await goHash(page, '#/sync');
+  const popup = ctx.waitForEvent('page');
+  await card.getByRole('button', { name: '$5 a month' }).click();
+  await (await popup).close();
+  const checkout = await waitFor(() => outbox().find((m) => m.kind === 'billing' && m.subject === 'checkout'), 'the checkout');
+  // The event names the server's own checkout reference (review M2).
+  await webhook(subscription('evt_e2e_1', checkout.reference!, 'active', new Date().toISOString()));
+  await goHash(page, '#/settings');
+  await goHash(page, '#/sync');
+  await expect(page.getByTestId('plan-state')).toContainText('Paid plan');
+
   // AI label reading: switched on, then offered beside the device's reader.
+  await goHash(page, '#/extras');
   const aiCard = page.getByTestId('extra-ai_labels');
   await aiCard.getByRole('button', { name: /What it shares/ }).click();
   await expect(page.getByTestId('disclosure').getByText(/Only the one photo you choose/)).toBeVisible();
@@ -252,17 +272,7 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
   expect(sent.length).toBe(1);
   expect(sent[0].bytes).toBe(PHOTO.length);
 
-  // Paying: the checkout opens the payment page; the test webhook says paid.
   await goHash(page, '#/sync');
-  const popup = ctx.waitForEvent('page');
-  await card.getByRole('button', { name: '$5 a month' }).click();
-  await (await popup).close();
-  const checkout = await waitFor(() => outbox().find((m) => m.kind === 'billing' && m.subject === 'checkout'), 'the checkout');
-  const household = checkout.to;
-  await webhook(subscription('evt_e2e_1', household, 'active', new Date().toISOString()));
-  await goHash(page, '#/settings');
-  await goHash(page, '#/sync');
-  await expect(page.getByTestId('plan-state')).toContainText('Paid plan');
 
   // Cancelling: one tap, one confirmation.
   await card.getByRole('button', { name: 'Cancel plan' }).click();
@@ -270,7 +280,7 @@ test('hosting: sign up, trial, extras, AI labels, pay, cancel, lapse, download, 
   await waitFor(() => outbox().find((m) => m.kind === 'billing' && m.subject === 'cancel'), 'the cancellation');
 
   // The payment service ends it: hosting pauses, calmly.
-  await webhook(subscription('evt_e2e_2', household, 'canceled', new Date(Date.now() + 1000).toISOString()));
+  await webhook(subscription('evt_e2e_2', null, 'canceled', new Date(Date.now() + 1000).toISOString()));
   await goHash(page, '#/settings');
   await goHash(page, '#/sync');
   await expect(page.getByTestId('hosting-banner')).toContainText('Everything is still on this device');

@@ -36,6 +36,7 @@ hkdf = "0.13"
 hmac = "0.13"
 toml.workspace = true
 base64 = "0.22"
+url = "2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

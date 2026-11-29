@@ -308,6 +308,24 @@ pub(crate) fn tick(state: &AppState) {
             "DELETE FROM webhook_events WHERE received_ms < ?1",
             [now as i64 - 90 * 86_400_000],
         );
+        // Retention as documented (review L2): sent reminders (and their
+        // titles) a week, monthly counts 13 months, daily counters 2 days.
+        let _ = conn.execute(
+            "DELETE FROM reminders WHERE sent_ms IS NOT NULL AND sent_ms < ?1",
+            [now as i64 - 7 * 86_400_000],
+        );
+        let (this_month, _) = month_of(now);
+        let y: i32 = this_month[..4].parse().unwrap_or(1970);
+        let m: i32 = this_month[5..].parse().unwrap_or(1);
+        let (cy, cm) = if m == 1 { (y - 2, 12) } else { (y - 1, m - 1) };
+        let _ = conn.execute(
+            "DELETE FROM usage WHERE month < ?1",
+            [format!("{cy:04}-{cm:02}")],
+        );
+        let _ = conn.execute(
+            "DELETE FROM counters WHERE day < ?1",
+            [day_of(now.saturating_sub(2 * 86_400_000))],
+        );
     }
     h.tickets
         .lock()
@@ -476,29 +494,87 @@ pub(crate) fn usage_view(
     })
 }
 
-/// Spend one of this month's allowance (or a top-up). False when none is
-/// left: the caller falls back, never bills (Owner, D-200).
+/// `YYYY-MM-DD` (UTC).
+pub(crate) fn day_of(now_ms: u64) -> String {
+    let t = jiff::Timestamp::from_millisecond(now_ms as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    t.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
+        .to_string()
+}
+
+/// Add one to a daily counter if it is below `limit`; false if not. The
+/// counters live in accounts.db, so they survive restarts, removing and
+/// re-adding, and cannot be evicted (review M3, M5).
+pub(crate) fn bump_if_under(
+    conn: &Connection,
+    key: &str,
+    now: u64,
+    limit: u32,
+) -> rusqlite::Result<bool> {
+    if limit == 0 {
+        return Ok(false);
+    }
+    let n = conn.execute(
+        "INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1)
+         ON CONFLICT(key, day) DO UPDATE SET count = count + 1 WHERE count < ?3",
+        params![key, day_of(now), limit as i64],
+    )?;
+    Ok(n > 0)
+}
+
+pub(crate) fn unbump(conn: &Connection, key: &str, now: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE counters SET count = count - 1 WHERE key = ?1 AND day = ?2 AND count > 0",
+        params![key, day_of(now)],
+    )?;
+    Ok(())
+}
+
+/// What [`spend`] took, so it can be given back.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spent {
+    topup: bool,
+}
+
+fn service_limit(cfg: &HostedConfig, kind: &str) -> u32 {
+    if kind == "texts" {
+        cfg.limits.daily_texts
+    } else {
+        cfg.limits.daily_labels
+    }
+}
+
+/// Spend one of this month's allowance (or a top-up), and one of the
+/// service's daily ceiling. `None` when either is used up: the caller
+/// falls back, never bills (Owner, D-200; D-222). Done before the provider
+/// is called, and given back with [`refund`] if it fails (review L4).
 pub(crate) fn spend(
     conn: &Connection,
     cfg: &HostedConfig,
     p: &Plan,
     kind: &str,
     now: u64,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<Spent>> {
+    if !bump_if_under(conn, &format!("svc:{kind}"), now, service_limit(cfg, kind))? {
+        return Ok(None);
+    }
     let u = usage_view(conn, cfg, p, now)?;
     let (used, cap) = if kind == "texts" {
         (u.texts_used, u.texts_cap)
     } else {
         (u.labels_used, u.labels_cap)
     };
+    let mut topup = false;
     if used >= cap {
         let n = conn.execute(
             "UPDATE topups SET remaining = remaining - 1 WHERE household = ?1 AND kind = ?2 AND remaining > 0",
             params![p.r#ref, kind],
         )?;
         if n == 0 {
-            return Ok(false);
+            unbump(conn, &format!("svc:{kind}"), now)?;
+            return Ok(None);
         }
+        topup = true;
     }
     let col = if kind == "texts" { "texts" } else { "labels" };
     conn.execute(
@@ -508,23 +584,50 @@ pub(crate) fn spend(
         ),
         params![p.r#ref, u.month],
     )?;
-    Ok(true)
+    Ok(Some(Spent { topup }))
 }
 
-/// Whether one more is available (without spending it).
-pub(crate) fn can_spend(
+/// Give back what [`spend`] took (the provider call failed).
+pub(crate) fn refund(
+    conn: &Connection,
+    p: &Plan,
+    kind: &str,
+    spent: Spent,
+    now: u64,
+) -> rusqlite::Result<()> {
+    let (month, _) = month_of(now);
+    let col = if kind == "texts" { "texts" } else { "labels" };
+    conn.execute(
+        &format!(
+            "UPDATE usage SET {col} = {col} - 1 WHERE household = ?1 AND month = ?2 AND {col} > 0"
+        ),
+        params![p.r#ref, month],
+    )?;
+    if spent.topup {
+        conn.execute(
+            "UPDATE topups SET remaining = remaining + 1 WHERE household = ?1 AND kind = ?2",
+            params![p.r#ref, kind],
+        )?;
+    }
+    unbump(conn, &format!("svc:{kind}"), now)
+}
+
+/// Whether the service-wide daily ceiling for `kind` is reached.
+pub(crate) fn service_full(
     conn: &Connection,
     cfg: &HostedConfig,
-    p: &Plan,
     kind: &str,
     now: u64,
 ) -> rusqlite::Result<bool> {
-    let u = usage_view(conn, cfg, p, now)?;
-    Ok(if kind == "texts" {
-        u.texts_used < u.texts_cap || u.texts_topup_left > 0
-    } else {
-        u.labels_used < u.labels_cap || u.labels_topup_left > 0
-    })
+    let n: i64 = conn
+        .query_row(
+            "SELECT count FROM counters WHERE key = ?1 AND day = ?2",
+            params![format!("svc:{kind}"), day_of(now)],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(n >= service_limit(cfg, kind) as i64)
 }
 
 /// The plan as people see it.

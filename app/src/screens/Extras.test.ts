@@ -37,7 +37,8 @@ function extras(over: Partial<ExtrasStatus> = {}): ExtrasStatus {
     disclosures,
     destinations: [],
     usage: null,
-    state: 'trial',
+    state: 'active',
+    paid: true,
     push_key: null,
     ...over,
   };
@@ -76,6 +77,16 @@ describe('Extras', () => {
     useBackend(new FakeBackend({ extras_status: () => extras({ hosted: false }) }));
     render(Extras);
     expect(await screen.findByText(/Extras come with Housewright hosting/)).toBeTruthy();
+  });
+
+  it('texts and AI label reading wait for a paid plan', async () => {
+    useBackend(new FakeBackend({ extras_status: () => extras({ state: 'trial', paid: false }) }));
+    render(Extras);
+    const ai = await screen.findByTestId('extra-ai_labels');
+    expect(within(ai).getByTestId('paid-only')).toBeTruthy();
+    expect(within(ai).queryByRole('button', { name: /What it shares/ })).toBeNull();
+    // E-mail is offered in the trial.
+    expect(within(screen.getByTestId('extra-email_reminders')).getByRole('button', { name: /What it shares/ })).toBeTruthy();
   });
 
   it('members cannot switch extras on', async () => {

@@ -41,6 +41,10 @@ type R<T> = Result<T, ApiErr>;
 const SIGNIN_MS: u64 = 15 * 60 * 1000;
 const SESSION_MS: u64 = 90 * 86_400_000;
 const CODE_TRIES: i64 = 5;
+/// Wrong numbers typed on the sign-in page before the link dies.
+const PAGE_TRIES: i64 = 3;
+/// Sign-in links that may wait, unused, for one mailbox.
+const MAILBOX_WAITING: i64 = 3;
 
 fn hosted(s: &AppState) -> R<&Hosted> {
     s.hosted().ok_or_else(ApiErr::not_found)
@@ -92,10 +96,24 @@ pub async fn signin_start(
         let email = normal_email(&req.email)
             .ok_or_else(|| ApiErr::bad("That doesn't look like an e-mail address."))?;
         s.limit("signin", &ip.0)?;
-        // Per mailbox too, keyed by a hash (the limiter never holds the
-        // address itself).
-        s.limit("signin-email", &format!("e:{}", hash(&email)))?;
         let now = s.now();
+        // Per mailbox (review M5): at most three links waiting at once,
+        // counted in accounts.db (nothing can evict it), and a link that
+        // was used, cancelled or has expired no longer counts, so a real
+        // person is never locked out for more than the 15 minutes a link
+        // lives.
+        let waiting: i64 = h.db().query_row(
+            "SELECT COUNT(*) FROM signins WHERE email = ?1 AND state = 'pending' AND expires_ms > ?2",
+            params![email, now as i64],
+            |r| r.get(0),
+        )?;
+        if waiting >= MAILBOX_WAITING {
+            return Err(ApiErr::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Several sign-in links are already waiting for this address. Use one of them, or wait 15 minutes.",
+            ));
+        }
         let id = random_hex::<16>();
         let secret = random_token::<32>();
         let token = random_token::<32>();
@@ -142,7 +160,7 @@ pub async fn signin_start(
             to: email,
             subject: "Your Housewright sign-in link".into(),
             text: format!(
-                "{first}\n\nOpen this link to sign in:\n{link}\n\nOr type this code in the app: {code}\n\nThe app is showing the number {match_number}. Only confirm if it matches.\n\nThe link and code work once, for 15 minutes. If you did not ask, ignore this e-mail; nothing happens.\n\n{}\n{}",
+                "{first}\n\nOpen this link, then type the four-digit number your Housewright app is showing:\n{link}\n\nOr type this code in the app: {code}\n\nIf no app of yours is showing a number, you did not ask: ignore this e-mail, or open the link and choose \"This was not me\". Nothing happens.\n\nThe link and code work once, for 15 minutes.\n\n{}\n{}",
                 h.cfg.seller_name, h.cfg.support_email
             ),
         };
@@ -177,18 +195,19 @@ fn no_link() -> ApiErr {
     )
 }
 
-fn pending_by_token(h: &Hosted, token: &str, now: u64) -> R<(String, String)> {
+fn pending_by_token(h: &Hosted, token: &str, now: u64) -> R<(String, String, i64)> {
     h.db()
         .query_row(
-            "SELECT id, match_number FROM signins WHERE token_hash = ?1 AND state = 'pending' AND expires_ms > ?2",
+            "SELECT id, match_number, page_attempts FROM signins WHERE token_hash = ?1 AND state = 'pending' AND expires_ms > ?2",
             params![hash(token), now as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(no_link)
 }
 
-/// `POST /v1/account/signin/look`: the number to compare, before confirming.
+/// `POST /v1/account/signin/look`: is the link still good? (Says nothing
+/// else: the number to type is on the device that asked, review M4.)
 pub async fn signin_look(
     State(s): State<AppState>,
     ip: ClientIp,
@@ -197,16 +216,41 @@ pub async fn signin_look(
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
     let req: SigninToken = json(&body)?;
-    let (_, match_number) = pending_by_token(h, &req.token, s.now())?;
-    Ok(Json(SigninLook { match_number }))
+    pending_by_token(h, &req.token, s.now())?;
+    Ok(Json(SigninLook { pending: true }))
 }
 
-/// `POST /v1/account/signin/confirm`: the person said yes on the page.
+/// `POST /v1/account/signin/confirm`: the person typed the number their
+/// device shows (D-225). Three wrong numbers end the sign-in.
 pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
     let h = hosted(&s)?;
     s.limit("signin-link", &ip.0)?;
-    let req: SigninToken = json(&body)?;
-    let (id, _) = pending_by_token(h, &req.token, s.now())?;
+    let req: SigninConfirm = json(&body)?;
+    let (id, want, tries) = pending_by_token(h, &req.token, s.now())?;
+    let typed: String = req
+        .match_number
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if tries >= PAGE_TRIES || !same(&typed, &want) {
+        let conn = h.db();
+        conn.execute(
+            "UPDATE signins SET page_attempts = page_attempts + 1 WHERE id = ?1",
+            [&id],
+        )?;
+        if tries + 1 >= PAGE_TRIES {
+            conn.execute(
+                "UPDATE signins SET state = 'cancelled', token_hash = NULL WHERE id = ?1",
+                [&id],
+            )?;
+            return Err(no_link());
+        }
+        return Err(ApiErr::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong_number",
+            "That is not the number the app is showing. If you did not ask to sign in, choose \"This was not me\".",
+        ));
+    }
     // Single use: the token's hash is dropped with the state change.
     let n = h.db().execute(
         "UPDATE signins SET state = 'approved', token_hash = NULL WHERE id = ?1 AND state = 'pending'",
@@ -215,6 +259,20 @@ pub async fn signin_confirm(State(s): State<AppState>, ip: ClientIp, body: Bytes
     if n == 0 {
         return Err(no_link());
     }
+    Ok(StatusCode::OK)
+}
+
+/// `POST /v1/account/signin/cancel`: "This was not me". The link and the
+/// code stop working at once (review M4).
+pub async fn signin_cancel(State(s): State<AppState>, ip: ClientIp, body: Bytes) -> R<StatusCode> {
+    let h = hosted(&s)?;
+    s.limit("signin-link", &ip.0)?;
+    let req: SigninToken = json(&body)?;
+    let (id, _, _) = pending_by_token(h, &req.token, s.now())?;
+    h.db().execute(
+        "UPDATE signins SET state = 'cancelled', token_hash = NULL WHERE id = ?1",
+        [&id],
+    )?;
     Ok(StatusCode::OK)
 }
 
@@ -490,6 +548,15 @@ fn need_plan(h: &Hosted, a: &Account) -> R<Plan> {
     plan_of(h, a)?.ok_or_else(|| ApiErr::conflict("Start the free trial first."))
 }
 
+/// The payment service says this subscription has already ended (so a
+/// failed cancel is not a reason to keep anything, review L3).
+fn ended_at_provider(h: &Hosted, sub: &str) -> bool {
+    matches!(
+        h.providers.billing.subscription_status(sub).as_deref(),
+        Ok("canceled" | "paused")
+    )
+}
+
 fn provider_err(e: String) -> ApiErr {
     eprintln!("housewright-server: payment provider: {e}");
     ApiErr::new(
@@ -528,7 +595,7 @@ pub async fn checkout(
             "texts" | "labels" => {}
             _ => return Err(ApiErr::bad("unknown plan")),
         }
-        let url = h
+        let c = h
             .providers
             .billing
             .checkout(&CheckoutParams {
@@ -538,7 +605,13 @@ pub async fn checkout(
                 email: &a.email,
             })
             .map_err(provider_err)?;
-        Ok(Json(OpenUrl { url }))
+        // The server's own record of what this checkout is for; events
+        // are matched against it, not against their custom data (M2).
+        h.db().execute(
+            "INSERT OR REPLACE INTO checkouts (id, household, what, created_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![c.reference, p.r#ref, req.plan, s.now() as i64],
+        )?;
+        Ok(Json(OpenUrl { url: c.url }))
     })
     .await
 }
@@ -607,10 +680,17 @@ pub async fn cancel(State(s): State<AppState>, headers: HeaderMap) -> R<StatusCo
                 "There is no paid plan to cancel. The free trial simply ends; nothing is charged.",
             )
         })?;
-        h.providers
-            .billing
-            .cancel(&sub, false)
-            .map_err(provider_err)?;
+        if let Err(e) = h.providers.billing.cancel(&sub, false) {
+            // Stale here? Ask the payment service (review L3).
+            if ended_at_provider(h, &sub) {
+                let mail = plans::lapse(&h.db(), &h.cfg, &p.r#ref, s.now())?;
+                if let Some(m) = mail {
+                    let _ = h.providers.mailer.send(&m);
+                }
+                return Ok(StatusCode::ACCEPTED);
+            }
+            return Err(provider_err(e));
+        }
         Ok(StatusCode::ACCEPTED)
     })
     .await
@@ -653,11 +733,10 @@ pub async fn delete_account(
         if let Some(p) = &p {
             if let Some(sub) = &p.subscription
                 && matches!(p.state.as_str(), "active" | "past_due")
+                && let Err(e) = h.providers.billing.cancel(sub, true)
+                && !ended_at_provider(h, sub)
             {
-                h.providers
-                    .billing
-                    .cancel(sub, true)
-                    .map_err(provider_err)?;
+                return Err(provider_err(e));
             }
             plans::delete_household(&s, &p.r#ref)?;
         }
@@ -695,6 +774,7 @@ pub async fn webhook(
             WebhookError::Malformed(m) => ApiErr::bad(m),
         })?;
         let mut mail = None;
+        let mut to_cancel: Option<String> = None;
         {
             let mut conn = h.db();
             let tx = conn.transaction()?;
@@ -707,72 +787,144 @@ pub async fn webhook(
             }
             match &ev.kind {
                 BillingKind::Subscription {
-                    household,
+                    household: hint,
                     subscription,
+                    transaction,
                     customer,
                     status,
                     period,
                     blocks,
                     ends_ms,
                 } => {
-                    if let Some(p) = plans::by_ref(&tx, household)? {
-                        let other_sub = p
-                            .subscription
-                            .as_ref()
-                            .is_some_and(|s| s != subscription)
-                            && matches!(p.state.as_str(), "active" | "past_due");
-                        if !other_sub && ev.occurred_ms >= p.last_event_ms {
-                            tx.execute(
-                                "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
-                                     period = COALESCE(?4, period), blocks = ?5, ends_ms = ?6, last_event_ms = ?7
-                                 WHERE ref = ?1",
-                                params![
-                                    household,
-                                    subscription,
-                                    customer,
-                                    period,
-                                    *blocks as i64,
-                                    ends_ms.map(|v| v as i64),
-                                    ev.occurred_ms as i64
-                                ],
-                            )?;
-                            match status.as_str() {
-                                "active" | "past_due" => {
-                                    // Paid (again): out of trial or read-only.
-                                    tx.execute(
-                                        "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
-                                             read_only_since_ms = NULL, delete_at_ms = NULL,
-                                             warned1_ms = NULL, warned2_ms = NULL
-                                         WHERE ref = ?1",
-                                        params![household, status],
-                                    )?;
-                                }
-                                _ => {
-                                    mail = plans::lapse(&tx, &h.cfg, household, now)?;
+                    // Which household: the one that already has this
+                    // subscription, else the one the server's own checkout
+                    // record names. The event's custom data is only a hint
+                    // and never decides (review M2).
+                    let known = tx
+                        .query_row(
+                            "SELECT ref FROM households WHERE subscription = ?1",
+                            [subscription],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    let from_checkout = match transaction {
+                        Some(t) => tx
+                            .query_row(
+                                "SELECT household FROM checkouts WHERE id = ?1 AND what IN ('month', 'year')",
+                                [t],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()?,
+                        None => None,
+                    };
+                    let target = known.clone().or(from_checkout.clone());
+                    if let (Some(t), Some(hint)) = (&target, hint)
+                        && t != hint
+                    {
+                        flag(&tx, now, Some(subscription), "custom data names another household; the server's record was used")?;
+                    }
+                    match (target.and_then(|r| plans::by_ref(&tx, &r).ok().flatten()), period) {
+                        (None, _) if from_checkout.is_some() && status != "ended" => {
+                            // Our checkout, but the account was deleted
+                            // meanwhile: never keep billing it (review L3).
+                            flag(&tx, now, Some(subscription), "subscription for a deleted account; cancelled")?;
+                            to_cancel = Some(subscription.clone());
+                        }
+                        (None, _) => {
+                            flag(&tx, now, Some(subscription), "subscription for no checkout this server made; ignored")?;
+                        }
+                        (Some(_), None) => {
+                            flag(&tx, now, Some(subscription), "subscription without exactly one plan price; ignored")?;
+                        }
+                        (Some(_), Some(_)) if status == "trialing" => {
+                            flag(&tx, now, Some(subscription), "Paddle trial; not treated as paid")?;
+                        }
+                        (Some(p), Some(_))
+                            if known.is_none()
+                                && status != "ended"
+                                && (p.state == "deleted"
+                                    || (p.subscription.is_some()
+                                        && matches!(p.state.as_str(), "active" | "past_due"))) =>
+                        {
+                            // A second payment, or one for a deleted
+                            // household: cancel it at once (review L3).
+                            flag(&tx, now, Some(subscription), "duplicate or orphaned subscription; cancelled")?;
+                            to_cancel = Some(subscription.clone());
+                        }
+                        (Some(p), Some(period)) => {
+                            if ev.occurred_ms >= p.last_event_ms {
+                                let household = &p.r#ref;
+                                tx.execute(
+                                    "UPDATE households SET subscription = ?2, customer = COALESCE(?3, customer),
+                                         period = ?4, blocks = ?5, ends_ms = ?6, last_event_ms = ?7
+                                     WHERE ref = ?1",
+                                    params![
+                                        household,
+                                        subscription,
+                                        customer,
+                                        period,
+                                        *blocks as i64,
+                                        ends_ms.map(|v| v as i64),
+                                        ev.occurred_ms as i64
+                                    ],
+                                )?;
+                                match status.as_str() {
+                                    "active" | "past_due" => {
+                                        // Paid (again): out of trial or read-only.
+                                        tx.execute(
+                                            "UPDATE households SET state = ?2, paid_ever = 1, trial_ends_ms = NULL,
+                                                 read_only_since_ms = NULL, delete_at_ms = NULL,
+                                                 warned1_ms = NULL, warned2_ms = NULL
+                                             WHERE ref = ?1",
+                                            params![household, status],
+                                        )?;
+                                    }
+                                    _ => {
+                                        mail = plans::lapse(&tx, &h.cfg, household, now)?;
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 BillingKind::Purchase {
-                    household,
+                    transaction,
                     what,
                     quantity,
                 } => {
-                    let each = if what == "texts" {
-                        h.cfg.caps.texts_topup
-                    } else {
-                        h.cfg.caps.labels_topup
-                    };
-                    tx.execute(
-                        "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
-                         ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
-                        params![household, what, (each as i64) * (*quantity as i64)],
-                    )?;
+                    // Top-ups only for a checkout this server made, for the
+                    // same thing (review M2).
+                    let rec = tx
+                        .query_row(
+                            "SELECT household FROM checkouts WHERE id = ?1 AND what = ?2",
+                            params![transaction, what],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    match rec {
+                        Some(household) => {
+                            let each = if what == "texts" {
+                                h.cfg.caps.texts_topup
+                            } else {
+                                h.cfg.caps.labels_topup
+                            };
+                            tx.execute(
+                                "INSERT INTO topups (household, kind, remaining) VALUES (?1, ?2, ?3)
+                                 ON CONFLICT(household, kind) DO UPDATE SET remaining = remaining + excluded.remaining",
+                                params![household, what, (each as i64) * (*quantity as i64)],
+                            )?;
+                        }
+                        None => flag(&tx, now, None, "top-up for no checkout this server made; ignored")?,
+                    }
                 }
                 BillingKind::Ignored => {}
             }
             tx.commit()?;
+        }
+        if let Some(sub) = to_cancel
+            && let Err(e) = h.providers.billing.cancel(&sub, true)
+        {
+            eprintln!("housewright-server: cancelling an orphaned subscription failed: {e}");
         }
         if let Some(m) = mail
             && let Err(e) = h.providers.mailer.send(&m)
@@ -782,6 +934,22 @@ pub async fn webhook(
         Ok(StatusCode::OK)
     })
     .await
+}
+
+/// Something about billing the operator should look at (review L3). The
+/// server logs one line too; `billing_flags` keeps the detail.
+fn flag(
+    conn: &rusqlite::Connection,
+    now: u64,
+    subscription: Option<&String>,
+    note: &str,
+) -> rusqlite::Result<()> {
+    eprintln!("housewright-server: billing needs a look: {note}");
+    conn.execute(
+        "INSERT INTO billing_flags (at_ms, subscription, note) VALUES (?1, ?2, ?3)",
+        params![now as i64, subscription, note],
+    )?;
+    Ok(())
 }
 
 // -- pages -------------------------------------------------------------------
@@ -827,6 +995,10 @@ pub async fn page_js() -> Response {
     page(SIGNIN_JS.into(), "text/javascript; charset=utf-8")
 }
 pub async fn test_checkout(State(s): State<AppState>) -> Response {
+    // Only with the test payment provider (review N1).
+    if s.hosted().is_none_or(|h| h.cfg.providers.billing != "fake") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     page(seller(&s, TEST_CHECKOUT), "text/html; charset=utf-8")
 }
 pub async fn page_redirect() -> Response {

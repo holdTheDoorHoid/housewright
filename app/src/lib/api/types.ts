@@ -2078,6 +2078,7 @@ export interface PageCheck {
   served_digest: string;
   app_digest: string;
   differing: string[];
+  release: number;
 }
 
 export interface HostingStatus {
@@ -2124,6 +2125,8 @@ export interface ExtrasStatus {
   destinations: Destination[];
   usage: UsageView | null;
   state: PlanView['state'] | null;
+  /** Texts and AI label reading need a paid plan (D-221). */
+  paid: boolean;
   push_key: string | null;
 }
 

@@ -46,9 +46,12 @@ fn rule(bucket: &str) -> (f64, f64) {
         // Per link id (not per address): page loads and reply reads.
         "link-per-link" => (120.0, 120.0),
         // Hosting (Phase 11). Starting a sign-in sends an e-mail: per
-        // address, and per mailbox (keyed by a hash of the e-mail).
+        // address (IPv6 per /64) here; per mailbox in accounts.db, which
+        // nothing can evict (review M5).
         "signin" => (5.0, 0.5),
-        "signin-email" => (3.0, 3.0 / 60.0),
+        // Creating a hosted household with a wrong claim (a right one is
+        // a single-use secret and needs no limit; review M5).
+        "create-bad" => (5.0, 5.0 / 60.0),
         "signin-link" => (20.0, 10.0),
         "signin-poll" => (120.0, 60.0),
         "webhook" => (300.0, 300.0),
@@ -66,8 +69,7 @@ fn global_rule(bucket: &str) -> (f64, f64) {
         "create" => (20.0, 20.0 / 60.0),
         "recovery" => (100.0, 100.0),
         "link-bad" => (300.0, 100.0),
-        "signin" => (200.0, 20.0),
-        "signin-email" => (100_000.0, 100_000.0),
+        "create-bad" => (20.0, 20.0 / 60.0),
         _ => (600.0, 600.0),
     }
 }
@@ -103,7 +105,12 @@ impl Limiter {
         }
         // Valid link holders have no server-wide ceiling: each link has its
         // own quota, so junk elsewhere can never block them (D-189).
-        if matches!(bucket, "link" | "link-send" | "link-per-link") {
+        // Sign-in has none either (review M5): a few addresses must not
+        // lock everyone out; the per-mailbox limit bounds e-mail volume.
+        if matches!(
+            bucket,
+            "link" | "link-send" | "link-per-link" | "signin" | "signin-link" | "signin-poll"
+        ) {
             return true;
         }
         let g = global_rule(bucket);

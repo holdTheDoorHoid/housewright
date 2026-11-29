@@ -1698,6 +1698,7 @@ dependencies = [
  "tower",
  "tower-http",
  "ureq",
+ "url",
 ]
 
 [[package]]

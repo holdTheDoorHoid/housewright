@@ -55,6 +55,20 @@ fn outbox(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// A network where the tenant page and the health check cannot be reached.
+struct NoPage(UreqTransport);
+impl housewright_sync::Transport for NoPage {
+    fn send(
+        &mut self,
+        req: housewright_sync::HttpRequest,
+    ) -> Result<housewright_sync::HttpResponse, String> {
+        if req.url.contains("/l/") || req.url.ends_with("/v1/health") {
+            return Err("offline".into());
+        }
+        self.0.send(req)
+    }
+}
+
 fn call(api: &mut Api, cmd: &str, args: Value) -> Value {
     api.call(cmd, args)
         .unwrap_or_else(|e| panic!("{cmd} failed: {e}"))
@@ -169,6 +183,57 @@ fn hosting_through_the_api() {
     // Unchanged: a second upload sends nothing.
     assert_eq!(call(&mut a, "extras_upload_reminders", Value::Null), 0);
 
+    // Review H2: no AI label reading (or texts) in the trial.
+    let e = a
+        .call(
+            "extras_set",
+            json!({"extra": "ai_labels", "on": true, "disclosure": 1}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "paid_plan_needed");
+    // Pay: the checkout is made by the server, and Paddle's (signed)
+    // event names its reference.
+    let checkout = call(&mut a, "hosting_checkout", json!({"plan": "month"}));
+    assert!(checkout["url"].as_str().unwrap().contains("test-checkout"));
+    let reference = outbox(&dir)
+        .into_iter()
+        .rfind(|m| m["kind"] == "billing" && m["subject"] == "checkout")
+        .unwrap()["reference"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let body = json!({"event_id": "evt_api_1", "event_type": "subscription.created",
+        "occurred_at": "2027-01-15T10:00:00Z",
+        "data": {"id": "sub_api", "status": "active", "customer_id": "ctm_api", "transaction_id": reference,
+                 "billing_cycle": {"interval": "month", "frequency": 1},
+                 "items": [{"price": {"id": "pri_test_month"}, "quantity": 1}]}})
+    .to_string();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let sig =
+        housewright_server::hosted::providers::paddle_sign(b"test-secret", ts, body.as_bytes());
+    let mut t = UreqTransport::default();
+    let r = housewright_sync::Transport::send(
+        &mut t,
+        housewright_sync::HttpRequest {
+            method: "POST".into(),
+            url: format!("{url}/v1/billing/webhook"),
+            headers: vec![
+                ("content-type".into(), "application/json".into()),
+                ("paddle-signature".into(), sig),
+            ],
+            body: body.into_bytes(),
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        call(&mut a, "hosting_status", Value::Null)["plan"]["state"],
+        "active"
+    );
+
     // AI label reading: one photo in, a draft out.
     call(
         &mut a,
@@ -197,18 +262,31 @@ fn hosting_through_the_api() {
     assert_eq!(pc["matches"], true);
     let links = call(&mut a, "links_status", Value::Null);
     assert!(links["page_warning"].is_null());
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    call(&mut a, "create_report_link", json!({"property_id": pid}));
+    // Review L1: when the page (or /v1/health) cannot be fetched, the page
+    // is "not verified" and no hosted link is made.
+    a.set_transport(Box::new(NoPage(UreqTransport::default())));
+    let e = a
+        .call("create_report_link", json!({"property_id": pid}))
+        .unwrap_err();
+    assert_eq!(e.code, "page_unchecked", "{}", e.message);
+    a.set_transport(Box::new(UreqTransport::default()));
 
-    // Download, checkout, cancel (nothing to cancel in a trial: says so).
+    // Download (an address on the hosting server only), cancel.
     let dl = call(&mut a, "hosting_download", Value::Null);
-    assert!(dl["url"].as_str().unwrap().contains("/v1/archive/"));
     assert!(
-        call(&mut a, "hosting_checkout", json!({"plan": "year"}))["url"]
+        dl["url"]
             .as_str()
             .unwrap()
-            .contains("test-checkout")
+            .starts_with(&format!("{url}/v1/archive/"))
     );
-    let e = a.call("hosting_cancel", Value::Null).unwrap_err();
-    assert!(e.message.contains("nothing is charged"), "{}", e.message);
+    call(&mut a, "hosting_cancel", Value::Null);
+    assert!(
+        outbox(&dir)
+            .iter()
+            .any(|m| m["kind"] == "billing" && m["subject"] == "cancel" && m["to"] == "sub_api")
+    );
 
     // Off deletes what was shared.
     call(

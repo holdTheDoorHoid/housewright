@@ -299,9 +299,9 @@
     {/if}
     <p><button class="quiet" onclick={signout}>Sign out</button></p>
   {:else if matchNumber}
-    <p>We sent a sign-in link to <strong>{email}</strong>. Open it on any device and confirm. This device shows:</p>
+    <p>We sent a sign-in link to <strong>{email}</strong>. Open it on any device, and type this number on the page it opens:</p>
     <p class="match" data-testid="match-number">{matchNumber}</p>
-    <p class="small muted">Only confirm if the page shows the same number. Or type the code from the e-mail:</p>
+    <p class="small muted">The number is only here, never in the e-mail: typing it proves the sign-in is yours. Or type the code from the e-mail:</p>
     <form onsubmit={(e) => { e.preventDefault(); check(code); }}>
       <label for="code">Code from the e-mail</label>
       <input id="code" bind:value={code} autocomplete="one-time-code" />
@@ -327,7 +327,11 @@
     </form>
   {/if}
   {#if info}
-    <p class="muted small legal">{info.seller} · <a href={info.privacy_url} onclick={(e) => { e.preventDefault(); openExternal(info!.privacy_url); }}>Privacy</a> · <a href={info.terms_url} onclick={(e) => { e.preventDefault(); openExternal(info!.terms_url); }}>Terms</a></p>
+    <p class="muted small legal">
+      {info.seller}
+      {#if info.privacy_url} · <a href={info.privacy_url} onclick={(e) => { e.preventDefault(); void openExternal(info!.privacy_url).catch(() => {}); }}>Privacy</a>{/if}
+      {#if info.terms_url} · <a href={info.terms_url} onclick={(e) => { e.preventDefault(); void openExternal(info!.terms_url).catch(() => {}); }}>Terms</a>{/if}
+    </p>
   {/if}
 </div>
 {/if}

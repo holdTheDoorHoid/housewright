@@ -57,7 +57,19 @@ pub const FILES: [(&str, &[u8], &str); 4] = [
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The domain-separation prefix of a release signature.
-const SIG_LABEL: &str = "housewright tenant page release v1\n";
+const SIG_LABEL: &str = "housewright tenant page release v2\n";
+
+/// The release number of the page compiled into this build. Raise it with
+/// every change to `crates/server/page/` (a test pins the digest it
+/// belongs to). Signed releases carry their number, and an app never
+/// accepts a signed release older than its own or than the newest it has
+/// accepted (review N5: no rollback to an old signed page).
+pub const PAGE_RELEASE: u64 = 1;
+
+/// The digest of release [`PAGE_RELEASE`]; a test fails when the page
+/// changes without the number moving.
+pub const PAGE_RELEASE_DIGEST: &str =
+    "53814a0919ecc4823a5d1df675cb74b40fa917ee6bff01245d58582b468a809c";
 
 /// Public Ed25519 keys (hex) whose signed page releases this build
 /// accepts besides its own. Empty until the owner makes the offline
@@ -128,6 +140,9 @@ impl PageManifest {
 pub struct PageRelease {
     pub manifest: PageManifest,
     pub digest: String,
+    /// The release number (monotonic; signed with the digest).
+    #[serde(default)]
+    pub release: u64,
     /// Ed25519 over the label and the digest (hex), when signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
@@ -142,20 +157,22 @@ impl PageRelease {
         PageRelease {
             manifest,
             digest,
+            release: PAGE_RELEASE,
             signature: None,
             key: None,
         }
     }
 
     /// Sign with an Ed25519 seed (the offline release key).
-    pub fn sign(manifest: PageManifest, seed: &[u8; 32]) -> Self {
+    pub fn sign(manifest: PageManifest, release: u64, seed: &[u8; 32]) -> Self {
         let sk = ed25519_dalek::SigningKey::from_bytes(seed);
         let digest = manifest.digest();
-        let msg = format!("{SIG_LABEL}{digest}");
+        let msg = format!("{SIG_LABEL}{release}\n{digest}");
         let sig = ed25519_dalek::Signer::sign(&sk, msg.as_bytes());
         PageRelease {
             manifest,
             digest,
+            release,
             signature: Some(hex(&sig.to_bytes())),
             key: Some(hex(sk.verifying_key().as_bytes())),
         }
@@ -179,7 +196,11 @@ impl PageRelease {
         }
         let pk: [u8; 32] = unhex_array(key)?;
         let sig: [u8; 64] = unhex_array(sig)?;
-        crate::keys::verify(&pk, format!("{SIG_LABEL}{}", self.digest).as_bytes(), &sig)
+        crate::keys::verify(
+            &pk,
+            format!("{SIG_LABEL}{}\n{}", self.release, self.digest).as_bytes(),
+            &sig,
+        )
     }
 }
 
@@ -197,6 +218,9 @@ pub struct PageCheck {
     pub app_digest: String,
     /// Paths (or `csp`) that differ from this app's own release.
     pub differing: Vec<String>,
+    /// The release number accepted (to remember as the new minimum).
+    #[serde(default)]
+    pub release: u64,
 }
 
 /// Judge the served files (path under `/l/` to bytes), the served CSP
@@ -206,6 +230,7 @@ pub fn check_served(
     csp_header: &str,
     release: Option<&PageRelease>,
     trusted: &[&str],
+    min_release: u64,
 ) -> PageCheck {
     let mine = PageManifest::current();
     let got = PageManifest::of(
@@ -236,17 +261,20 @@ pub fn check_served(
     if got.csp != mine.csp {
         differing.push("csp".into());
     }
-    let (matches, how) = if served_digest == app_digest {
-        (true, "same_as_app")
+    let (matches, how, accepted) = if served_digest == app_digest && PAGE_RELEASE >= min_release {
+        (true, "same_as_app", PAGE_RELEASE)
     } else if let Some(r) = release
         && r.digest == served_digest
+        && r.release > PAGE_RELEASE
+        && r.release >= min_release
         && r.verify(trusted).is_ok()
     {
-        (true, "signed_release")
+        (true, "signed_release", r.release)
     } else {
-        (false, "differs")
+        (false, "differs", 0)
     };
     PageCheck {
+        release: accepted,
         matches,
         how: how.into(),
         served_digest,
@@ -268,7 +296,7 @@ mod tests {
 
     #[test]
     fn the_apps_own_page_matches() {
-        let c = check_served(&served(), CSP, None, &[]);
+        let c = check_served(&served(), CSP, None, &[], 0);
         assert!(c.matches);
         assert_eq!(c.how, "same_as_app");
         assert!(c.differing.is_empty());
@@ -278,16 +306,16 @@ mod tests {
     fn a_changed_file_or_a_loosened_csp_does_not() {
         let mut s = served();
         s.get_mut("report.js").unwrap().extend_from_slice(b"\n//x");
-        let c = check_served(&s, CSP, None, &[]);
+        let c = check_served(&s, CSP, None, &[], 0);
         assert!(!c.matches);
         assert_eq!(c.differing, vec!["report.js".to_string()]);
-        let c = check_served(&served(), "default-src *", None, &[]);
+        let c = check_served(&served(), "default-src *", None, &[], 0);
         assert!(!c.matches);
         assert_eq!(c.differing, vec!["csp".to_string()]);
         // A missing file is a difference too.
         let mut s = served();
         s.remove("report.css");
-        assert!(!check_served(&s, CSP, None, &[]).matches);
+        assert!(!check_served(&s, CSP, None, &[], 0).matches);
     }
 
     #[test]
@@ -298,19 +326,56 @@ mod tests {
             .extend_from_slice(b"\n/* v2 */");
         let m = PageManifest::of(s.clone(), CSP, "9.9.9");
         let seed = [7u8; 32];
-        let r = PageRelease::sign(m.clone(), &seed);
+        let r = PageRelease::sign(m.clone(), 2, &seed);
         let key = r.key.clone().unwrap();
-        assert!(check_served(&s, CSP, Some(&r), &[key.as_str()]).matches);
+        assert!(check_served(&s, CSP, Some(&r), &[key.as_str()], 0).matches);
         assert_eq!(
-            check_served(&s, CSP, Some(&r), &[key.as_str()]).how,
+            check_served(&s, CSP, Some(&r), &[key.as_str()], 0).how,
             "signed_release"
         );
         // Untrusted key, unsigned, or a forged digest: refused.
-        assert!(!check_served(&s, CSP, Some(&r), &["00".repeat(32).as_str()]).matches);
-        assert!(!check_served(&s, CSP, Some(&PageRelease::unsigned(m)), &[key.as_str()]).matches);
+        assert!(!check_served(&s, CSP, Some(&r), &["00".repeat(32).as_str()], 0).matches);
+        assert!(
+            !check_served(
+                &s,
+                CSP,
+                Some(&PageRelease::unsigned(m.clone())),
+                &[key.as_str()],
+                0
+            )
+            .matches
+        );
         let mut forged = r.clone();
         forged.manifest.csp = "default-src *".into();
         assert!(forged.verify(&[key.as_str()]).is_err());
+        // Review N5: the number is signed, and old releases are refused.
+        let mut renumbered = r.clone();
+        renumbered.release = 9;
+        assert!(renumbered.verify(&[key.as_str()]).is_err());
+        assert_eq!(
+            check_served(&s, CSP, Some(&r), &[key.as_str()], 0).release,
+            2
+        );
+        assert!(
+            !check_served(&s, CSP, Some(&r), &[key.as_str()], 3).matches,
+            "rollback"
+        );
+        let stale = PageRelease::sign(m, 1, &seed);
+        assert!(
+            !check_served(&s, CSP, Some(&stale), &[key.as_str()], 0).matches,
+            "not newer than the app's own"
+        );
+        // The app's own page after a newer one was accepted: a rollback too.
+        assert!(!check_served(&served(), CSP, None, &[], 2).matches);
+    }
+
+    #[test]
+    fn the_release_number_moves_with_the_page() {
+        assert_eq!(
+            PageManifest::current().digest(),
+            PAGE_RELEASE_DIGEST,
+            "crates/server/page changed: raise PAGE_RELEASE and set PAGE_RELEASE_DIGEST"
+        );
     }
 
     #[test]
