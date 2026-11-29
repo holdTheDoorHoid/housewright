@@ -63,7 +63,7 @@ export class WasmBackend implements Backend {
 
   storage(): string {
     return this.where === 'opfs'
-      ? 'in this browser (SQLite in private browser storage)'
+      ? 'in this browser only, in its private storage'
       : 'in memory only: this browser cannot store it, so it is lost when the tab closes';
   }
 

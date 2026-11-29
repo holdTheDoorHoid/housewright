@@ -1,14 +1,26 @@
-# Dependabot version updates. This file does nothing until the owner turns on
-# Dependabot in the repository settings (see
-# docs/security-reviews/2026-11-29-fixes/ci-supply.md). Minor and patch updates
-# are grouped into one pull request per ecosystem per week, so the owner is not
-# flooded; major updates arrive one at a time.
+# Dependabot version updates. They run as soon as this file is on `main`; no
+# repository setting is needed (alerts and security updates are separate
+# settings; see docs/security-reviews/2026-11-29-fixes/ci-supply.md). Dependabot
+# only opens pull requests: each runs the whole of CI and nothing merges unless
+# someone merges it.
+#
+# What it proposes: minor and patch updates, grouped into one pull request per
+# ecosystem per week. Major versions are left out on purpose (the first run
+# opened eleven at once, 2026-11-29): a major version of a compiler, a build
+# action or a crate is a change someone should choose and test, the Android
+# ones cannot be tested by CI at all (that job is manual), and known
+# vulnerabilities are caught by the two cargo-deny jobs and `npm audit` on
+# every run whatever the version. At most three open at a time per ecosystem.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
@@ -16,6 +28,10 @@ updates:
     directory: /app/src-tauri
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       app-cargo-minor-patch:
         update-types: [minor, patch]
@@ -23,6 +39,10 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
@@ -30,6 +50,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
@@ -37,6 +61,10 @@ updates:
     directory: /app/src-tauri/gen/android
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       gradle-minor-patch:
         update-types: [minor, patch]
@@ -44,6 +72,10 @@ updates:
     directory: /integrations/home-assistant
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       pip-minor-patch:
         update-types: [minor, patch]

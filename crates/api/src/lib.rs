@@ -711,6 +711,7 @@ impl Api {
             name: m.name.clone(),
             role: m.role,
             reminders: m.reminders.clone().unwrap_or_default(),
+            is_person: m.kind.is_person(),
         }
     }
 

@@ -16,7 +16,7 @@ pub const BELONGINGS: &[(&str, &str)] = &[
     ("furniture", "Furniture"),
     ("electronics", "Electronics"),
     ("small_appliances", "Small appliances"),
-    ("jewellery", "Jewellery and watches"),
+    ("jewellery", "Jewelry and watches"),
     ("art", "Art and decor"),
     ("tools", "Tools and equipment"),
     ("bikes_sports", "Bikes and sports gear"),

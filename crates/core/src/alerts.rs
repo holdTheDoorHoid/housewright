@@ -136,7 +136,7 @@ pub fn contractor_notices(
                 NoticeKind::LicenceExpiring,
                 &c.licence,
                 "licence",
-                "Ask for the renewed licence number before you next book them.",
+                "Ask for the renewed license number before you next book them.",
             ),
             (
                 NoticeKind::InsuranceExpiring,
@@ -158,7 +158,12 @@ pub fn contractor_notices(
                 key: format!("{what}:{}", c.id),
                 kind,
                 date,
-                title: format!("{who}: {what} ends {}", text_date(end)),
+                // `what` is part of the stable key; the title uses US spelling.
+                title: format!(
+                    "{who}: {} ends {}",
+                    if what == "licence" { "license" } else { what },
+                    text_date(end)
+                ),
                 body: format!("You marked them as someone you would hire again. {ask}"),
                 target: NoticeTarget::Contractor(c.id),
             });
@@ -282,6 +287,6 @@ mod tests {
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].kind, NoticeKind::LicenceExpiring);
         assert_eq!(n[0].date, date(2027, 1, 2));
-        assert_eq!(n[0].title, "Ruiz Plumbing: licence ends Feb 1, 2027");
+        assert_eq!(n[0].title, "Ruiz Plumbing: license ends Feb 1, 2027");
     }
 }

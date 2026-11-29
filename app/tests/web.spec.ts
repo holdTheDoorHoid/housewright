@@ -136,7 +136,7 @@ test('first run, home questions, starting plan, Today, suggestion, Done, history
   await expect(page.getByTestId('history')).toContainText(`marked '${title}' done`);
   await page.getByRole('link', { name: 'More', exact: true }).click();
   await page.getByRole('link', { name: 'Reminders, calendar and settings' }).click();
-  await expect(page.getByText('private browser storage')).toBeVisible();
+  await expect(page.getByText('in this browser only, in its private storage', { exact: false })).toBeVisible();
 
   expect(errors).toEqual([]);
 });

@@ -5,6 +5,9 @@
   --text: #1f2326;
   --muted: #5b6166;
   --line: #d9d5cc;
+  /* Edges of things you type in or press: at least 3:1 against the page and
+     the card (WCAG 1.4.11). --line stays for dividers only. */
+  --control-line: #868984;
   --accent: #2f6f5e;
   --accent-text: #ffffff;
   --accent-soft: #dcebe5;
@@ -29,6 +32,7 @@
     --text: #eceae5;
     --muted: #a6aaad;
     --line: #3a3f43;
+    --control-line: #7d8387;
     --accent: #6cbca4;
     --accent-text: #0f2a22;
     --accent-soft: #23403a;
@@ -75,7 +79,7 @@ button,
   min-width: var(--tap);
   padding: 0 1rem;
   border-radius: 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -113,7 +117,7 @@ textarea {
   font: inherit;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: 10px;
   min-height: var(--tap);
   padding: 0.5rem 0.75rem;
@@ -144,7 +148,7 @@ label {
 }
 .pill {
   display: inline-block;
-  font-size: 0.8rem;
+  font-size: 0.9rem;
   padding: 0.1rem 0.55rem;
   border-radius: 999px;
   background: var(--surface-2);
@@ -183,4 +187,10 @@ label.check input {
   flex: none;
   margin: 0;
   padding: 0;
+}
+
+/* While a message is showing, the end of the page scrolls clear of it as
+   well as of the tab bar, so nothing under it is out of reach. */
+body:has(.toast) .page {
+  padding-bottom: calc(11rem + env(safe-area-inset-bottom));
 }

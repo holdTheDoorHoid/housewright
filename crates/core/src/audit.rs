@@ -25,13 +25,42 @@ pub struct AuditEntry {
     pub text: String,
 }
 
+/// What a person calls each kind of record. Never the internal name
+/// (`suggestion_answer`): History is read by people, not developers.
 fn noun(kind: EntityKind) -> &'static str {
     match kind {
+        EntityKind::Item => "thing",
         EntityKind::MeterReading => "meter reading",
         EntityKind::CompletionDetail => "completion details",
         EntityKind::TemplateFields => "own fields of template",
+        EntityKind::Profile => "home questions",
+        EntityKind::SuggestionAnswer => "answer to a suggestion",
+        EntityKind::BinderPrint => "binder print",
+        EntityKind::Wall => "wall",
+        EntityKind::Opening => "door or window on the floor plan",
+        EntityKind::PlanPin => "pin on the floor plan",
+        EntityKind::PlanLabel => "label on the floor plan",
+        EntityKind::RecallDismissal => "recall",
+        EntityKind::ContractorRating => "contractor rating",
+        EntityKind::ContractorNote => "contractor note",
+        EntityKind::Supply => "tool or supply",
+        EntityKind::ShareLink => "shared link",
+        EntityKind::LinkReport => "report from a link",
+        EntityKind::LinkReply => "reply to a report",
+        EntityKind::Fact => "home fact",
         k => k.as_str(),
     }
+}
+
+/// "a thing", "an answer to a suggestion".
+fn a_noun(kind: EntityKind) -> String {
+    let n = noun(kind).replace('_', " ");
+    let article = if n.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {n}")
 }
 
 /// The audit trail, oldest first. Consecutive ops by the same author on the
@@ -69,14 +98,49 @@ pub fn audit_log(store: &Store, tz: &TimeZone) -> Result<Vec<AuditEntry>> {
 fn label(store: &Store, kind: EntityKind, id: &str) -> String {
     let data = match store.raw(kind, id) {
         Ok(Some(r)) => r.data,
-        _ => return format!("{} {}", noun(kind), short(id)),
+        _ => return a_noun(kind),
     };
     for key in ["title", "name", "label"] {
         if let Some(Value::String(s)) = data.get(key) {
             return format!("{} '{s}'", noun(kind));
         }
     }
-    format!("{} {}", noun(kind), short(id))
+    a_noun(kind)
+}
+
+/// The title of a task, contractor or thing a record points at, if known.
+fn title_of(store: &Store, kind: EntityKind, id: Option<&Value>) -> Option<String> {
+    let id = id.and_then(Value::as_str)?;
+    let data = store.raw(kind, id).ok().flatten()?.data;
+    ["title", "name"]
+        .iter()
+        .find_map(|k| data.get(*k).and_then(Value::as_str))
+        .map(|t| format!("'{t}'"))
+}
+
+/// Camera file names ("1000000019.jpg", "IMG_2041.HEIC", "PXL_2026...")
+/// say nothing to a reader.
+fn generic_file_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let lower = stem.to_ascii_lowercase();
+    let prefixed = [
+        "img_",
+        "img-",
+        "pxl_",
+        "dsc_",
+        "dsc",
+        "photo_",
+        "image_",
+        "image",
+        "screenshot_",
+    ]
+    .iter()
+    .find_map(|p| lower.strip_prefix(p));
+    let rest = prefixed.unwrap_or(&lower);
+    (prefixed.is_some() || !rest.is_empty())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || "_-. ".contains(c))
 }
 
 fn title_of_task(store: &Store, task: Option<&Value>) -> String {
@@ -86,14 +150,10 @@ fn title_of_task(store: &Store, task: Option<&Value>) -> String {
     match store.raw(EntityKind::Task, id) {
         Ok(Some(r)) => match r.data.get("title") {
             Some(Value::String(t)) => format!("'{t}'"),
-            _ => format!("task {}", short(id)),
+            _ => "a task".into(),
         },
-        _ => format!("task {}", short(id)),
+        _ => "a task".into(),
     }
-}
-
-fn short(id: &str) -> &str {
-    &id[..id.len().min(8)]
 }
 
 fn date_of(v: Option<&Value>, tz: &TimeZone) -> String {
@@ -168,15 +228,67 @@ fn describe_as(store: &Store, group: &[Op], created: bool, tz: &TimeZone, who: &
                     format!("{who} recorded a reading of {value} on {meter}")
                 }
                 EntityKind::Attachment => {
-                    // "attached 'manual.pdf'", not "attached attachment 'manual.pdf'".
-                    let what = label(store, kind, &first.entity);
-                    let what = what
-                        .strip_prefix(noun(kind))
-                        .map(str::trim_start)
-                        .filter(|s| s.starts_with('\''))
-                        .unwrap_or(&what);
-                    format!("{who} attached {what}")
+                    // "attached 'manual.pdf' to thing 'Furnace'"; a camera
+                    // file name becomes "a photo".
+                    let name = r.get("name").and_then(Value::as_str).unwrap_or("");
+                    let what = if name.is_empty() || generic_file_name(name) {
+                        match r.get("kind").and_then(Value::as_str) {
+                            Some("manual") => "a manual".to_string(),
+                            Some("receipt") => "a receipt".to_string(),
+                            Some("warranty") => "a warranty".to_string(),
+                            Some("photo") => "a photo".to_string(),
+                            _ if r
+                                .get("media_type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|m| m.starts_with("image/")) =>
+                            {
+                                "a photo".to_string()
+                            }
+                            _ => "a file".to_string(),
+                        }
+                    } else {
+                        format!("'{name}'")
+                    };
+                    let to = r
+                        .get("about")
+                        .and_then(|a| {
+                            let kind: EntityKind =
+                                serde_json::from_value(a.get("kind")?.clone()).ok()?;
+                            let id = a.get("id")?.as_str()?;
+                            Some(label(store, kind, id))
+                        })
+                        .map(|l| format!(" to {l}"))
+                        .unwrap_or_default();
+                    format!("{who} attached {what}{to}")
                 }
+                EntityKind::SuggestionAnswer => {
+                    // The key is `task:<id>` or `ask:<slug>`.
+                    let key = r.get("key").and_then(Value::as_str).unwrap_or("");
+                    let about = key
+                        .strip_prefix("task:")
+                        .map(|id| title_of_task(store, Some(&Value::String(id.into()))))
+                        .unwrap_or_else(|| "this week's suggestion".into());
+                    match r.get("answer").and_then(Value::as_str) {
+                        Some("added") => format!("{who} said yes to {about}"),
+                        Some("not_for_us") => format!("{who} said {about} is not for this home"),
+                        Some("later") => format!("{who} put off {about} for a few weeks"),
+                        _ => format!("{who} answered {about}"),
+                    }
+                }
+                EntityKind::BinderPrint => format!("{who} printed the house binder"),
+                EntityKind::RecallDismissal => format!("{who} marked a recall \"not mine\""),
+                EntityKind::ContractorRating => format!(
+                    "{who} rated {}",
+                    title_of(store, EntityKind::Contractor, r.get("contractor"))
+                        .map(|t| format!("contractor {t}"))
+                        .unwrap_or_else(|| "a contractor".into())
+                ),
+                EntityKind::ContractorNote => format!(
+                    "{who} added a note about {}",
+                    title_of(store, EntityKind::Contractor, r.get("contractor"))
+                        .map(|t| format!("contractor {t}"))
+                        .unwrap_or_else(|| "a contractor".into())
+                ),
                 EntityKind::Note => format!("{who} added a note"),
                 // Costs and readings are values: never shown here (D-58).
                 EntityKind::CompletionDetail => {
@@ -188,7 +300,7 @@ fn describe_as(store: &Store, group: &[Op], created: bool, tz: &TimeZone, who: &
                         .unwrap_or_else(|| "a task".into());
                     format!("{who} added details to a completion of {task}")
                 }
-                _ => format!("{who} wrote {}", label(store, kind, &first.entity)),
+                _ => format!("{who} added {}", label(store, kind, &first.entity)),
             }
         }
         _ => {
@@ -208,5 +320,43 @@ fn describe_as(store: &Store, group: &[Op], created: bool, tz: &TimeZone, who: &
                 format!("{who} changed the {} of {what}", fields.join(", "))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_file_names_are_generic() {
+        for n in [
+            "1000000019.jpg",
+            "IMG_2041.HEIC",
+            "PXL_20261128_141502.jpg",
+            "image.png",
+            "DSC01234.JPG",
+        ] {
+            assert!(generic_file_name(n), "{n}");
+        }
+        for n in [
+            "furnace manual.pdf",
+            "receipt-home-depot.pdf",
+            "IMG_kitchen.jpg",
+        ] {
+            assert!(!generic_file_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn nouns_read_as_words() {
+        for k in &EntityKind::ALL {
+            let n = noun(*k);
+            assert!(!n.contains('_'), "{k:?} reads as {n}");
+        }
+        assert_eq!(
+            a_noun(EntityKind::SuggestionAnswer),
+            "an answer to a suggestion"
+        );
+        assert_eq!(a_noun(EntityKind::Item), "a thing");
     }
 }

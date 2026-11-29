@@ -958,7 +958,7 @@ fn an_older_database_still_opens_and_prints() {
 }
 
 #[test]
-fn the_emergency_page_stays_one_page_when_crowded() {
+fn a_crowded_emergency_page_carries_on_overleaf_without_shrinking_or_cutting() {
     let mut d = demo();
     let long = "Down the basement stairs, turn left past the old coal chute, behind the shelves of paint tins, low on the wall under the window, painted blue";
     for i in 0..6 {
@@ -986,14 +986,27 @@ fn the_emergency_page_stays_one_page_when_crowded() {
         );
     }
     let b = build(&d, Edition::Emergency);
+    // Never cut short: the whole of every long entry is printed.
+    let src = binder::typeset::source(&b.main, "2026-11-27", Paper::Letter);
+    assert!(
+        src.contains("painted blue"),
+        "a long shutoff is printed in full"
+    );
+    assert!(
+        !src.contains('…'),
+        "nothing on the emergency page is cut short"
+    );
+    // Never below 11pt: a crowded page carries on overleaf (at most two).
+    assert!(src.contains("This page continues on the back."));
     let r = render(&mut d, &b.main);
-    assert_eq!(
-        r.pages, 1,
-        "a crowded emergency page must still be one page"
+    assert!(
+        (1..=2).contains(&r.pages),
+        "a crowded emergency page carries on overleaf, got {} pages",
+        r.pages
     );
     let imgs = images(&mut d.api, &b.main);
     let a4 = binder::pdf(&b.main, jiff::civil::date(2026, 11, 27), Paper::A4, &imgs).unwrap();
-    assert_eq!(a4.pages, 1, "and on A4");
+    assert!((1..=2).contains(&a4.pages), "and on A4");
     save("emergency-crowded.pdf", &r.pdf);
 }
 

@@ -268,7 +268,7 @@
     <h2>Who to call</h2>
     <p class="muted small">
       Contacts marked for emergencies go on the emergency page. Private notes are printed only in the
-      sealed volume. Licences, insurance, jobs and your own rating are on the
+      sealed volume. Licenses, insurance, jobs and your own rating are on the
       <a href="#/contractors">Contractors</a> page.
     </p>
     <ul class="sections">

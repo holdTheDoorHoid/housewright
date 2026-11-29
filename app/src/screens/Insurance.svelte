@@ -80,7 +80,7 @@
         </label>
         <p class="small muted">
           {info.sensitive_things} {info.sensitive_things === 1 ? 'thing' : 'things'} and {info.sensitive_details}
-          {info.sensitive_details === 1 ? 'detail' : 'details'} are marked sensitive (a safe, jewellery, a serial
+          {info.sensitive_details === 1 ? 'detail' : 'details'} are marked sensitive (a safe, jewelry, a serial
           number) and are left out unless you tick this. Insurers do need serial numbers of valuables, but a copy
           with them says what you have and where it is: send it only to your insurer and keep it somewhere safe.
         </p>

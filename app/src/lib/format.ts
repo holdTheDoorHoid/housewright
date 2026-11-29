@@ -35,6 +35,15 @@ export function dueText(c: Card, today: DateStr = todayStr()): string {
   if (n === 1) return 'Due tomorrow';
   if (n > 1 && n <= 14) return `Due in ${n} days`;
   if (n > 14) return `Due ${shortDate(c.due, today)}`;
+  // Past the due date but still inside its window (a seasonal task switched
+  // on mid-season): not late, and never "was due" for a date before the
+  // person switched it on (P10).
+  if (c.state !== 'overdue') {
+    if (c.overdue_after && daysBetween(today, c.overdue_after) >= 0) {
+      return `Due now · any time before ${shortDate(c.overdue_after, today)}`;
+    }
+    return 'Due now';
+  }
   if (n === -1) return 'Was due yesterday';
   return `Was due ${shortDate(c.due, today)}`;
 }
