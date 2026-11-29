@@ -155,6 +155,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_setup",
     "sync_confirm_recovery",
     "sync_now",
+    "sync_step",
     "sync_devices",
     "sync_invite",
     "sync_invite_poll",

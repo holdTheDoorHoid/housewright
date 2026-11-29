@@ -1116,6 +1116,8 @@ export interface Commands {
   sync_setup: [{ server: string; device_name: string; registration_token?: string }, RecoveryKeyOut];
   sync_confirm_recovery: [None, SyncStatus];
   sync_now: [None, { report: SyncReport; status: SyncStatus }];
+  /** One short step of a sync (review SY-1): call again until `done`. */
+  sync_step: [None, { done: boolean; report: SyncReport; status: SyncStatus }];
   sync_devices: [None, SyncDevice[]];
   sync_invite: [{ who: 'device' | 'person' | 'home_assistant'; name?: string; role?: Role }, Invitation];
   sync_invite_poll: [None, PairState];
@@ -1388,6 +1390,8 @@ export interface SyncReport {
   refused_future_ops: number;
   files_up: number;
   files_down: number;
+  /** This step (or sync) stopped at a clean point; more is to come. */
+  unfinished?: boolean;
 }
 
 export interface RecoveryKeyOut {
@@ -1948,6 +1952,7 @@ export const COMMANDS: Command[] = [
   'sync_setup',
   'sync_confirm_recovery',
   'sync_now',
+  'sync_step',
   'sync_devices',
   'sync_invite',
   'sync_invite_poll',
