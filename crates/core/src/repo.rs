@@ -38,6 +38,7 @@ impl Store {
             kind: MemberKind::Person,
             contact: None,
             reminders: None,
+            helper: false,
         };
         let household = Household {
             id: HouseholdId::new(),

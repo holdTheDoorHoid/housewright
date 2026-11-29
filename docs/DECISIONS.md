@@ -3297,6 +3297,24 @@ results, grouped by kind, each opening its page. Values marked private
 (D-41) are never searched and never shown in a result. A limited member
 (D-98) finds only their own tasks and the things those are about.
 
+## The Helper role as built (2026-11-29)
+
+**D-321 A helper is a member with one more notice (Proposed).** Implements
+the owner's D-314. A fourth role in the signed roster would change its
+format and old devices could not read it; and what D-314 lets a helper do
+(see everything due, add tasks and contractors) and not do (remove people,
+change roles, print the sealed volume) is already a Member's lot. So a
+helper is a Member whose member record says `helper` (left out when false,
+so older files and devices read it as before). What it adds: once a week,
+on the helper's own reminder day and never in quiet hours, one notice
+"Still waiting at <home>: Clean the gutters (Mum), ... A call or a hand
+might help." naming other people's tasks that have gone past their own
+reminders (the weekly digest's rule, D-311). Only an owner sets it, and
+only on a member (Sync and devices: "Helper: family who helps from afar"
+when inviting, or "Helps from afar" on the person's row). It has no
+security effect: like any member's device, a helper's holds the household
+key (D-98).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

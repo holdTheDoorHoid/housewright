@@ -1192,6 +1192,7 @@ impl Bridge {
             kind: MemberKind::Person,
             contact: Some(Flagged::sensitive("ben-SECRET-CONTACT@example.com".into())),
             reminders: None,
+            helper: false,
         };
         store.put(&ben)?;
         // Things the API must never show (D-41).
@@ -1279,6 +1280,7 @@ impl Bridge {
             kind: MemberKind::HomeAssistant,
             contact: None,
             reminders: None,
+            helper: false,
         };
         store.put(&ha)?;
         store.set_author(ha.id)?;

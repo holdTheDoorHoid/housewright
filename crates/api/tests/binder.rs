@@ -128,6 +128,7 @@ fn demo_with(store: Store, blobs: Box<dyn BlobStore>) -> Demo {
             kind: Default::default(),
             contact: Some(Flagged::sensitive("sam@example.com".into())),
             reminders: None,
+            helper: false,
         })
         .unwrap();
         // Switch on every task, so the plan is full.

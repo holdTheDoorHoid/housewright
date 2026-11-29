@@ -60,6 +60,8 @@ export interface Member {
   reminders: ReminderPrefs;
   /** A person, not the Home Assistant bridge (D-122). */
   is_person?: boolean;
+  /** Family who help from afar (D-314). */
+  helper?: boolean;
 }
 
 export interface PropertyInfo {
@@ -932,6 +934,7 @@ export interface Commands {
   history_import_preview: [{ csv: string }, HistoryPreview];
   history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
   search: [{ q: string }, SearchHit[]];
+  set_member_helper: [{ member_id: string; helper: boolean }, Member];
   status: [None, Status];
   init: [
     { household_name?: string; property_name: string; your_name: string; time_zone: string },
@@ -1964,6 +1967,7 @@ export const COMMANDS: Command[] = [
   'history_import_preview',
   'history_import',
   'search',
+  'set_member_helper',
   'attachments',
   'delete_attachment',
   'update_item',

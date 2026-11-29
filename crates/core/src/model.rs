@@ -406,6 +406,12 @@ pub struct Member {
     /// Quiet hours and preferred maintenance window (P5, D-59).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<ReminderPrefs>,
+    /// Family who help from afar (D-314): a member who is also told, once a
+    /// week, about other people's tasks that have gone past their
+    /// reminders. Left out of files when false, so older files read the
+    /// same and older app versions ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helper: bool,
 }
 entity!(Member, Member);
 
