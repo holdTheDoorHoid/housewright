@@ -525,10 +525,17 @@ impl Api {
             else {
                 continue;
             };
-            let Some(bytes) = self.blobs.get(sha)? else {
+            // A photo whose file is missing, whose record names something
+            // that is not a file (stored before records were checked), or
+            // whose file is not a photo Housewright stores is left out, and
+            // `binder::prepare` says so in the document; it never stops the
+            // whole document (CO-7). Stored photos are decoded with the
+            // small budget, since another device can have stored any bytes
+            // under a photo's record (CO-8).
+            let Ok(Some(bytes)) = self.blobs.get(sha) else {
                 continue;
             };
-            let Ok(img) = photo::decode(&bytes) else {
+            let Ok(img) = photo::decode_stored(&bytes) else {
                 continue;
             };
             let small = photo::fit(&img, edge);
