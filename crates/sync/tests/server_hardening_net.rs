@@ -400,10 +400,7 @@ fn sv1_health_and_the_link_page_answer_while_the_server_is_busy() {
     }
     // Before the fix one push held the lock for many seconds. Three
     // seconds is far below that and safe on a loaded test machine.
-    assert!(
-        worst < Duration::from_secs(3),
-        "slowest answer {worst:?}"
-    );
+    assert!(worst < Duration::from_secs(3), "slowest answer {worst:?}");
     for h in busy {
         assert_eq!(h.join().unwrap(), 200);
     }
