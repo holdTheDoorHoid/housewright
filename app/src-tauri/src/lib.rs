@@ -7,6 +7,7 @@
 //! Licensed AGPL-3.0-only.
 
 mod core;
+mod guards;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -73,16 +74,21 @@ async fn api_download(app: tauri::AppHandle, cmd: String, args: Value) -> Result
     Ok(B64.encode(bytes))
 }
 
-/// Write a command's bytes to a file in the app's cache folder and return
-/// its path, so the phone's own viewer or share sheet can open it (a PDF
-/// manual, a sticker sheet, a backup). On iOS that is Quick Look and the
-/// share sheet.
+/// Write a command's bytes to a file in the app's cache folder (its
+/// `shared` folder) and return the file's NAME, never a path: the Kotlin and
+/// Swift halves join the name onto that one folder themselves and refuse
+/// anything outside it (security review SH-2, SH-5). The phone's own viewer
+/// or share sheet then opens it (a PDF manual, a sticker sheet, a backup);
+/// on iOS that is Quick Look and the share sheet. `mime` is the type the
+/// file will be handed over as; an openable type gets its extension
+/// ([`guards::shared_name`]).
 #[tauri::command]
 async fn save_for_viewer(
     app: tauri::AppHandle,
     cmd: String,
     args: Value,
     filename: String,
+    mime: Option<String>,
 ) -> Result<String, ApiError> {
     let path = db_path(&app)?;
     let dir = app
@@ -90,48 +96,51 @@ async fn save_for_viewer(
         .app_cache_dir()
         .map_err(|e| ApiError::internal(e.to_string()))?
         .join("shared");
-    let safe: String = filename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || ".-_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let name = guards::shared_name(&filename, mime.as_deref());
     blocking(move || {
         let bytes = core::with_api(&path, |api| api.call_download(&cmd, args))?;
-        // Only the latest few shared files are kept.
+        // Only the latest shared file is kept; the native side also clears
+        // the folder at start, on return to the app and when the viewer
+        // closes (SH-4).
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| ApiError::internal(e.to_string()))?;
-        let out = dir.join(if safe.is_empty() { "file".into() } else { safe });
-        std::fs::write(&out, bytes).map_err(|e| ApiError::internal(e.to_string()))?;
-        Ok(out.to_string_lossy().to_string())
+        std::fs::write(dir.join(&name), bytes).map_err(|e| ApiError::internal(e.to_string()))?;
+        Ok(name)
     })
     .await
 }
 
 /// Downloads straight from the manufacturer, one hop at a time, so the core
 /// can check every redirect (D-151). No cookies are kept, no referrer is
-/// sent, and the user agent names only the app.
+/// sent, and the user agent names only the app. Only public internet
+/// addresses are reached (SH-7, [`guards::PublicOnly`]); no proxy is used,
+/// so that check sees the manufacturer's own address.
 struct ManualFetch(ureq::Agent);
 
 impl ManualFetch {
     fn new() -> Self {
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(120)))
             .max_redirects(0)
             .http_status_as_error(false)
+            .proxy(None)
             .user_agent("Housewright (saving an appliance manual)")
-            .build()
-            .into();
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            guards::PublicOnly::default(),
+        );
         Self(agent)
     }
 }
 
 impl housewright_api::library::Fetch for ManualFetch {
-    fn get(&mut self, url: &str, limit: usize) -> Result<housewright_api::library::Fetched, String> {
+    fn get(
+        &mut self,
+        url: &str,
+        limit: usize,
+    ) -> Result<housewright_api::library::Fetched, String> {
         let mut res = self
             .0
             .get(url)
@@ -179,6 +188,27 @@ async fn save_manual(
     .await
 }
 
+/// Keeps the WebView on the app's own pages (SH-6): script that got into
+/// the page cannot send it, and what it read, to another site. Links that
+/// should leave the app go through the reminders plugin's `open_link`. The
+/// dev server is allowed only in debug builds.
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            let dev = if cfg!(debug_assertions) {
+                webview.config().build.dev_url.clone()
+            } else {
+                None
+            };
+            let ok = guards::navigation_allowed(url, dev.as_ref());
+            if !ok {
+                log::warn!("navigation away from the app refused");
+            }
+            ok
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "android")]
@@ -192,6 +222,7 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     ios::connect();
     tauri::Builder::default()
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_reminders::init())
         .invoke_handler(tauri::generate_handler![
             api,

@@ -96,6 +96,7 @@ class AlarmReceiver : BroadcastReceiver() {
             return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(RemindersPlugin.EXTRA_ACTION, action)
                 .putExtra(RemindersPlugin.EXTRA_TASK, taskId)
+                .putExtra(RemindersPlugin.EXTRA_TOKEN, LaunchToken.get(ctx))
         }
     }
 }

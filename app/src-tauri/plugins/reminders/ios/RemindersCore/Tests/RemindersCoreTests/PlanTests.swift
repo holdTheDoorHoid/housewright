@@ -98,9 +98,71 @@ final class PlanTests: XCTestCase {
         for ok in ["tel:+12155550101", "mailto:ana@example.com", "https://www.cpsc.gov/Recalls", "http://localhost:8787/"] {
             XCTAssertTrue(Links.isAllowedExternal(URL(string: ok)!), ok)
         }
-        for bad in ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "sms:123", "housewright://item/x"] {
+        for bad in [
+            "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "sms:123", "housewright://item/x",
+            // The interface's safeHref rule (SH-6).
+            "http://example.com/", "http://192.168.1.1/", "https://user:pw@example.com/",
+            "https://user@example.com/", "http://user@localhost/", "https:example.com",
+        ] {
             XCTAssertFalse(Links.isAllowedExternal(URL(string: bad)!), bad)
         }
+        for ok in ["http://127.0.0.1/", "http://[::1]:8080/", "HTTPS://example.com/"] {
+            XCTAssertTrue(Links.isAllowedExternal(URL(string: ok)!), ok)
+        }
+    }
+
+    // MARK: Shared files (SH-2, SH-4)
+
+    private func sharedFixture() throws -> (cache: URL, shared: URL) {
+        let fm = FileManager.default
+        let cache = fm.temporaryDirectory.appendingPathComponent("hw-\(UUID().uuidString)", isDirectory: true)
+        let shared = SharedFiles.folder(caches: cache, bundleId: "app.housewright")
+        try fm.createDirectory(at: shared, withIntermediateDirectories: true)
+        try Data("pdf".utf8).write(to: shared.appendingPathComponent("house-binder.pdf"))
+        try Data("db".utf8).write(to: cache.appendingPathComponent("app.housewright/housewright.db"))
+        addTeardownBlock { try? fm.removeItem(at: cache) }
+        return (cache, shared)
+    }
+
+    func testOnlyFilesInTheSharedFolder() throws {
+        let (_, shared) = try sharedFixture()
+        XCTAssertNotNil(SharedFiles.resolve(name: "house-binder.pdf", in: shared))
+        for bad in [
+            "../housewright.db", "..", ".", "", "/etc/passwd", "shared/house-binder.pdf", "missing.pdf",
+            ".hidden", "a/../house-binder.pdf", String(repeating: "x", count: 121), "h\u{00e9}.pdf",
+        ] {
+            XCTAssertNil(SharedFiles.resolve(name: bad, in: shared), bad)
+        }
+    }
+
+    func testALinkOutOfTheFolderIsRefused() throws {
+        let (cache, shared) = try sharedFixture()
+        let fm = FileManager.default
+        try fm.createSymbolicLink(
+            at: shared.appendingPathComponent("link.pdf"),
+            withDestinationURL: cache.appendingPathComponent("app.housewright/housewright.db"))
+        XCTAssertNil(SharedFiles.resolve(name: "link.pdf", in: shared))
+        try fm.createSymbolicLink(at: shared.appendingPathComponent("sub"), withDestinationURL: cache)
+        XCTAssertNil(SharedFiles.resolve(name: "sub", in: shared))
+    }
+
+    func testOnlyListedTypes() {
+        XCTAssertTrue(SharedFiles.shareable("application/zip"))
+        XCTAssertTrue(SharedFiles.shareable("application/octet-stream"))
+        for bad in ["application/vnd.android.package-archive", "text/html", "image/svg+xml", "TEXT/CSV", ""] {
+            XCTAssertFalse(SharedFiles.shareable(bad), bad)
+        }
+        XCTAssertTrue(SharedFiles.viewable(name: "house-binder.pdf", mime: "application/pdf"))
+        XCTAssertTrue(SharedFiles.viewable(name: "PHOTO.JPEG", mime: "image/jpeg"))
+        XCTAssertFalse(SharedFiles.viewable(name: "page.html", mime: "image/png"))
+        XCTAssertFalse(SharedFiles.viewable(name: "backup.zip", mime: "application/zip"))
+    }
+
+    func testClearingEmptiesOnlyTheSharedFolder() throws {
+        let (cache, shared) = try sharedFixture()
+        XCTAssertEqual(SharedFiles.clear(shared), 1)
+        XCTAssertNil(SharedFiles.resolve(name: "house-binder.pdf", in: shared))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cache.appendingPathComponent("app.housewright/housewright.db").path))
     }
 
     func testCoreAnswers() throws {

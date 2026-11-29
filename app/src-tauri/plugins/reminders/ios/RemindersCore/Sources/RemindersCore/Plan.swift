@@ -172,10 +172,99 @@ public enum Links {
 
     /// Only three kinds of link may leave the app, as on Android: a phone
     /// number (iOS asks before calling), an e-mail address, and a web page.
-    /// The interface has already applied the safe-link rules (safeHref).
+    /// The interface's safe-link rule (safeHref), checked again here
+    /// (security review SH-6): https; plain http only to this phone itself;
+    /// never a user name or password in the link.
     public static func isAllowedExternal(_ url: URL) -> Bool {
-        guard let s = url.scheme?.lowercased() else { return false }
-        return ["tel", "mailto", "https", "http"].contains(s)
+        guard let s = url.scheme?.lowercased(),
+            let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            c.user == nil, c.password == nil
+        else { return false }
+        let host = (c.host ?? "").lowercased()
+        switch s {
+        case "tel", "mailto":
+            return c.host == nil && !c.path.isEmpty
+        case "https":
+            return !host.isEmpty
+        case "http":
+            return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        default:
+            return false
+        }
+    }
+}
+
+/// Files handed to Quick Look or the share sheet (security review SH-2,
+/// SH-4): only a file directly in the cache's `shared` folder, found by
+/// the NAME `save_for_viewer` returned, and only a few types.
+public enum SharedFiles {
+    /// Types `share_file` accepts.
+    public static let shareTypes: Set<String> = [
+        "application/pdf", "image/jpeg", "image/png", "image/webp",
+        "text/csv", "application/zip", "text/plain", "application/octet-stream",
+    ]
+
+    /// Types `view_file` accepts, and the extensions each must carry
+    /// (Quick Look goes by the file's name, not the type it was given).
+    static let viewTypes: [String: [String]] = [
+        "application/pdf": ["pdf"],
+        "image/jpeg": ["jpg", "jpeg"],
+        "image/png": ["png"],
+        "image/webp": ["webp"],
+    ]
+
+    /// `<Caches>/<bundle id>/shared`, where the Rust shell writes the file
+    /// (Tauri's app cache folder).
+    public static func folder(caches: URL, bundleId: String) -> URL {
+        caches.appendingPathComponent(bundleId, isDirectory: true)
+            .appendingPathComponent("shared", isDirectory: true)
+    }
+
+    /// ASCII letters, digits, `.`, `-`, `_`; 1 to 120 characters; never
+    /// starting with a dot (so never `.`, `..` or hidden).
+    public static func isValidName(_ name: String) -> Bool {
+        guard (1...120).contains(name.unicodeScalars.count), !name.hasPrefix(".") else { return false }
+        return name.unicodeScalars.allSatisfy { u in
+            switch u.value {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2E, 0x2D, 0x5F: return true
+            default: return false
+            }
+        }
+    }
+
+    /// The file called `name` directly inside `folder`, or nil: a bad name,
+    /// a file that does not exist or is a folder, or one that (through a
+    /// link) is really somewhere else.
+    public static func resolve(name: String, in folder: URL) -> URL? {
+        guard isValidName(name) else { return nil }
+        let dir = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let file = dir.appendingPathComponent(name).resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard file.deletingLastPathComponent().standardizedFileURL.path == dir.path,
+            FileManager.default.fileExists(atPath: file.path, isDirectory: &isDir),
+            !isDir.boolValue
+        else { return nil }
+        return file
+    }
+
+    public static func shareable(_ mime: String) -> Bool { shareTypes.contains(mime) }
+
+    /// An openable type, and a name ending with that type's extension.
+    public static func viewable(name: String, mime: String) -> Bool {
+        guard let exts = viewTypes[mime] else { return false }
+        let lower = name.lowercased()
+        return exts.contains { lower.hasSuffix(".\($0)") }
+    }
+
+    /// Delete everything in the folder; how many were removed.
+    @discardableResult
+    public static func clear(_ folder: URL) -> Int {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        else { return 0 }
+        var n = 0
+        for item in items where (try? fm.removeItem(at: item)) != nil { n += 1 }
+        return n
     }
 }
 

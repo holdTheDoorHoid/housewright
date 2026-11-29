@@ -1,6 +1,6 @@
 ## Default Permission
 
-Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, and hand a phone number, email address or https link to the phone.
+Schedule reminders, send a test reminder, read a tapped notification action or sticker link, ask for notification permission, open or share a file with the phone's own apps, hand a phone number, email address or https link to the phone, and keep a screen showing a secret out of screenshots and the app switcher.
 
 #### This default permission set includes the following:
 
@@ -10,6 +10,7 @@ Schedule reminders, send a test reminder, read a tapped notification action or s
 - `allow-view-file`
 - `allow-share-file`
 - `allow-open-link`
+- `allow-secure-screen`
 - `allow-check-permissions`
 - `allow-request-permissions`
 
@@ -122,6 +123,32 @@ Enables the request_permissions command without any pre-configured scope.
 <td>
 
 Denies the request_permissions command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`reminders:allow-secure-screen`
+
+</td>
+<td>
+
+Enables the secure_screen command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`reminders:deny-secure-screen`
+
+</td>
+<td>
+
+Denies the secure_screen command without any pre-configured scope.
 
 </td>
 </tr>

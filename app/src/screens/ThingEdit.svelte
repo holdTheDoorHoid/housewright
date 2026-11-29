@@ -7,6 +7,7 @@
   import { resync } from '../lib/reminders';
   import { errorText } from '../lib/actions';
   import { readFile } from '../lib/files';
+  import { holdSecureScreen } from '../lib/secure-screen';
   import LabelReader, { type LabelChoice } from './LabelReader.svelte';
   import { BELONGINGS } from '../lib/labels';
 
@@ -83,10 +84,17 @@
     reading = false;
   }
 
+  // A revealed sensitive value is kept out of screenshots (SH-8).
+  let revealedAny = $state(false);
+  $effect(() => {
+    if (revealedAny) return holdSecureScreen();
+  });
+
   async function reveal(key: string) {
     try {
       const r = await call('reveal_field', { item_id: start.row.id, key });
       values[key] = r.value;
+      revealedAny = true;
     } catch (e) {
       toast({ text: errorText(e) });
     }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-manual"
+description = "Enables the save_manual command without any pre-configured scope."
+commands.allow = ["save_manual"]
+
+[[permission]]
+identifier = "deny-save-manual"
+description = "Denies the save_manual command without any pre-configured scope."
+commands.deny = ["save_manual"]

@@ -3,6 +3,7 @@
 // (the request carries a position in the feed, nothing else); otherwise, or
 // when that feed is off or stale, this device downloads the public CPSC
 // list by date range. Matching happens in the core, on this device.
+import { readLimitedText, MAX_RECALL_PAGE } from './limited';
 import { call, type Recalls } from './api';
 import { refresh } from './state.svelte';
 import { resync } from './reminders';
@@ -28,7 +29,7 @@ export async function checkRecalls(force: boolean, progress?: (text: string) => 
         headers: { Accept: 'application/json' },
       });
       if (!res.ok) throw new Error(`The recall service answered ${res.status}. Try again later.`);
-      await call('recall_import', { json: await res.text(), start: w.start, end: w.end });
+      await call('recall_import', { json: await readLimitedText(res, MAX_RECALL_PAGE), start: w.start, end: w.end });
       if (i < plan.length - 1) await sleep(r.pause_ms);
     }
     r = await call('recalls');

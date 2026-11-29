@@ -2,9 +2,11 @@
   // A new device joins an existing household (pairing, D-94), or gets
   // everything back with the recovery key (D-91). Both start on a device
   // with nothing on it yet.
+  import { ownSiteProblem } from '../lib/origin';
   import { onDestroy } from 'svelte';
   import { call, currentBackend, type PairState, type Status } from '../lib/api';
   import { errorText } from '../lib/actions';
+  import { holdSecureScreen } from '../lib/secure-screen';
 
   let { mode, ondone, onback }: { mode: 'join' | 'restore'; ondone: (s: Status) => void; onback: () => void } =
     $props();
@@ -16,6 +18,8 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let pair = $state<PairState | null>(null);
+  // A pairing code or recovery key is typed here: kept out of screenshots (SH-8).
+  $effect(() => holdSecureScreen());
   let poll: ReturnType<typeof setInterval> | null = null;
 
   onDestroy(() => stop());
@@ -39,7 +43,11 @@
   async function join(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       await step(await call('sync_join', { server, code, device_name: deviceName }));
       poll = setInterval(async () => {
@@ -80,7 +88,11 @@
   async function restore(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       ondone(await call('sync_restore', { server, recovery_key: key, device_name: deviceName }));
     } catch (err) {

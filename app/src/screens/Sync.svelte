@@ -2,6 +2,7 @@
   // Sync and devices (Phase 6). Off by default (D-11); self-hosted servers
   // only for now (the hosted service is Phase 11). Merging is automatic:
   // nothing here ever asks anyone to choose between two versions (D-12).
+  import { ownSiteProblem } from '../lib/origin';
   import { onDestroy } from 'svelte';
   import {
     call,
@@ -16,6 +17,7 @@
   import { errorText } from '../lib/actions';
   import { openFile } from '../lib/files';
   import { when } from '../lib/format';
+  import { holdSecureScreen } from '../lib/secure-screen';
   import { onSyncStatus, syncNow, syncSettingsChanged } from '../lib/sync';
   import Hosting from './Hosting.svelte';
   import type { RecoveryKeyOut } from '../lib/api';
@@ -43,6 +45,11 @@
   let personRole = $state<Role>('member');
   let invite = $state<Invitation | null>(null);
   let pair = $state<PairState | null>(null);
+  // The recovery key and a pairing code are kept out of screenshots (SH-8).
+  const showsSecret = $derived(!!recoveryKey || !!invite);
+  $effect(() => {
+    if (showsSecret) return holdSecureScreen();
+  });
   let poll: ReturnType<typeof setInterval> | null = null;
 
   async function load() {
@@ -70,7 +77,11 @@
   async function setup(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = null;
+    error = ownSiteProblem(server);
+    if (error) {
+      busy = false;
+      return;
+    }
     try {
       const r = await call('sync_setup', {
         server,
@@ -234,6 +245,8 @@
   let moveTo = $state('');
   async function moveServer(e: SubmitEvent) {
     e.preventDefault();
+    error = ownSiteProblem(moveTo);
+    if (error) return;
     busy = true;
     try {
       status = await call('sync_move_server', { server: moveTo });

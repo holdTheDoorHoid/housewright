@@ -5,6 +5,7 @@
   import { call, type Facts, type FactInfo, type FactPrompt, type Room } from '../lib/api';
   import { app, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
+  import { holdSecureScreen } from '../lib/secure-screen';
   import Attachments from './Attachments.svelte';
   import HomeLinks from './HomeLinks.svelte';
 
@@ -12,6 +13,11 @@
   let error = $state<string | null>(null);
   let rooms = $state<Room[]>([]);
   let revealed = $state<Record<string, string>>({});
+  // A revealed sensitive value is kept out of screenshots (SH-8).
+  const showsSecret = $derived(Object.keys(revealed).length > 0);
+  $effect(() => {
+    if (showsSecret) return holdSecureScreen();
+  });
   let skipped = $state<string[]>([]);
   let answer = $state('');
   let open = $state<string | null>(null);

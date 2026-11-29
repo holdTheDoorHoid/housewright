@@ -125,7 +125,7 @@
     <p class="muted small progress" aria-live="polite">
       Question {step + 1} of {total}{step === 0 && !redo ? ' · about 3 minutes in all' : ''}
     </p>
-    <div class="bar" aria-hidden="true"><span style={`width: ${((step + 1) / total) * 100}%`}></span></div>
+    <div class="bar" aria-hidden="true"><span style:width="{((step + 1) / total) * 100}%"></span></div>
     <h1 id="q-h">{q.title}</h1>
     {#if q.help}<p class="muted small">{q.help}</p>{/if}
 
