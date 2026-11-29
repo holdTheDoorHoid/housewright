@@ -58,6 +58,10 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
         // launching: the delegate must be in place by then, or iOS drops a
         // Done the app was woken for (Apple's rule for background actions).
         NativeCore.tellDbPath()
+        // The key that seals the sync secrets (SH-1), before anything asks
+        // the core. Before the first unlock the Keychain says "not now";
+        // it is tried again on the way to the foreground.
+        DeviceKeyStore.ensure()
         Scheduler.center.delegate = self
         Scheduler.registerCategories()
         Scheduler.registerRefresh()
@@ -102,6 +106,7 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
     }
 
     @objc private func enteredForeground() {
+        DeviceKeyStore.ensure()
         // Not while Quick Look or the share sheet still shows the file.
         if previewItem == nil && !sharing { Self.clearShared() }
     }

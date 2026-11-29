@@ -65,6 +65,9 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
         // Tell the core where the database is before the interface asks for
         // anything, so Tauri commands and the receivers open the same file.
         NativeCore.setDbPath(NativeCore.dbPath(activity))
+        // The key that seals the sync secrets (SH-1), before the interface
+        // asks for anything. Off the main thread: the key store can be slow.
+        thread(name = "housewright-device-key") { DeviceKey.ensure(activity) }
         Scheduler.ensureChannel(activity)
         capture(activity.intent)
         // Nothing shared in an earlier run stays behind (SH-4).
@@ -83,6 +86,8 @@ class RemindersPlugin(private val activity: Activity) : Plugin(activity) {
      * that has passed.
      */
     override fun onResume(activity: AppCompatActivity) {
+        // Not available at start (rare): try again now (SH-1).
+        thread(name = "housewright-device-key") { DeviceKey.ensure(activity) }
         sweepShared(SHARE_GRACE_MS)
         Handler(Looper.getMainLooper()).postDelayed({ sweepShared(SHARE_GRACE_MS) }, SHARE_GRACE_MS + 1000L)
     }
