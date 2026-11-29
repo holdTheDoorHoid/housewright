@@ -842,6 +842,16 @@ if it is 1 to 32 of `a-z` and `_`. Device names from the roster and a joiner's
 name are shown as one clean line of at most 64 characters, and the inviting
 device seals the cleaned name (D-249, SY-7). Tests:
 `a_servers_own_words_are_never_shown`, `device_names_are_shown_short_and_plain`.
+Refusals a person can act on carry their own error codes, so the fixed words
+can say what to do: `registration_token` (403, creating a household without
+the server's token), `signup_code` (403, a hosted claim that is used, expired
+or made up), `households_full` (403, `--max-households` reached),
+`too_many_links` (409, the household's link limit); and `busy`,
+`server_full`, `too_many_batches`, `trials_paused` and `json_only` have
+sentences of their own. HTTP statuses are unchanged and the server's message
+is still never shown. Tests: `codes_a_person_can_act_on_have_their_own_words`,
+`every_server_code_has_words`; the browser test for turning on sync without
+the token (`app/tests/sync.spec.ts`).
 
 ### The Home Assistant bridge (D-117, D-122, D-124)
 
@@ -2294,9 +2304,11 @@ run").
   refuse anything that is not a plain file directly inside it. Names:
   `guards::shared_name` (ASCII letters, digits, `.`, `-`, `_`, never a leading
   dot, at most 120 characters); an openable type gets its extension. `share_file`
-  takes pdf, jpeg, png, webp, csv, zip, text/plain or octet-stream; `view_file`
-  only pdf, jpeg, png, webp and only when the name ends with that type's
-  extension (Quick Look goes by the name). Android's `file_paths.xml` lists
+  takes pdf, jpeg, png, webp, csv, zip, text/plain, octet-stream or a
+  calendar file; `view_file` only pdf, jpeg, png, webp or a calendar file
+  (`.ics`) and only when the name ends with that type's extension (Quick Look
+  goes by the name). A calendar file is one the app writes itself; it is never
+  the type of an attachment, because the core reports only photos and PDFs. Android's `file_paths.xml` lists
   only `<cache-path name="shared" path="shared/"/>`. The folder is emptied at
   start and on return; on Android files older than 2 minutes are deleted on
   every return and the folder is swept 2 minutes later (`SHARE_GRACE_MS`: no
@@ -2347,8 +2359,9 @@ run").
   app's own address (web build only). `main.ts` shows "Open Housewright in its
   own tab" and starts nothing when `window.top !== window.self`. Attachments:
   one allow-list of `image/jpeg`, `image/png`, `image/webp`, `application/pdf`
-  exactly as written (`app/src/lib/files.ts`); anything else downloads under a
-  cleaned name; the new tab is opened with its `opener` set to null; an image
+  exactly as written (`app/src/lib/files.ts`); a calendar file the app wrote
+  is saved with its own type and never shown in a tab; anything else downloads
+  under a cleaned name; the new tab is opened with its `opener` set to null; an image
   source is made only from jpeg, png or webp (`isShowableImage`). A crash in
   the WebAssembly core is caught per call (`worker-guard.ts`), the worker says
   `stopped` once and every later call is answered "stopped"; `App.svelte` shows
@@ -2357,7 +2370,10 @@ run").
   2 MiB, library note 4096 bytes); the worker's synchronous XHR sync answers
   are checked as soon as they arrive (64 MiB). The content policy has
   `worker-src 'self'`, `frame-src 'none'` and no `'unsafe-inline'` for styles
-  (a unit test fails if a screen gains a `style=` attribute); Trusted Types
+  (a unit test fails if a screen gains a `style=` attribute); its
+  `connect-src` is `'self' https: http://localhost:* http://127.0.0.1:*`, with
+  no IPv6 loopback source, because a policy cannot name an IPv6 address and
+  `localhost` covers it (a unit test fails on any other source); Trusted Types
   were not attempted (a policy for the five `{@html}` QR codes would be the
   only change). `webHref` shows "Website" only for links `safeHref` accepts.
   **The host must send**, for every response: `Content-Security-Policy:
