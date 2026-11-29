@@ -34,8 +34,15 @@ const BATCH_OPS: usize = 400;
 const BATCH_BYTES: usize = 512 * 1024;
 /// One operation bigger than this cannot be sent at all.
 const MAX_OP_BYTES: usize = 900 * 1024;
-/// Candidate batches kept per number for a removed device.
-const HELD_PER_NUMBER: u64 = 4;
+/// Candidate batches kept per number for a removed device: the real one
+/// and one fork (review SY-4); the walk back from the recorded hash fetches
+/// any other by number.
+const HELD_PER_NUMBER: u64 = 2;
+/// Bytes of batches held waiting (gaps and removed devices' chains), per
+/// device and in all (review SY-4). Past them, batches are not kept and
+/// are fetched by number when their turn comes.
+const HOLD_BYTES_PER_DEVICE: usize = 32 * 1024 * 1024;
+const HOLD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 /// Files larger than this are fetched when opened, not during sync.
 const PREFETCH_MAX: u64 = 4 * 1024 * 1024;
 
@@ -624,6 +631,13 @@ impl SyncClient {
                     st.status.notices.drain(..n - 20);
                 }
             }
+            // A device removed in this version: nothing of it waits in a
+            // gap any more (review SY-4).
+            for r in &body.removed {
+                if st.latest().find_removed(r.entry.device.id).is_none() {
+                    forget_gap(store, r.entry.device.id)?;
+                }
+            }
             st.rosters.push(next);
             st.bodies.push(body);
         }
@@ -1070,8 +1084,17 @@ impl SyncClient {
                     }
                 } else {
                     // A gap: hold this one (one per number) and fetch the
-                    // missing ones by number (N2).
-                    if !hold(store, "gap", dev, seq, p, &hash, report)? {
+                    // missing ones by number (N2). Only within a window
+                    // ahead of the chain and a byte budget (review SY-4);
+                    // anything further is remembered by number only, and
+                    // fetched by number once the chain gets there.
+                    let top = gap_top(store, dev)?;
+                    if seq > top {
+                        store.sync_set(&format!("gaptop:{dev}"), &seq.to_string())?;
+                    }
+                    let room = seq <= head.seq.saturating_add(GAP_WINDOW)
+                        && hold_room(store, dev, &serde_json::to_string(p).unwrap_or_default())?;
+                    if room && !hold(store, "gap", dev, seq, p, &hash, report)? {
                         return Ok(());
                     }
                     self.fill_gap(store, st, dev, report)?;
@@ -1086,6 +1109,8 @@ impl SyncClient {
                     report.rejected_batches += 1;
                     return Ok(());
                 }
+                // Nothing waits in its gap any more (review SY-4).
+                forget_gap(store, dev)?;
                 // Several candidates per number (the removed device can sign
                 // forks of its own chain); only the chain ending at the
                 // recorded hash is ever applied, so a fork shown first
@@ -1096,19 +1121,18 @@ impl SyncClient {
                 if store.sync_get(&key)?.is_some() {
                     return Ok(());
                 }
+                let json = serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?;
                 if store.sync_keys(&format!("held:{dev}:{seq:020}:"))?.len() as u64
                     >= HELD_PER_NUMBER
                     || store.sync_keys(&format!("held:{dev}:"))?.len() as u64 >= room
+                    || !hold_room(store, dev, &json)?
                 {
                     // Full (forks of its own chain): not kept, counted. The
                     // walk back from the recorded hash fetches the batch it
                     // needs by number instead (L-a).
                     report.tampered += 1;
                 } else {
-                    store.sync_set(
-                        &key,
-                        &serde_json::to_string(p).map_err(|e| SyncError::Invalid(e.to_string()))?,
-                    )?;
+                    store.sync_set(&key, &json)?;
                     report.held += 1;
                 }
                 self.resolve_held(store, st, &r, report)?;
@@ -1154,7 +1178,8 @@ impl SyncClient {
                 self.drain_gap(store, st, dev, &entry, report)?;
                 continue;
             }
-            if store.sync_keys(&prefix)?.is_empty() {
+            if store.sync_keys(&prefix)?.is_empty() && gap_top(store, dev)? <= head.seq {
+                store.sync_remove(&format!("gaptop:{dev}"))?;
                 let name = device_name(st, dev);
                 st.status.missing_from.retain(|n| *n != name);
                 return Ok(());
@@ -1211,7 +1236,9 @@ impl SyncClient {
             let head = st.heads.get(&dev).cloned().unwrap_or_else(Head::start);
             let key = format!("gap:{dev}:{:020}", head.seq + 1);
             let Some(v) = store.sync_get(&key)? else {
-                if store.sync_keys(&format!("gap:{dev}:"))?.is_empty() {
+                if store.sync_keys(&format!("gap:{dev}:"))?.is_empty()
+                    && gap_top(store, dev)? <= head.seq
+                {
                     let name = device_name(st, dev);
                     st.status.missing_from.retain(|n| *n != name);
                 }
@@ -2004,6 +2031,11 @@ impl SyncClient {
             &path,
             to_json(&req),
         )?;
+        for r in &body.removed {
+            if prev.find_removed(r.entry.device.id).is_none() {
+                forget_gap(store, r.entry.device.id)?;
+            }
+        }
         st.rosters.push(signed);
         st.bodies.push(body);
         Ok(())
@@ -2236,6 +2268,40 @@ fn hold(
     )?;
     report.held += 1;
     Ok(true)
+}
+
+/// The highest number of a device's batches seen ahead of its chain
+/// (review SY-4): the gap is not closed until the chain reaches it.
+fn gap_top(store: &Store, dev: DeviceId) -> Result<u64> {
+    Ok(store
+        .sync_get(&format!("gaptop:{dev}"))?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// Forget every batch of `dev` held in a gap.
+fn forget_gap(store: &Store, dev: DeviceId) -> Result<()> {
+    for k in store.sync_keys(&format!("gap:{dev}:"))? {
+        store.sync_remove(&k)?;
+    }
+    store.sync_remove(&format!("gaptop:{dev}"))?;
+    Ok(())
+}
+
+/// Whether one more held batch (`json`) of `dev` fits the byte budgets.
+fn hold_room(store: &Store, dev: DeviceId, json: &str) -> Result<bool> {
+    let mut mine = json.len();
+    let mut all = json.len();
+    for prefix in ["gap:", "held:"] {
+        for k in store.sync_keys(prefix)? {
+            let n = store.sync_get(&k)?.map(|v| v.len()).unwrap_or(0);
+            all += n;
+            if k[prefix.len()..].starts_with(&format!("{dev}:")) {
+                mine += n;
+            }
+        }
+    }
+    Ok(mine <= HOLD_BYTES_PER_DEVICE && all <= HOLD_BYTES_TOTAL)
 }
 
 fn device_name(st: &State, dev: DeviceId) -> String {

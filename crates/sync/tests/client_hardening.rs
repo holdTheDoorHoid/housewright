@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use housewright_sync::{HttpRequest, HttpResponse, SyncClient, Transport};
+use housewright_core::model::Role;
+use housewright_core::store::WallClock;
 use serde_json::{Value, json};
 
 type HookFn = Box<dyn FnMut(&mut HttpRequest) -> Option<HttpResponse> + Send>;
@@ -271,4 +273,116 @@ fn sync_in_short_steps_gets_everything() {
     assert!(has_blob(&b, &photo.sha256), "files came too");
     a.sync();
     assert_eq!(a.room_name(500).as_deref(), Some("Ben's shed"), "and went up");
+}
+
+// -- SY-4: held batches are bounded and cleared ------------------------------
+
+fn secret_of(d: &Device) -> housewright_crypto::DeviceSecret {
+    use housewright_crypto::encoding::unb64;
+    housewright_crypto::DeviceSecret::from_bytes(
+        &unb64(&d.store.sync_get("device_secret").unwrap().unwrap()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn chain_of(d: &Device) -> housewright_crypto::KeyChain {
+    use housewright_crypto::encoding::unb64;
+    housewright_crypto::KeyChain::from_bytes(
+        &unb64(&d.store.sync_get("chain").unwrap().unwrap()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn space_of(d: &Device) -> housewright_crypto::SpaceId {
+    let c: Value = serde_json::from_str(&d.store.sync_get("config").unwrap().unwrap()).unwrap();
+    c["space"].as_str().unwrap().parse().unwrap()
+}
+
+/// Batches `seqs` of device `d`, properly signed by it (a colluding member
+/// hands them to the server), as pulled entries numbered from `first`.
+fn forged_page(lab: &Lab, d: &Device, seqs: &[u64], first: u64, prev: &str) -> Vec<Value> {
+    use housewright_crypto::batch::{new_batch_id, seal_batch};
+    let s = secret_of(d);
+    let ch = chain_of(d);
+    let sp = space_of(d);
+    let body = serde_json::to_vec(&json!({"rosters": [], "ops": []})).unwrap();
+    seqs.iter()
+        .enumerate()
+        .map(|(i, &n)| {
+            let b = seal_batch(
+                &s,
+                &ch,
+                sp,
+                new_batch_id().unwrap(),
+                n,
+                prev,
+                lab.clock.now_ms(),
+                &body,
+            )
+            .unwrap();
+            json!({"seq": first + i as u64, "received_ms": lab.clock.now_ms(), "batch": b})
+        })
+        .collect()
+}
+
+#[test]
+fn far_ahead_batches_are_not_hoarded_and_a_removed_device_leaves_none() {
+    let lab = Lab::new("sy4-gap");
+    let mut a = lab.device("ana");
+    let mut b = lab.device("ben");
+    a.init("Ana");
+    a.setup();
+    pair(
+        &mut a,
+        &mut b,
+        housewright_sync::Invitee::NewPerson {
+            name: "Ben".into(),
+            role: Role::Member,
+        },
+    );
+    b.room(5, "Shed");
+    b.sync();
+    a.sync();
+    let ben = secret_of(&b).public().id;
+    // Ten of Ben's batches a little ahead of his chain (kept while the gap
+    // is filled) and 500 far ahead, shown once.
+    let seqs: Vec<u64> = (5..15).chain(100..600).collect();
+    let page = Arc::new(std::sync::Mutex::new(Some(forged_page(
+        &lab,
+        &b,
+        &seqs,
+        0,
+        &"ab".repeat(32),
+    ))));
+    hook(&lab, &mut a, move |req| {
+        if !is_pull(req) {
+            return None;
+        }
+        let batches = page.lock().unwrap().take()?;
+        let after = after_of(&req.url);
+        let batches: Vec<Value> = batches
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut v)| {
+                v["seq"] = json!(after + 1 + i as u64);
+                v
+            })
+            .collect();
+        let head = after + batches.len() as u64;
+        Some(answer(
+            200,
+            json!({"batches": batches, "more": false, "head": head, "roster_version": 0}),
+        ))
+    });
+    a.sync();
+    let gap = a.store.sync_keys(&format!("gap:{ben}:")).unwrap().len();
+    assert!((1..=64).contains(&gap), "{gap} batches held for one device");
+
+    // Ben is removed: nothing of his is kept waiting.
+    a.client
+        .remove_device(&mut a.store, &mut a.blobs, &ben.to_string(), None)
+        .unwrap();
+    a.sync();
+    assert!(a.store.sync_keys(&format!("gap:{ben}:")).unwrap().is_empty());
+    assert!(a.store.sync_keys(&format!("held:{ben}:")).unwrap().is_empty());
 }
