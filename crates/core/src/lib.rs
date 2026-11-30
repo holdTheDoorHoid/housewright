@@ -41,6 +41,7 @@ pub mod store;
 pub mod suggest;
 pub mod supplies;
 pub mod template;
+pub mod turns;
 pub mod warranty;
 
 pub use error::{Error, Result};

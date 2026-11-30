@@ -581,6 +581,7 @@ fn run(cli: Cli) -> Result<()> {
                 return Err(invalid("give one of --every, --after, --season or --once"));
             };
             let t = Task {
+                rotation: Vec::new(),
                 id: TaskId::new(),
                 property: property.id,
                 item,

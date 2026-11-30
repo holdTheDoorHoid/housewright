@@ -5,7 +5,7 @@
   import { errorText } from '../lib/actions';
   import { reminders, resync, type Permission } from '../lib/reminders';
   import { saveFile } from '../lib/files';
-  import { loadDisplay, saveDisplay, type TextSize } from '../lib/display';
+  import { loadDisplay, saveDisplay, type TextSize, type DateStyle } from '../lib/display';
   import { CURRENCIES } from '../lib/money';
   import type { SyncStatus } from '../lib/api';
   import { when, shortDate } from '../lib/format';
@@ -235,6 +235,10 @@
     display = { ...display, contrast };
     saveDisplay(display);
   }
+  function setDates(dates: DateStyle) {
+    display = { ...display, dates };
+    saveDisplay(display);
+  }
 </script>
 
 <section aria-labelledby="set-h">
@@ -258,6 +262,19 @@
     /> Stronger contrast: darker grey text and bolder edges</label
   >
   <p class="muted small">Only on this device. Buttons grow with the text.</p>
+
+  <h3 id="dates-h">On the cards, show</h3>
+  <div class="seg" role="group" aria-labelledby="dates-h">
+    {#each [['dates', 'Due dates'], ['bar', 'A calm bar']] as [k, label] (k)}
+      <button type="button" aria-pressed={display.dates === k} onclick={() => setDates(k as DateStyle)} data-testid={`dates-${k}`}
+        >{label}</button
+      >
+    {/each}
+  </div>
+  <p class="muted small">
+    The bar fills from the last time it was done and says “Not yet”, “Getting due”, “Nearly due” or “Ready to do”.
+    Safety checks always show their date, and a job's page shows both.
+  </p>
 
   <h2>Reminders</h2>
   <p class="muted small">{reminders().describe()}</p>

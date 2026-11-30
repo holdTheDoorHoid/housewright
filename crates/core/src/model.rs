@@ -784,6 +784,11 @@ pub struct Task {
     /// same. See [`crate::landlord::unit_of`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// People who take turns (D-350): after one of them marks it done, it
+    /// passes to the next. Empty means no turns: `owner` stays. Left out of
+    /// files when empty, so older files read the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation: Vec<MemberId>,
 }
 entity!(Task, Task);
 

@@ -9,6 +9,8 @@
   import CompletionDetails from './CompletionDetails.svelte';
   import Needs from './Needs.svelte';
   import WasDueAsk from './WasDue.svelte';
+  import Turns from './Turns.svelte';
+  import DueBar from './DueBar.svelte';
   import { money } from '../lib/money';
   import { attachmentUrl, addToCalendar } from '../lib/files';
 
@@ -17,6 +19,7 @@
   let error = $state<string | null>(null);
   let rescheduling = $state(false);
   let detailsFor = $state<string | null>(null);
+  let turning = $state(false);
   let thumbs = $state<Record<string, string>>({});
 
   $effect(() => {
@@ -94,11 +97,22 @@
       {#if c.item_id}<a href={`#/thing/${c.item_id}`}>{placeText(c)}</a>{:else}{placeText(c)}{/if}
     </p>
     <p class="row">
+      <DueBar card={c} />
       <span>{dueText(c)}</span>
       <span class="pill">{c.priority_label}</span>
       {#if c.minutes}<span class="pill">about {c.minutes} min</span>{/if}
     </p>
-    <p class="muted small">Repeats: {c.schedule_text}. Owner: {c.owner_name}.</p>
+    <p class="muted small">
+      Repeats: {c.schedule_text}. Owner: {c.owner_name}{#if t.next_turn}, then {t.next_turn} (taking turns){/if}.
+      {#if c.active && (app.status?.me?.role === 'owner' || app.status?.me?.role === 'member')}
+        <button class="quiet small inline-link" data-testid="turns-open" onclick={() => (turning = !turning)}
+          >{t.turns?.length ? 'Change turns' : 'Take turns'}</button
+        >
+      {/if}
+    </p>
+    {#if turning}
+      <Turns taskId={id} turns={t.turns ?? []} onsaved={(d) => (t = d)} onclose={() => (turning = false)} />
+    {/if}
     {#if t.units?.length}
       <!-- Which unit this is for (D-326): from its room unless chosen here. -->
       <p class="small unit">
@@ -255,6 +269,10 @@
 {/if}
 
 <style>
+  .inline-link {
+    min-height: auto;
+    padding: 0 0.25rem;
+  }
   .suggest {
     margin: 1rem 0;
   }

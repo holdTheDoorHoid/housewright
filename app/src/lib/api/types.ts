@@ -105,6 +105,8 @@ export interface Card {
   earliest: DateStr | null;
   overdue_after: DateStr | null;
   last_done: DateStr | null;
+  /** Where this round started, for the "getting due" bar (D-351). */
+  since?: DateStr | null;
   snooze_count: number;
   needs_review: boolean;
   minutes: number | null;
@@ -207,6 +209,10 @@ export interface TaskDetail {
   asks_was_due: boolean;
   /** "Every 4 months instead?" when two answers in a row agree (D-340). */
   interval_suggestion: IntervalSuggestion | null;
+  /** The people who take turns, in order (D-350); empty when nobody does. */
+  turns: { id: string; name: string }[];
+  /** Whose turn comes after the owner's. */
+  next_turn: string | null;
 }
 
 // -- tools and supplies (D-166 to D-178) ---------------------------------------
@@ -969,11 +975,13 @@ export interface Commands {
   review: [
     {
       id: string;
-      action: 'change_interval' | 'reassign' | 'set_unit' | 'not_applicable' | 'pause' | 'resume';
+      action: 'change_interval' | 'reassign' | 'set_turns' | 'set_unit' | 'not_applicable' | 'pause' | 'resume';
       every?: string;
       member?: string;
       /** For set_unit: a unit id, or omitted for "from its room" (D-326). */
       unit?: string;
+      /** For set_turns: who takes turns, in order; empty to stop (D-350). */
+      members?: string[];
     },
     Card,
   ];

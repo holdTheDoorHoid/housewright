@@ -218,3 +218,9 @@ body:has(.toast) .page {
     --attention: #f2cc85;
   }
 }
+
+/* The "getting due" bar (D-351): with it chosen, a card's date gives way to
+   the bar. The task page keeps both, so the exact date is one tap away. */
+:root[data-dates='bar'] .due-text {
+  display: none;
+}

@@ -307,7 +307,40 @@ impl Store {
             via_link: None,
         };
         self.append(&c)?;
+        // Taking turns (D-350): the next person on the list owns it now.
+        let did_it = c.done_by.unwrap_or(c.by);
+        self.pass_turn(task, |rotation, owner| {
+            crate::turns::next_turn(rotation, owner, did_it)
+        })?;
         Ok(c)
+    }
+
+    /// Set a task's owner from its turn list, keeping only people still in
+    /// the household. Nothing happens for a task without turns.
+    fn pass_turn(
+        &mut self,
+        task: TaskId,
+        pick: impl FnOnce(&[MemberId], MemberId) -> Option<MemberId>,
+    ) -> Result<()> {
+        let mut t: Task = self.fetch(&task.to_string())?;
+        if t.rotation.is_empty() {
+            return Ok(());
+        }
+        let people: Vec<MemberId> = t
+            .rotation
+            .iter()
+            .copied()
+            .filter(
+                |m| matches!(self.get::<Member>(&m.to_string()), Ok(Some(p)) if p.kind.is_person()),
+            )
+            .collect();
+        if let Some(next) = pick(&people, t.owner)
+            && next != t.owner
+        {
+            t.owner = next;
+            self.put(&t)?;
+        }
+        Ok(())
     }
 
     /// Cancel a completion logged by mistake, by appending a voiding record.
@@ -335,6 +368,14 @@ impl Store {
             via_link: None,
         };
         self.append(&c)?;
+        // Undo puts the turns back (D-350): counted from the latest job that
+        // still counts, or, with none left, back to whoever did this one.
+        let undone_by = original.done_by.unwrap_or(original.by);
+        let latest = self.effective_completions(original.task)?.pop();
+        self.pass_turn(original.task, |rotation, owner| match latest {
+            Some(l) => crate::turns::next_turn(rotation, owner, l.done_by.unwrap_or(l.by)),
+            None => rotation.contains(&undone_by).then_some(undone_by),
+        })?;
         Ok(c)
     }
 
