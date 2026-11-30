@@ -368,7 +368,7 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
         case UNNotificationDismissActionIdentifier: action = .dismiss
         case ActionId.done: action = .done
         case ActionId.reschedule: action = .reschedule
-        default: action = .other
+        default: action = ActionId.move(response.actionIdentifier).map { .move($0) } ?? .other
         }
         switch outcome(action, userInfo: content.userInfo) {
         case .testDone(let id):
@@ -389,6 +389,27 @@ class RemindersPlugin: Plugin, UNUserNotificationCenterDelegate, QLPreviewContro
                     Self.clearDelivered(taskId: id)
                 } catch {
                     hwLog.error("could not record done for \(id, privacy: .public): \(String(describing: error), privacy: .public)")
+                }
+                Scheduler.syncFromCore { _ in
+                    DispatchQueue.main.async {
+                        self.notifyWebview()
+                        completionHandler()
+                        UIApplication.shared.endBackgroundTask(bg)
+                    }
+                }
+            }
+        case .recordMove(let id, let how):
+            var bg = UIBackgroundTaskIdentifier.invalid
+            bg = UIApplication.shared.beginBackgroundTask(withName: "housewright-move") {
+                UIApplication.shared.endBackgroundTask(bg)
+            }
+            Scheduler.queue.async {
+                do {
+                    _ = try NativeCore.run("quick_move", ["id": id, "how": how])
+                    hwLog.info("moved from notification (\(how, privacy: .public)) for \(id, privacy: .public)")
+                    Self.clearDelivered(taskId: id)
+                } catch {
+                    hwLog.error("could not move \(id, privacy: .public): \(String(describing: error), privacy: .public)")
                 }
                 Scheduler.syncFromCore { _ in
                     DispatchQueue.main.async {

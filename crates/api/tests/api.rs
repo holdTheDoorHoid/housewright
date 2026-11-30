@@ -516,6 +516,97 @@ fn a_helper_hears_about_other_peoples_waiting_tasks() {
 }
 
 #[test]
+fn notification_buttons_and_their_one_tap_moves() {
+    // D-323. NOW is Friday 2026-11-27.
+    let (mut a, _) = setup();
+    let smoke = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    call(&mut a, "start_small", json!({"item_id": smoke["item_id"]}));
+    let furnace = call(&mut a, "add_from_template", json!({"template": "furnace"}));
+    call(
+        &mut a,
+        "start_small",
+        json!({"item_id": furnace["item_id"]}),
+    );
+    let today = call(&mut a, "today", Value::Null);
+    let all: Vec<Value> = today["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(today["coming_up"].as_array().unwrap())
+        .cloned()
+        .collect();
+    let by = |p: &str| {
+        all.iter()
+            .find(|t| t["priority"] == p)
+            .unwrap_or_else(|| panic!("no {p} task in {all:#?}"))
+            .clone()
+    };
+    let safety = by("life_safety");
+    let other = all
+        .iter()
+        .find(|t| t["priority"] != "life_safety")
+        .unwrap()
+        .clone();
+
+    // The plan says which buttons each task reminder shows: the safety set
+    // exactly for life-safety tasks.
+    let plan = call(&mut a, "reminder_plan", json!({"horizon_days": 400}));
+    let mut kinds = std::collections::BTreeSet::new();
+    for r in plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] != "notice")
+    {
+        let task = call(&mut a, "task", json!({"id": r["task_id"]}));
+        let want = if task["card"]["priority"] == "life_safety" {
+            "life_safety"
+        } else {
+            "flexible"
+        };
+        assert_eq!(r["buttons"], want, "{r:#}");
+        kinds.insert(want);
+    }
+    assert!(kinds.contains("life_safety"), "{plan:#}");
+
+    // A safety check is never skipped in one tap.
+    let e = a
+        .call("quick_move", json!({"id": safety["id"], "how": "skip"}))
+        .unwrap_err();
+    assert!(e.message.contains("not skipped"), "{}", e.message);
+    // Tomorrow is Saturday the 28th; "Saturday" from a Friday is the 28th too.
+    let m = call(
+        &mut a,
+        "quick_move",
+        json!({"id": safety["id"], "how": "tomorrow"}),
+    );
+    assert_eq!(m["until"], "2026-11-28");
+    let m = call(
+        &mut a,
+        "quick_move",
+        json!({"id": other["id"], "how": "saturday"}),
+    );
+    assert_eq!(m["until"], "2026-11-28");
+    // Skip: past the date now owed, to the next regular one.
+    let due = other["due"].as_str().unwrap().to_string();
+    let m = call(
+        &mut a,
+        "quick_move",
+        json!({"id": other["id"], "how": "skip"}),
+    );
+    let until = m["until"].as_str().unwrap().to_string();
+    assert!(
+        until > due && until.as_str() > "2026-11-28",
+        "{due} -> {until}"
+    );
+    assert_eq!(m["card"]["state"], "snoozed");
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

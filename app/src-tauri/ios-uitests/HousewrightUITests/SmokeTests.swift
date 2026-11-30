@@ -150,7 +150,10 @@ final class SmokeTests: XCTestCase {
             banner.press(forDuration: 1.5)
             let done = springboard.buttons["Done"].firstMatch
             if done.waitForExistence(timeout: 10) {
-                XCTAssertTrue(springboard.buttons["Reschedule"].firstMatch.exists)
+                // D-323: life-safety tasks show Tomorrow and Reschedule…; others Saturday and Skip.
+                let safety = springboard.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reschedule")).firstMatch.exists
+                let flexible = springboard.buttons["Skip this time"].firstMatch.exists
+                XCTAssertTrue(safety || flexible, "the reminder shows its second and third buttons")
                 shot("10-test-reminder-buttons")
                 done.tap()
                 note("Done and Reschedule shown; tapped Done on the test reminder")

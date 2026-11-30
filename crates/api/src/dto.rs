@@ -501,6 +501,28 @@ pub struct ReminderOut {
     /// For a notice: what tapping it opens (`item/<id>`, `contractor/<id>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// For a task: which buttons the notification shows (D-323). Decided
+    /// here so Android and iOS always agree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<Buttons>,
+}
+
+/// What a notification's one-tap move did (D-323).
+#[derive(Serialize)]
+pub struct QuickMoveOut {
+    pub until: Date,
+    pub card: Card,
+}
+
+/// The buttons on a task's notification (D-323).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Buttons {
+    /// Done · Saturday · Skip this time.
+    Flexible,
+    /// Smoke and CO alarms and the like: Done · Tomorrow · Reschedule…
+    /// (no one-tap skip for what protects lives).
+    LifeSafety,
 }
 
 /// What a reminder may show where anyone holding the phone can see it.
@@ -534,6 +556,7 @@ impl From<PlannedReminder> for ReminderOut {
             title: r.title,
             body: r.body,
             open: None,
+            buttons: None,
         }
     }
 }

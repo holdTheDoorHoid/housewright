@@ -72,6 +72,7 @@ pub const COMMANDS: &[&str] = &[
     "void_completion",
     "snooze_options",
     "snooze",
+    "quick_move",
     "review",
     "set_active",
     "items",
@@ -416,6 +417,19 @@ impl Api {
                 let t = self.task(&a.id)?;
                 self.store.snooze_task(t.id, a.until, a.reason.as_deref())?;
                 ok(self.card_by_id(t.id)?)
+            }
+            "quick_move" => {
+                let id = a
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let how = a
+                    .get("how")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                ok(self.quick_move(&id, &how)?)
             }
             "review" => {
                 let a: ReviewArgs = args(a)?;
@@ -1585,6 +1599,9 @@ impl Api {
             }));
         }
         let mut out: Vec<ReminderOut> = all.into_iter().map(ReminderOut::from).collect();
+        for r in &mut out {
+            r.buttons = Some(self.buttons_for(&r.task_id)?);
+        }
         out.extend(self.notice_plan(&me, &prefs, horizon_days)?);
         out.sort_by_key(|a| a.at_ms);
         out.truncate(reminders::MAX_PLANNED);
@@ -1655,6 +1672,76 @@ impl Api {
             title: task.title.clone(),
             body,
             open: None,
+            buttons: Some(self.buttons_for(&task.id.to_string())?),
+        })
+    }
+
+    /// D-323: which buttons a task's notification shows. Life-safety tasks
+    /// get no one-tap skip.
+    fn buttons_for(&self, task_id: &str) -> Result<Buttons, ApiError> {
+        let t = self.task(task_id)?;
+        let st = self.store.task_status(&t, self.store.now())?;
+        Ok(
+            if st.priority == housewright_core::priority::PriorityClass::LifeSafety {
+                Buttons::LifeSafety
+            } else {
+                Buttons::Flexible
+            },
+        )
+    }
+
+    /// D-323: a notification's one-tap move. `tomorrow` and `saturday` are
+    /// the "When would suit you?" choices of the same names; `skip` moves
+    /// the task to its next regular date. Each is a snooze (P7: after a few,
+    /// the app asks whether the plan is right).
+    fn quick_move(&mut self, id: &str, how: &str) -> Result<QuickMoveOut, ApiError> {
+        let t = self.task(id)?;
+        let options = self.snooze_options()?;
+        let pick = |key: &str| options.iter().find(|o| o.key == key).map(|o| o.date);
+        let until = match how {
+            "tomorrow" => pick("tomorrow"),
+            "saturday" => pick("weekend"),
+            "skip" => {
+                if self.buttons_for(id)? == Buttons::LifeSafety {
+                    return Err(ApiError::invalid(
+                        "a safety check is not skipped: move it instead".to_string(),
+                    ));
+                }
+                let p: Property = self.store.fetch(&t.property.to_string())?;
+                let tz = housewright_core::repo::zone_or_utc(&p.time_zone);
+                let now = self.store.now();
+                let dates = housewright_core::calendar::upcoming(&self.store, &t, now, &tz, 800)?;
+                // The next regular date after the one now owed.
+                let today = self.today_in(&p.time_zone)?;
+                dates.into_iter().filter(|d| *d > today).nth(
+                    if self
+                        .store
+                        .task_status(&t, now)?
+                        .eval
+                        .window
+                        .is_some_and(|w| w.due > today)
+                    {
+                        1
+                    } else {
+                        0
+                    },
+                )
+            }
+            other => {
+                return Err(ApiError::invalid(format!("unknown move '{other}'")));
+            }
+        }
+        .ok_or_else(|| {
+            ApiError::invalid("this task has no next regular date: move it instead".to_string())
+        })?;
+        let reason = match how {
+            "skip" => "skipped this time",
+            _ => "moved from the notification",
+        };
+        self.store.snooze_task(t.id, until, Some(reason))?;
+        Ok(QuickMoveOut {
+            until,
+            card: self.card_by_id(t.id)?,
         })
     }
 }

@@ -120,6 +120,18 @@
       </button>
     {/each}
   </div>
+  {#if card.priority !== 'life_safety'}
+    <button
+      class="trip"
+      disabled={busy}
+      data-testid="skip-this-time"
+      onclick={() =>
+        act(() => call('quick_move', { id: card.id, how: 'skip' }), 'Skipped this time. It comes back on its next regular date.')}
+    >
+      Skip this time
+      <span class="muted small">next time it is due as usual</span>
+    </button>
+  {/if}
   {#if storeTrip}
     <button
       class="trip"
