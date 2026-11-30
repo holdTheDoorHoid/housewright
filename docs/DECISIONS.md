@@ -3524,7 +3524,13 @@ record makes it unopenable. Sync lets any household member change any
 record's fields, so the app's rule (a person sets up their own channels,
 an owner anyone's) is not enough: the sender itself sends a channel only
 if the note's signer is a device in the household's latest roster that
-belongs to the channel's person or is an owner's. So a member cannot point
+belongs to the channel's person or is an owner's. Three fields sit
+outside the signed note, `sealed`, "no details" and "paused": the sender
+believes each only if its current value was written by the channel's
+person or by a member with an owner's device (sync records and checks who
+wrote every change), and otherwise reads it the safe way: details refused,
+"no details" on, paused. That also stops anyone writing back an older,
+validly signed set of details. So a member cannot point
 someone else's channel at their own webhook or make one in their name, a
 channel stops by itself when the devices of the person who set it up are
 removed (set it up again from another device), and an owner can still set

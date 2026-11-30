@@ -46,7 +46,10 @@ impl Channel for Webhook {
         let r = Request::json(
             Service::Webhook,
             "POST",
-            self.url.clone(),
+            // The parsed form (scheme and host lower-cased), the one checked.
+            check_url(&self.url, true)
+                .map(|c| c.url.to_string())
+                .unwrap_or_default(),
             json!({
                 "source": "housewright",
                 "version": VERSION,
@@ -96,6 +99,12 @@ mod tests {
         };
         assert_eq!(lan.check().unwrap(), vec![PLAIN_HTTP_WARNING.to_string()]);
         assert!(header(&lan.request(&m).unwrap(), "authorization").is_none());
+        // The address sent to is the checked, parsed one.
+        let upper = Webhook {
+            url: "HTTP://10.0.0.5/Hook".into(),
+            token: None,
+        };
+        assert_eq!(upper.request(&m).unwrap().url, "http://10.0.0.5/Hook");
         assert!(
             Webhook {
                 url: "http://example.org/hook".into(),

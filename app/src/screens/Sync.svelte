@@ -238,13 +238,13 @@
     if (d.role === 'owner') {
       // Removing an owner's device needs the recovery key (D-101).
       const k = prompt(
-        `Removing “${d.name}”, an owner's device, needs the household's recovery key (it is in the sealed volume of the house binder). Type it here. The device stops syncing straight away and cannot read anything added from now on.`,
+        `Removing “${d.name}”, an owner's device, needs the household's recovery key (it is in the sealed volume of the house binder). Type it here. The device stops syncing straight away and cannot read anything added from now on. Reminders to other apps that were set up on it stop too (D-343); set them up again from another device, such as a new phone.`,
       );
       if (!k) return;
       recovery_key = k;
     } else if (
       !confirm(
-        `Remove “${d.name}”? It stops syncing straight away and cannot read anything added from now on. What is already on it stays there.`,
+        `Remove “${d.name}”? It stops syncing straight away and cannot read anything added from now on. What is already on it stays there. Reminders to other apps that were set up on it stop too (D-343); set them up again from another device, such as a new phone.`,
       )
     )
       return;

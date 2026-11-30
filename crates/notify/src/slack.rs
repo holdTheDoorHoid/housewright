@@ -45,7 +45,10 @@ impl Channel for Slack {
         Request::json(
             Service::Slack,
             "POST",
-            self.webhook_url.clone(),
+            // The parsed form (scheme and host lower-cased), the one checked.
+            check_url(&self.webhook_url, false)
+                .map(|c| c.url.to_string())
+                .unwrap_or_default(),
             json!({"text": escape(&m.text())}),
         )
     }

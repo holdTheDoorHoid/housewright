@@ -563,6 +563,9 @@ fn outward_key(secret: &str, key: &str) -> String {
 /// A channel this device sends, opened and allowed.
 struct Ready {
     channel: NotifyChannel,
+    /// "No details", as trusted (D-343): on unless the person or an owner
+    /// set it off.
+    no_details: bool,
     settings: Settings,
     secret: String,
 }
@@ -745,19 +748,57 @@ impl Api {
         let Some(me) = housewright_sync::notes::this_device(&self.store)? else {
             return Ok(vec![]);
         };
+        // Members with an owner's device in the latest roster.
+        let owners: std::collections::BTreeSet<String> =
+            housewright_sync::notes::known_devices(&self.store)?
+                .into_iter()
+                .filter(|d| d.role == DeviceRole::Owner)
+                .map(|d| d.member)
+                .collect();
         let mut out = Vec::new();
         for c in self.store.list::<NotifyChannel>()? {
             if c.sender != me {
                 continue;
             }
-            if c.paused {
+            // `sealed`, `no_details` and `paused` sit outside the signed
+            // note, and sync lets any member write them. Each counts only
+            // if the person or an owner wrote its current value; otherwise
+            // the safe reading: refused, no details, paused (D-343). A
+            // field never written has its default, set by whoever made the
+            // record (and a record made by anyone else has no note that
+            // opens).
+            let id = c.id.to_string();
+            let trusted = |field: &str| -> Result<bool, ApiError> {
+                Ok(
+                    match self
+                        .store
+                        .field_author(EntityKind::NotifyChannel, &id, field)?
+                    {
+                        None => true,
+                        Some(m) => m == c.person || owners.contains(&m.to_string()),
+                    },
+                )
+            };
+            let paused = c.paused || !trusted("paused")?;
+            let no_details = c.no_details || !trusted("no_details")?;
+            let sealed_ok = trusted("sealed")?;
+            if paused {
                 self.pass_over(&c, now_ms)?;
+                continue;
+            }
+            if !sealed_ok {
+                self.pass_over(&c, now_ms)?;
+                self.problem(
+                    &c,
+                    "The details were last changed from a device that may not change this person's channel, so it is not sent. Set it up again from one of their devices.",
+                )?;
                 continue;
             }
             match self.open_channel(&c) {
                 Ok((settings, secret)) => match settings.channel().check() {
                     Ok(_) => out.push(Ready {
                         channel: c,
+                        no_details,
                         settings,
                         secret,
                     }),
@@ -834,7 +875,7 @@ impl Api {
             if asked_ms != st.test_done_ms && !answered && now_ms - st.last_test_ms >= TEST_GAP_MS {
                 st.test_done_ms = asked_ms;
                 st.last_test_ms = now_ms;
-                let body = if c.no_details {
+                let body = if ready.no_details {
                     "Test message: Housewright reminders will arrive here.".to_string()
                 } else {
                     let who = self.names()?.members.get(&c.person).cloned();
@@ -909,7 +950,7 @@ impl Api {
                 || r.open
                     .as_ref()
                     .is_some_and(|o| facts.private_items.contains(o));
-            let (title, body) = if c.no_details || private {
+            let (title, body) = if ready.no_details || private {
                 plain_words(r.kind)
             } else {
                 (r.title.clone(), r.body.clone())

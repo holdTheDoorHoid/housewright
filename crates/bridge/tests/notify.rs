@@ -547,6 +547,8 @@ fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devic
         .as_str()
         .unwrap()
         .to_string();
+    // Ana's first details, which Ben will later try to bring back.
+    let first_sealed = a.store().fetch::<NotifyChannel>(&ana_ch).unwrap().sealed;
     assert!(
         view(&mut a, &carla_ch)["set_up_by"]
             .as_str()
@@ -606,10 +608,12 @@ fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devic
     assert!(tests_sent(&mut b, &clock).is_empty());
     for id in [&ana_ch, &forged.id.to_string()] {
         let st = channel(&mut b, id).status.unwrap();
-        assert!(st.problem.unwrap().contains("may not send"), "{id}");
+        // Refused: by who wrote the details, or by who sealed them.
+        assert!(st.problem.unwrap().contains("may not"), "{id}");
     }
     let st = channel(&mut b, &ben_ch).status.unwrap();
-    assert!(st.problem.unwrap().contains("cannot open"));
+    let p = st.problem.unwrap();
+    assert!(p.contains("cannot open") || p.contains("may not"), "{p}");
     // Ben also writes a cheerful status on the forged channel; the owner's
     // app does not believe a status the bridge did not write (LOW 7).
     b.sync_quietly();
@@ -634,6 +638,64 @@ fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devic
     call(&mut a, "sync_now", Value::Null);
     b.sync_quietly();
     assert_eq!(tests_sent(&mut b, &clock), vec![ana_ch.clone()]);
+
+    // Fields outside the signed note count only when Ana (or an owner)
+    // wrote them (re-review MEDIUM). (a) Ben writes back Ana's older,
+    // validly signed details: refused.
+    let mut replay: NotifyChannel = {
+        call(&mut ben, "sync_now", Value::Null);
+        ben.store().fetch(&ana_ch).unwrap()
+    };
+    replay.sealed = first_sealed.clone();
+    replay.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&replay).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    let st = channel(&mut b, &ana_ch).status.unwrap();
+    assert!(st.problem.unwrap().contains("last changed from a device"));
+    // Ana saves hers again, with "No details" this time.
+    call(&mut a, "sync_now", Value::Null);
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "no_details": true,
+               "settings": ntfy("ana_topic")}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    // (b) Ben switches details back on: still sent without details.
+    call(&mut ben, "sync_now", Value::Null);
+    let mut flip: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    assert!(flip.no_details);
+    flip.no_details = false;
+    flip.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&flip).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    clock.advance(61_000);
+    let got = catch(b.api(), |_| Ok(()));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        got[0].body["message"],
+        "Test message: Housewright reminders will arrive here."
+    );
+    // (c) Ana pauses it; Ben unpauses it: still paused.
+    call(&mut a, "sync_now", Value::Null);
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "no_details": true, "paused": true}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    let mut unpause: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    assert!(unpause.paused);
+    unpause.paused = false;
+    unpause.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&unpause).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
 
     // Ben fixes his own back, then his phone is removed from the
     // household: his channel stops by itself; Carla's (made by the

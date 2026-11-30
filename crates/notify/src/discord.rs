@@ -40,7 +40,10 @@ impl Channel for Discord {
         Request::json(
             Service::Discord,
             "POST",
-            self.webhook_url.clone(),
+            // The parsed form (scheme and host lower-cased), the one checked.
+            check_url(&self.webhook_url, false)
+                .map(|c| c.url.to_string())
+                .unwrap_or_default(),
             json!({
                 "username": "Housewright",
                 "content": m.text(),

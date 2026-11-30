@@ -1033,12 +1033,20 @@ counts is on the sender: it opens a note only if the signature verifies
 with the sealer's key from the latest signed roster (not the recovery
 entry, not a removed device), and sends the channel only if that device
 belongs to the channel's person or is an owner's; the note opens only for
-the person and service it was sealed for. A member who reseals someone
+the person and service it was sealed for. The record's `sealed`, `no_details`
+and `paused` fields are outside the note; the sender takes each only if the
+member who wrote its current value (`Store::field_author`, the author sync
+checked against the sending device) is the channel's person or has an
+owner's device in the latest roster, and otherwise fails safe: the details
+are refused, "no details" is on, the channel is paused (re-review of
+16f01a5). This also stops a member replaying an older, validly signed
+`sealed` value from the operation history. A member who reseals someone
 else's channel to their own webhook, makes a channel in someone else's
 name, or points their own channel at someone else gets nothing sent; the
 household sees "Set up on a device that may not send this person's
 reminders". When an owner removes a device, the channels it set up stop at
-the bridge's next sync. An owner can still set one up for a person with no
+the bridge's next sync; the removal confirmation says so, so a routine phone
+swap is not a surprise. An owner can still set one up for a person with no
 device. A channel's status line is shown only if the sender's own member
 wrote it (field authorship, checked by sync against the sending device), so
 another member cannot make a broken channel look "working" (review LOW 7).

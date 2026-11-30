@@ -15,7 +15,9 @@ pub fn send(req: &Request) -> Result<(), Failure> {
     // ureq takes a proxy from HTTP(S)_PROXY by default. Plain http goes
     // only to this home network, so never through a proxy, which would
     // carry the token and the reminder off it unprotected.
-    let plain = req.url.starts_with("http://");
+    let plain = url::Url::parse(&req.url)
+        .map(|u| u.scheme() == "http")
+        .unwrap_or(true);
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .http_status_as_error(false)
