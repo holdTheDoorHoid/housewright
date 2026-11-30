@@ -15,7 +15,8 @@
   --attention-soft: #f6ead2;
   --focus: #1f5fbf;
   --radius: 14px;
-  --tap: 48px;
+  /* Grows with the text size (D-324), never under 48px. */
+  --tap: max(48px, 2.8rem);
   color-scheme: light dark;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 17px;
@@ -193,4 +194,27 @@ label.check input {
    well as of the tab bar, so nothing under it is out of reach. */
 body:has(.toast) .page {
   padding-bottom: calc(11rem + env(safe-area-inset-bottom));
+}
+
+/* Text size and contrast (D-324), set on this device in Settings. Every
+   size in the app is in rem, so the whole interface scales. */
+:root[data-text='large'] {
+  font-size: 20px;
+}
+:root[data-text='largest'] {
+  font-size: 23px;
+}
+:root[data-contrast='high'] {
+  --muted: #33383c;
+  --line: #868984;
+  --control-line: #4a4e51;
+  --attention: #6b4409;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-contrast='high'] {
+    --muted: #d4d7d9;
+    --line: #6f767b;
+    --control-line: #b9bfc3;
+    --attention: #f2cc85;
+  }
 }

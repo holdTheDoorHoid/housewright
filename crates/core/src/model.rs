@@ -337,6 +337,9 @@ pub struct Household {
     /// (D-173; `None` is [`crate::supplies::DEFAULT_SHOPPING_DAYS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shopping_days: Option<u32>,
+    /// How thorough the plan is (D-325); absent means standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<crate::intensity::Intensity>,
 }
 entity!(Household, Household);
 
@@ -1114,6 +1117,13 @@ pub struct CompletionDetail {
     /// says one replaces an earlier one; absent means the task's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<CostCategory>,
+    /// "Was it due?" (D-340), answered after Done. The latest wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was_due: Option<crate::learn::WasDue>,
+    /// The person decided on a suggested interval (accepted or kept) after
+    /// this completion; answers before it no longer count (D-340).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interval_reviewed: bool,
 }
 entity!(CompletionDetail, CompletionDetail);
 

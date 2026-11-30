@@ -17,8 +17,10 @@ mod dto;
 mod history;
 mod hosting;
 mod insurance;
+mod intensity;
 mod inventory;
 mod landlord;
+mod learn;
 pub mod library;
 mod plan;
 mod recalls;
@@ -97,6 +99,10 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "intensity",
+    "set_intensity",
+    "was_due",
+    "decide_interval",
     "history_import_preview",
     "history_import",
     "search",
@@ -462,7 +468,9 @@ impl Api {
             "templates" => ok(self.templates()?),
             "add_from_template" => {
                 let a: AddFromTemplateArgs = args(a)?;
-                ok(self.add_from_template(a)?)
+                let out = self.add_from_template(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
             "start_small" => {
                 let a: StartSmallArgs = args(a)?;
@@ -506,14 +514,20 @@ impl Api {
             "profile" => ok(self.profile()?),
             "onboard" => {
                 let a: OnboardArgs = args(a)?;
-                ok(self.onboard(a)?)
+                let out = self.onboard(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
             "starting_plan" => ok(self.starting_plan_out(0, None)?),
             "all_suggested" => ok(self.all_suggested()?),
             "answer_suggestion" => {
                 let a: AnswerArgs = args(a)?;
-                ok(self.answer_suggestion(a)?)
+                let out = self.answer_suggestion(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
+            "intensity" | "set_intensity" => self.intensity_call(cmd, a),
+            "was_due" | "decide_interval" => self.learn_call(cmd, a),
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.
@@ -985,6 +999,8 @@ impl Api {
                 })
                 .unwrap_or_default(),
             unit_set: t.unit.clone(),
+            asks_was_due: housewright_core::learn::asks(&t.schedule, t.priority),
+            interval_suggestion: self.interval_suggestion(&t)?,
         })
     }
 
@@ -1046,6 +1062,7 @@ impl Api {
                     None => None,
                 },
                 category: housewright_core::costs::effective_category(c, t, &details),
+                was_due: details.iter().rev().find_map(|d| d.was_due),
             });
         }
         out.sort_by_key(|a| std::cmp::Reverse(a.at));

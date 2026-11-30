@@ -309,6 +309,8 @@ pub struct CompletionOut {
     pub via_link: Option<String>,
     /// Maintenance, repair or improvement (D-183).
     pub category: CostCategory,
+    /// "Was it due?" (D-340), when answered.
+    pub was_due: Option<housewright_core::learn::WasDue>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -337,6 +339,10 @@ pub struct TaskDetail {
     pub needs: Vec<housewright_core::supplies::NeedLine>,
     /// Snoozed until the next hardware-store trip (D-174).
     pub waiting_for_store: bool,
+    /// Whether "was it due?" is asked after Done (D-340).
+    pub asks_was_due: bool,
+    /// "Every 4 months instead?" when two answers in a row agree (D-340).
+    pub interval_suggestion: Option<crate::learn::IntervalSuggestionOut>,
     /// The property's units, to put the task on one (D-326); empty for a
     /// property without units.
     pub units: Vec<UnitChoice>,

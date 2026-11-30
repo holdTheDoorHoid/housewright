@@ -1,9 +1,11 @@
 <script lang="ts">
   import { call, currentBackend, type Weekday } from '../lib/api';
-  import { app, toast } from '../lib/state.svelte';
+  import { app, toast, refresh } from '../lib/state.svelte';
+  import type { Intensity } from '../lib/api';
   import { errorText } from '../lib/actions';
   import { reminders, resync, type Permission } from '../lib/reminders';
   import { saveFile } from '../lib/files';
+  import { loadDisplay, saveDisplay, type TextSize } from '../lib/display';
   import { CURRENCIES } from '../lib/money';
   import type { SyncStatus } from '../lib/api';
   import { when, shortDate } from '../lib/format';
@@ -185,14 +187,76 @@
     }
   }
 
+  // How thorough (D-325).
+  const LEVELS: { key: Intensity; label: string; hint: string }[] = [
+    { key: 'relaxed', label: 'Relaxed', hint: 'More time between routine jobs' },
+    { key: 'standard', label: 'Standard', hint: 'What the guides recommend' },
+    { key: 'thorough', label: 'Thorough', hint: 'Routine jobs come round sooner' },
+  ];
+  let level = $state<Intensity>('standard');
+  let levelBusy = $state(false);
+  $effect(() => {
+    call('intensity').then(
+      (r) => (level = r?.level ?? 'standard'),
+      () => {},
+    );
+  });
+  async function setLevel(next: Intensity) {
+    if (next === level || levelBusy) return;
+    const was = level;
+    level = next;
+    levelBusy = true;
+    try {
+      const r = await call('set_intensity', { level: next });
+      const changed = r.changed === 1 ? '1 job' : `${r.changed} jobs`;
+      const kept = r.kept ? ` Kept ${r.kept === 1 ? '1 you set' : `${r.kept} you set`} yourself.` : '';
+      toast({ text: r.changed ? `Changed how often for ${changed}.${kept}` : `Nothing needed changing.${kept}` }, 5000);
+      refresh();
+    } catch (err) {
+      level = was;
+      toast({ text: errorText(err) });
+    } finally {
+      levelBusy = false;
+    }
+  }
+
   function toggleDay(d: Weekday) {
     winDays = winDays.includes(d) ? winDays.filter((x) => x !== d) : [...winDays, d];
+  }
+
+  // Text size and contrast (D-324): this device only, applied at once.
+  let display = $state(loadDisplay());
+  function setText(text: TextSize) {
+    display = { ...display, text };
+    saveDisplay(display);
+  }
+  function setContrast(contrast: boolean) {
+    display = { ...display, contrast };
+    saveDisplay(display);
   }
 </script>
 
 <section aria-labelledby="set-h">
   <h1 id="set-h">Settings</h1>
   {#if me}<p class="muted">Signed in on this device as {me.name}. No account needed.</p>{/if}
+
+  <h2>Text and contrast</h2>
+  <div class="seg" role="group" aria-label="Text size">
+    {#each [['standard', 'Standard'], ['large', 'Large'], ['largest', 'Largest']] as [k, label] (k)}
+      <button type="button" aria-pressed={display.text === k} onclick={() => setText(k as TextSize)} data-testid={`text-${k}`}
+        >{label}</button
+      >
+    {/each}
+  </div>
+  <label class="check"
+    ><input
+      type="checkbox"
+      checked={display.contrast}
+      onchange={(e) => setContrast((e.currentTarget as HTMLInputElement).checked)}
+      data-testid="contrast-high"
+    /> Stronger contrast: darker grey text and bolder edges</label
+  >
+  <p class="muted small">Only on this device. Buttons grow with the text.</p>
 
   <h2>Reminders</h2>
   <p class="muted small">{reminders().describe()}</p>
@@ -298,6 +362,27 @@
     <a class="button" href="#/properties">Add another property</a>
   </p>
 
+  <h3 id="thorough-h">How thorough</h3>
+  <div class="levels" role="radiogroup" aria-labelledby="thorough-h" data-testid="intensity">
+    {#each LEVELS as l (l.key)}
+      <label class="level" class:on={level === l.key}>
+        <input
+          type="radio"
+          name="intensity"
+          value={l.key}
+          checked={level === l.key}
+          disabled={levelBusy}
+          onchange={() => setLevel(l.key)}
+        />
+        <span><strong>{l.label}</strong><span class="muted small">{l.hint}</span></span>
+      </label>
+    {/each}
+  </div>
+  <p class="muted small">
+    Changes how often routine jobs come round. Safety checks like smoke and CO alarms never change, and any
+    job where you set how often yourself is left as you set it.
+  </p>
+
   <h2>Your data</h2>
   <p>
     <a class="button" href="#/import-history" data-testid="import-history-link">Bring in old records</a>
@@ -371,6 +456,40 @@
 </section>
 
 <style>
+  .levels {
+    display: grid;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+  }
+  .level {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    min-height: var(--tap);
+    margin: 0;
+    font-weight: 450;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--control-line);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .level input {
+    width: 1.3rem;
+    min-height: 1.3rem;
+    height: 1.3rem;
+    flex: none;
+    margin: 0;
+    padding: 0;
+  }
+  .level.on {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .level > span {
+    display: flex;
+    flex-direction: column;
+  }
+
   .check {
     display: flex;
     gap: 0.6rem;
@@ -394,5 +513,23 @@
   }
   form.card {
     margin-top: 1rem;
+  }
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .seg button {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+  }
+  .seg button[aria-pressed='true'] {
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
   }
 </style>

@@ -3342,6 +3342,36 @@ whether the plan is right). The app's "When would suit you?" offers Skip
 this time too (not for life safety). A test reminder's buttons record
 nothing. Tapping the notification itself still opens the task.
 
+## Text size and contrast (2026-11-29)
+
+**D-324 Text size and contrast, per device (Proposed).** Finishes "readable
+for everyone" from the feature review (the retired homeowner with low
+vision). Settings › Text and contrast: Standard (17px), Large (20px) or
+Largest (23px), and "Stronger contrast" (darker grey text, bolder edges,
+in light and dark). Kept on this device only (two people sharing a
+household need not share eyes), applied before the app draws. Every size
+is in rem, so the whole interface scales; the minimum tap size grows with
+it (never under 48px). Checked on a 375px-wide phone at Largest: nothing
+scrolls sideways and the four tabs fit.
+
+## How thorough (2026-11-29)
+
+**D-325 One choice for how thorough the plan is (Proposed).** From the
+feature review (the best-liked setting in Tody, and the persona panel's "the
+defaults are too much for me"). Settings, under Your home, has *How
+thorough*: Relaxed, Standard (the default) or Thorough. Relaxed makes the time
+between routine jobs 1.5 times as long, Thorough 0.75 times; intervals stay in
+whole units of at least one, and years become months (a yearly job becomes
+every 18 months when relaxed). Only "every N" schedules change: seasonal,
+weekday-of-the-month and usage-based schedules follow the season or the meter.
+Life-safety jobs never change (P9). A job whose interval the person set
+themselves is never touched: a job is rescaled only while its interval equals
+the recommendation (generic, or the manufacturer's when it follows the maker,
+D-150) at some level. Things added later get the household's level. The
+choice is stored on the household, so it syncs; changing it says how many jobs
+changed and how many were kept because the person set them. Commands
+`intensity` and `set_intensity` (writers only).
+
 ## Landlord basics (2026-11-29)
 
 From the feature review's small-landlord persona: "A unit on every report,
@@ -3424,6 +3454,26 @@ whatever the household sends it with, so a task on a thing marked private
 is "A job" there. Not built: one link listing several jobs (a new kind of
 manifest and a new tenant page release, D-216), and per-property roles
 (D-187).
+
+## Learn the interval (2026-11-29)
+
+**D-340 "Was it due?" tunes the interval, openly (Proposed).** From the
+feature review (HA Maintenance Supporter and Donetick learn intervals; fits
+P12's "learn openly"). After Done, the newest record on a task's page asks
+"Was it due?" with three one-tap answers: Could have waited, About right,
+Should have been sooner. It is optional and never part of Done (P1). When
+the last two answers agree, the task page suggests one step (1.25 times
+longer or 0.8 times shorter, always at least one whole unit; years in
+months unless whole) and the person chooses "Change to every N" or "Keep".
+Nothing changes by itself. After either choice, only new answers count, so a
+kept interval is not offered again until two more answers agree. Only "every
+N" schedules are asked; life-safety jobs never are (P9), and seasonal or
+usage jobs follow the season or the meter. The answer is stored on an
+after-Done detail (append-only, the latest wins), so completions are never
+edited. An accepted interval is the person's own, so "How thorough" (D-325)
+keeps it. Anyone who can mark a job done can answer; only the owner and
+members can change the interval. Commands `was_due` and `decide_interval`.
+(Numbered D-340 so that the landlord-basics branch can use D-326 onward.)
 
 ## Open questions for the owner
 
