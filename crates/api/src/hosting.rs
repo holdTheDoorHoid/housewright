@@ -482,7 +482,7 @@ impl Api {
     }
 
     /// The tenant page check, fresh (D-216); remembered for the warning.
-    fn page_check_now(&mut self, server: &str) -> Result<PageCheck, ApiError> {
+    pub(crate) fn page_check_now(&mut self, server: &str) -> Result<PageCheck, ApiError> {
         let key = format!("{PAGE_MIN}{}", server.trim_end_matches('/'));
         let min: u64 = self
             .store

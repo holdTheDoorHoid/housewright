@@ -152,9 +152,11 @@ impl Layout {
 /// One sticker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sticker {
-    /// What the QR code holds (`housewright://item/<id>`).
+    /// What the QR code holds (`housewright://item/<id>`, or a report
+    /// link with a thing hint for a "Report a problem" sticker, D-352).
     pub url: String,
-    /// The short code printed under it (`HW-7K3QM`).
+    /// The short code printed beside it (`HW-7K3QM`), or the heading
+    /// "Report a problem".
     pub code: String,
     /// The thing's name.
     pub name: String,
@@ -336,7 +338,15 @@ fn draw_sticker(
     } else {
         (x + pad, w - 2.0 * pad, qy_top - qr_size - 9.0)
     };
-    let code_size = if wide { 12.0 } else { 9.0 };
+    // The heading ("HW-7K3QM", or "Report a problem" on a report sticker,
+    // D-352) is made smaller when it would not fit the label's width.
+    let code_size: f32 = if wide { 12.0 } else { 9.0 };
+    let code_w = text_width(&s.code, code_size);
+    let code_size = if code_w > text_w && code_w > 0.0 {
+        (code_size * text_w / code_w).max(5.0)
+    } else {
+        code_size
+    };
     let name_size = if wide { 8.5 } else { 6.5 };
     let name_lines = if wide { 3 } else { 1 };
     let line = |c: &mut Content, font: &[u8], size: f32, text: &str, y: f32| {
@@ -396,6 +406,33 @@ mod tests {
             "31 stickers on 30-per-page = 2 pages"
         );
         assert!(text.contains("HW-AB030"));
+    }
+
+    /// A "Report a problem" sticker (D-352) holds a whole link: about 110
+    /// characters, so a denser code. It prints on every preset, its long
+    /// heading shrinks to fit, and the code reads back.
+    #[test]
+    fn report_stickers_print_and_read_back() {
+        let url = format!(
+            "https://sync.example-household.net/l/#{}.{}",
+            "A".repeat(64),
+            "b".repeat(12)
+        );
+        let s = vec![Sticker {
+            url: url.clone(),
+            code: "Report a problem".into(),
+            name: "Water heater".into(),
+        }];
+        for (key, _, l) in presets() {
+            let bytes = pdf(&l, &s).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(String::from_utf8_lossy(&bytes).contains("Report a problem"));
+        }
+        let m = qr::encode(&url).unwrap();
+        assert!(m.size <= 49, "version 8 or smaller: {} modules", m.size);
+        let img = qr::render(&url, 4).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert_eq!(qr::decode_photo(&png.into_inner()).unwrap(), vec![url]);
     }
 
     #[test]

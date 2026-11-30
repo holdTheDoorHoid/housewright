@@ -110,6 +110,9 @@
       {r.property_name}{r.unit_name ? `, ${r.unit_name}` : ''} · {when(r.received_at)} · <span class="pill">{r.status_label}</span>
     </p>
     <div class="card">
+      {#if r.item_id && r.item_name}
+        <p data-testid="report-thing"><strong>About:</strong> <a href={`#/thing/${r.item_id}`}>{r.item_name}</a> <span class="muted small">(from its sticker)</span></p>
+      {/if}
       {#if r.area}<p><strong>Where:</strong> {r.area}</p>{/if}
       {#if r.kind === 'report'}<p><strong>How soon:</strong> {urgencyText[r.urgency]}</p>{/if}
       {#if r.done}<p><strong>They say the job is done.</strong></p>{/if}

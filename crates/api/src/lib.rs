@@ -260,6 +260,8 @@ pub const COMMANDS: &[&str] = &[
     "delete_inspection",
     "contractor_jobs",
     "alarm_log",
+    "report_stickers",
+    "prepare_report_stickers",
 ];
 
 /// The bundled template library, parsed once.

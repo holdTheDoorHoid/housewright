@@ -20,7 +20,7 @@ use housewright_core::records::NewFile;
 use housewright_crypto::encoding::{b64, unb64};
 use housewright_crypto::link::{LinkKey, LinkSecret, LinkSigningKey, ReplySecret, id16};
 use housewright_crypto::wire::{CreateLink, PostReply, UpdateLink};
-use housewright_media::{photo, qr};
+use housewright_media::{photo, qr, sheet};
 use housewright_sync::SyncClient;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ const ATTEMPTS: &str = "link_attempts:";
 const MAX_ATTEMPTS: u32 = 2;
 /// Device-local: acknowledgements the server has not taken yet (JSON).
 const PENDING_ACKS: &str = "link_pending_acks";
+/// The most things one link can have stickers for (D-352): keeps the
+/// manifest small.
+const MAX_STICKER_THINGS: usize = 200;
 
 /// Commands in this module.
 pub const LANDLORD_COMMANDS: &[&str] = &[
@@ -72,6 +75,8 @@ pub const LANDLORD_COMMANDS: &[&str] = &[
     "delete_inspection",
     "contractor_jobs",
     "alarm_log",
+    "report_stickers",
+    "prepare_report_stickers",
 ];
 
 // -- arguments and answers ------------------------------------------------
@@ -260,6 +265,37 @@ pub struct ReportLinkArgs {
 }
 
 #[derive(Deserialize)]
+pub struct ReportStickersArgs {
+    pub link_id: String,
+    /// For `prepare_report_stickers`: the things to add to the link.
+    #[serde(default)]
+    pub item_ids: Vec<String>,
+}
+
+/// One "Report a problem" sticker (D-352).
+#[derive(Serialize)]
+pub struct ReportStickerOut {
+    #[serde(flatten)]
+    pub sticker: StickerOut,
+    /// Already offered by the link's page (printing needs this).
+    pub on_link: bool,
+}
+
+#[derive(Serialize)]
+pub struct ReportStickersOut {
+    pub link: LinkOut,
+    pub presets: Vec<SheetPreset>,
+    /// The property's things that can have a sticker on this link.
+    pub stickers: Vec<ReportStickerOut>,
+    /// How many of the property's things are marked private, so have no
+    /// sticker here (D-41): a count, never their names.
+    pub private_left_out: usize,
+}
+
+/// What a "Report a problem" sticker says above the thing's name.
+pub(crate) const REPORT_STICKER_HEADING: &str = "Report a problem";
+
+#[derive(Deserialize)]
 pub struct JobLinkArgs {
     pub task_id: String,
     #[serde(default)]
@@ -330,6 +366,9 @@ pub struct ReportRow {
     pub status: ReportStatus,
     pub status_label: String,
     pub task_id: Option<String>,
+    /// The thing it is about, when sent from a sticker (D-352).
+    pub item_id: Option<String>,
+    pub item_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -605,6 +644,14 @@ impl Api {
                 ok(self.extend_link(a)?)
             }
             "links_check" => ok(self.links_check()),
+            "report_stickers" => {
+                let a: ReportStickersArgs = args(a)?;
+                ok(self.report_stickers(&a.link_id)?)
+            }
+            "prepare_report_stickers" => {
+                let a: ReportStickersArgs = args(a)?;
+                ok(self.prepare_report_stickers(a)?)
+            }
             "links_status" => {
                 self.need_writer()?;
                 ok(LinksStatusOut {
@@ -1201,6 +1248,7 @@ impl Api {
             pk: key.public().to_b64(),
             expires_ms: ms(expires),
             job: manifest_job,
+            things: vec![],
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
         let sealed = secret.seal_manifest(&signing, version, &json)?;
@@ -1292,6 +1340,7 @@ impl Api {
             emergency,
             note: blank(a.note).map(|n| ll::clean_text(&n, 500, true)),
             job: None,
+            things: vec![],
         };
         let label = blank(a.label).unwrap_or_else(|| format!("Tenants at {default_title}"));
         self.make_link(
@@ -1405,6 +1454,7 @@ impl Api {
             emergency: vec![],
             note: None,
             job: Some(job),
+            things: vec![],
         };
         let mj = ManifestJob {
             title: t.title.clone(),
@@ -1526,12 +1576,28 @@ impl Api {
 
     fn extend_link(&mut self, a: ExtendArgs) -> Result<LinkOut, ApiError> {
         self.need_writer()?;
-        let mut l = self.link(&a.id)?;
+        let l = self.link(&a.id)?;
         if l.revoked_at.is_some() {
             return Err(ApiError::invalid(
                 "a stopped link cannot be started again; make a new one".to_string(),
             ));
         }
+        let expires = self
+            .store
+            .now()
+            .checked_add(jiff::SignedDuration::from_hours(
+                24 * i64::from(a.days.clamp(1, 400)),
+            ))
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let l = self.reseal_link(l, expires)?;
+        self.link_out(&l, true)
+    }
+
+    /// Send a link's manifest again, made afresh from the household's
+    /// records, with a new version and the given expiry; record it only
+    /// once the server has taken it. Used by Extend and by stickers
+    /// (D-352).
+    fn reseal_link(&mut self, mut l: ShareLink, expires: Timestamp) -> Result<ShareLink, ApiError> {
         let Some(signing) = l.signing_key.as_ref() else {
             return Err(ApiError::invalid(
                 "this link was made by an earlier version of the app and no longer opens: stop it and make a new one"
@@ -1543,11 +1609,6 @@ impl Api {
         let key = LinkKey::from_b64(&l.private_key.value)?;
         let now = self.store.now();
         let version = l.next_manifest_version(now);
-        let expires = now
-            .checked_add(jiff::SignedDuration::from_hours(
-                24 * i64::from(a.days.clamp(1, 400)),
-            ))
-            .map_err(|e| ApiError::internal(e.to_string()))?;
         // The manifest is sent again, its job photos made again from the
         // household's copies (N3), still only those that may be shared.
         let task: Option<Task> = match l.task {
@@ -1596,6 +1657,7 @@ impl Api {
                 needs: j.needs.clone(),
                 photos: job_photos.clone(),
             }),
+            things: self.manifest_things(&l, &secret)?,
         };
         let json = serde_json::to_vec(&manifest).map_err(|e| ApiError::internal(e.to_string()))?;
         let sealed = secret.seal_manifest(&signing, version, &json)?;
@@ -1621,7 +1683,267 @@ impl Api {
         l.expires = expires;
         l.manifest_version = version;
         self.store.put(&l)?;
-        self.link_out(&l, true)
+        Ok(l)
+    }
+
+    /// What the page lists for a link's sticker things (D-352): only
+    /// things that are still there and not marked sensitive, by the
+    /// household's own name; the room only when it is one of the link's
+    /// areas and the thing's place is not private.
+    fn manifest_things(
+        &self,
+        l: &ShareLink,
+        secret: &LinkSecret,
+    ) -> Result<Vec<ll::ManifestThing>, ApiError> {
+        if l.kind != LinkKind::Report {
+            return Ok(vec![]);
+        }
+        let names = self.names()?;
+        let mut out = Vec::new();
+        for id in &l.shares.things {
+            let Some(i) = self.store.get::<Item>(&id.to_string())? else {
+                continue;
+            };
+            if !sticker_eligible(&i, l) {
+                continue;
+            }
+            let area = if private_location(&i) {
+                None
+            } else {
+                i.room
+                    .and_then(|r| names.rooms.get(&r).cloned())
+                    .filter(|r| l.shares.areas.iter().any(|a| a == r))
+            };
+            out.push(ll::ManifestThing {
+                h: secret.thing_hint(&id.to_string()),
+                name: ll::clean_text(&i.name, ll::limits::SHORT, false),
+                area,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A report link that can carry stickers: a report link of this
+    /// household, still working, made with a signing key.
+    fn sticker_link(&self, id: &str) -> Result<ShareLink, ApiError> {
+        self.need_writer()?;
+        let l = self.link(id)?;
+        if l.kind != LinkKind::Report {
+            return Err(ApiError::invalid(
+                "stickers use a report link, not a job link".to_string(),
+            ));
+        }
+        if !l.usable() {
+            return Err(ApiError::invalid(
+                "this link was made by an earlier version of the app and no longer opens: stop it and make a new one"
+                    .to_string(),
+            ));
+        }
+        if !l.active(self.store.now()) {
+            return Err(ApiError::invalid(
+                "this link has stopped or run out, so stickers for it would not work: choose another link or make a new one"
+                    .to_string(),
+            ));
+        }
+        Ok(l)
+    }
+
+    /// The property's things as "Report a problem" stickers for one link
+    /// (D-352). Nothing is sent anywhere.
+    fn report_stickers(&self, link_id: &str) -> Result<ReportStickersOut, ApiError> {
+        let l = self.sticker_link(link_id)?;
+        let secret = LinkSecret::from_token(&l.secret.value)?;
+        let names = self.names()?;
+        let mut items: Vec<Item> = self.store.list_by("property", &l.property.to_string())?;
+        items.sort_by_key(|i| i.name.to_lowercase());
+        let private_left_out = items
+            .iter()
+            .filter(|i| i.sensitivity == Sensitivity::Sensitive)
+            .count();
+        let mut stickers = Vec::new();
+        for i in items.iter().filter(|i| sticker_eligible(i, &l)) {
+            let Some(url) = sticker_url(&l, &secret, i.id) else {
+                continue;
+            };
+            stickers.push(ReportStickerOut {
+                sticker: StickerOut {
+                    item_id: i.id.to_string(),
+                    name: i.name.clone(),
+                    room_name: i.room.and_then(|r| names.rooms.get(&r).cloned()),
+                    code: REPORT_STICKER_HEADING.into(),
+                    qr_svg: qr::svg(&url).map_err(|e| ApiError::internal(e.to_string()))?,
+                    url,
+                },
+                on_link: l.shares.things.contains(&i.id),
+            });
+        }
+        Ok(ReportStickersOut {
+            link: self.link_out(&l, true)?,
+            presets: sheet::presets()
+                .into_iter()
+                .map(|(k, lb, layout)| SheetPreset {
+                    key: k.into(),
+                    label: lb.into(),
+                    layout,
+                })
+                .collect(),
+            stickers,
+            private_left_out,
+        })
+    }
+
+    /// Add things to a link's stickers and send its manifest again, with
+    /// the same expiry (D-352). Needs the sync server, and a page there
+    /// new enough to read sticker links.
+    fn prepare_report_stickers(
+        &mut self,
+        a: ReportStickersArgs,
+    ) -> Result<ReportStickersOut, ApiError> {
+        let mut l = self.sticker_link(&a.link_id)?;
+        let server = self.need_link_server()?;
+        if !same_server(&l.server, &server) {
+            return Err(ApiError::invalid(
+                "this link lives on a sync server this household no longer uses: make a new link for the stickers"
+                    .to_string(),
+            ));
+        }
+        let mut add = Vec::new();
+        for id in &a.item_ids {
+            let id: ItemId = parse_id(id, "thing")?;
+            let i: Item = self.store.fetch(&id.to_string())?;
+            if i.property != l.property {
+                return Err(ApiError::invalid(
+                    "a sticker can only be for a thing at the link's property".to_string(),
+                ));
+            }
+            if i.sensitivity == Sensitivity::Sensitive {
+                return Err(ApiError::invalid(format!(
+                    "\"{}\" is marked private, so it cannot have a sticker anyone can scan",
+                    i.name
+                )));
+            }
+            if !l.shares.things.contains(&id) && !add.contains(&id) {
+                add.push(id);
+            }
+        }
+        if add.is_empty() {
+            return self.report_stickers(&a.link_id);
+        }
+        if l.shares.things.len() + add.len() > MAX_STICKER_THINGS {
+            return Err(ApiError::invalid(format!(
+                "one link can have stickers for at most {MAX_STICKER_THINGS} things"
+            )));
+        }
+        // The page on the server must read sticker links, or every sticker
+        // printed now would open an error (D-216, D-352).
+        self.sticker_page_gate(&server)?;
+        l.shares.things.extend(add);
+        let expires = l.expires;
+        self.reseal_link(l, expires)?;
+        self.report_stickers(&a.link_id)
+    }
+
+    /// Stickers are printed only when the server's page is a genuine
+    /// release that reads them (D-352): this app's own page, or a newer
+    /// one signed by a trusted key; stricter than the link check on a
+    /// self-hosted server, which only warns about a different page (D-216).
+    fn sticker_page_gate(&mut self, server: &str) -> Result<(), ApiError> {
+        match self.page_check_now(server) {
+            Ok(c) if c.matches
+                && c.served_release >= housewright_crypto::page::STICKER_PAGE_RELEASE =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(ApiError {
+                code: "page_too_old".into(),
+                message: "Your sync server's problem-report page is not the one this app knows, or is older, so a sticker could open an error. Update the sync server to the same version as the app, then try again.".into(),
+            }),
+            Err(_) => Err(ApiError {
+                code: "page_unchecked".into(),
+                message: "Couldn't check the problem-report page on your sync server just now. Try again when you're online.".into(),
+            }),
+        }
+    }
+
+    /// A thing on a link's stickers that has since been marked sensitive,
+    /// moved to another property or removed is taken off the link, and
+    /// the manifest is sent again so the page stops listing it (D-352,
+    /// D-41). Tried at every check until the server takes it; the
+    /// manifest this device would send already leaves such things out.
+    fn tidy_sticker_things(&mut self) {
+        let Ok(links) = self.store.list::<ShareLink>() else {
+            return;
+        };
+        let current = SyncClient::link_server(&self.store).unwrap_or_default();
+        let now = self.store.now();
+        for mut l in links.into_iter().filter(|l| {
+            l.kind == LinkKind::Report
+                && !l.shares.things.is_empty()
+                && l.active(now)
+                && l.usable()
+                && same_server(&l.server, &current)
+        }) {
+            let before = l.shares.things.len();
+            let keep: Vec<ItemId> = l
+                .shares
+                .things
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.store
+                        .get::<Item>(&id.to_string())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|i| sticker_eligible(&i, &l))
+                })
+                .collect();
+            if keep.len() == before {
+                continue;
+            }
+            l.shares.things = keep;
+            let expires = l.expires;
+            let _ = self.reseal_link(l, expires);
+        }
+    }
+
+    /// Stickers for the PDF (D-352): only things already offered by the
+    /// link's page, in the order given.
+    pub(crate) fn report_sticker_sheet(
+        &self,
+        link_id: &str,
+        item_ids: Option<Vec<String>>,
+    ) -> Result<Vec<sheet::Sticker>, ApiError> {
+        let l = self.sticker_link(link_id)?;
+        let secret = LinkSecret::from_token(&l.secret.value)?;
+        let ids: Vec<ItemId> = match item_ids {
+            Some(ids) => ids
+                .iter()
+                .map(|i| parse_id::<ItemId>(i, "thing"))
+                .collect::<Result<_, _>>()?,
+            None => l.shares.things.clone(),
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            if !l.shares.things.contains(&id) {
+                return Err(ApiError::invalid(
+                    "get the stickers ready first: a thing is not on this link yet".to_string(),
+                ));
+            }
+            let i: Item = self.store.fetch(&id.to_string())?;
+            if !sticker_eligible(&i, &l) {
+                return Err(ApiError::invalid(format!(
+                    "\"{}\" is marked private, so it cannot have a sticker anyone can scan",
+                    i.name
+                )));
+            }
+            out.push(sheet::Sticker {
+                url: sticker_url(&l, &secret, id)
+                    .ok_or_else(|| ApiError::internal("the link's keys do not read".to_string()))?,
+                code: REPORT_STICKER_HEADING.into(),
+                name: i.name,
+            });
+        }
+        Ok(out)
     }
 
     /// Fetch what arrived, send replies not yet sent, retry stopped links.
@@ -1642,6 +1964,7 @@ impl Api {
             return out;
         }
         self.tenancy_links();
+        self.tidy_sticker_things();
         self.retry_revokes();
         out.replies_sent = self.post_replies();
         match self.fetch_inbox(&links) {
@@ -1972,6 +2295,10 @@ impl Api {
             status: ReportStatus::New,
             task: None,
             completion: None,
+            item: checked
+                .thing
+                .as_deref()
+                .and_then(|h| sticker_thing(&secret, l, h)),
         };
         let blobs = self.blobs.as_mut();
         self.store.batch(|s| {
@@ -2097,6 +2424,11 @@ impl Api {
             status: r.status,
             status_label: r.status.label().into(),
             task_id: r.task.map(|t| t.to_string()),
+            item_id: r.item.map(|i| i.to_string()),
+            item_name: match r.item {
+                Some(i) => self.store.get::<Item>(&i.to_string())?.map(|i| i.name),
+                None => None,
+            },
         })
     }
 
@@ -2278,7 +2610,11 @@ impl Api {
                     .fetch::<Item>(&parse_id::<ItemId>(&x, "thing")?.to_string())?
                     .id,
             ),
-            None => None,
+            // The thing the sticker named, if it is still there (D-352).
+            None => match r.item {
+                Some(i) => self.store.get::<Item>(&i.to_string())?.map(|i| i.id),
+                None => None,
+            },
         };
         let p: Property = self.store.fetch(&r.property.to_string())?;
         let today = self.today_in(&p.time_zone)?;
@@ -2291,8 +2627,13 @@ impl Api {
                 .chars()
                 .take(60)
                 .collect();
-            match (&r.area, first.is_empty()) {
+            let about = item
+                .and_then(|i| self.store.get::<Item>(&i.to_string()).ok().flatten())
+                .map(|i| i.name)
+                .or_else(|| r.area.clone());
+            match (&about, first.is_empty()) {
                 (Some(ar), false) => format!("{ar}: {first}"),
+                (Some(ar), true) if item.is_some() => format!("Look at the {}", ar.to_lowercase()),
                 (Some(ar), true) => format!("Look at the problem in the {}", ar.to_lowercase()),
                 (None, false) => first,
                 (None, true) => "Look at the reported problem".into(),
@@ -2920,6 +3261,35 @@ impl Outcome {
 
 /// Check, open and parse an inbox item: every failure here is about the
 /// item, the same on every device.
+/// Whether a thing may have a "Report a problem" sticker on a link
+/// (D-352): one of the link's property's things, not marked sensitive
+/// (D-41). Its place is never part of the sticker; its room is shown on
+/// the page only when the place is not private and the room is one of
+/// the link's areas.
+fn sticker_eligible(i: &Item, l: &ShareLink) -> bool {
+    i.property == l.property && i.sensitivity != Sensitivity::Sensitive
+}
+
+/// The thing a sticker hint points at on this link, if it is still one of
+/// the link's sticker things (D-352).
+fn sticker_thing(secret: &LinkSecret, l: &ShareLink, hint: &str) -> Option<ItemId> {
+    l.shares
+        .things
+        .iter()
+        .copied()
+        .find(|i| secret.thing_hint(&i.to_string()) == hint)
+}
+
+/// The address a "Report a problem" sticker holds: the link, then a dot
+/// and the thing's opaque hint, all in the fragment (D-352).
+fn sticker_url(l: &ShareLink, secret: &LinkSecret, item: ItemId) -> Option<String> {
+    let f = link_fragment(l)?;
+    Some(link_url(
+        &l.server,
+        &format!("{f}.{}", secret.thing_hint(&item.to_string())),
+    ))
+}
+
 fn open_item(
     secret: &LinkSecret,
     key: &LinkKey,

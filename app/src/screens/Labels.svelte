@@ -2,10 +2,29 @@
   // A printable sheet of QR stickers (D-30): one per thing, with its short
   // code and name. The sheet is a PDF so it prints the same from a phone or
   // a computer. Label grids vary; a test print on plain paper is the check.
-  import { call, type Sticker, type SheetLayout } from '../lib/api';
-  import { toast } from '../lib/state.svelte';
+  //
+  // "Report a problem" stickers (D-352 to D-357) open the household's
+  // problem-report page with the thing already chosen, for tenants, family
+  // or guests with no app. They use a report link; anyone who can see a
+  // sticker can use it, and the screen says so.
+  import { call, type Sticker, type SheetLayout, type LinkInfo, type ReportSticker } from '../lib/api';
+  import { app, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { openFile } from '../lib/files';
+  import { shortDate } from '../lib/format';
+
+  // What scanning a sticker does: open the thing in this app, or report a
+  // problem on the household's page.
+  let mode = $state<'app' | 'report'>('app');
+  let reportLinks = $state<LinkInfo[] | null>(null);
+  let linkId = $state('');
+  let reportStickers = $state<ReportSticker[]>([]);
+  let reportChosen = $state<string[]>([]);
+  let privateLeftOut = $state(0);
+  let currentLink = $state<LinkInfo | null>(null);
+  let reportError = $state<string | null>(null);
+  let makingLink = $state(false);
+  let untilMoveOut = $state(false);
 
   let stickers = $state<Sticker[]>([]);
   let presets = $state<{ key: string; label: string; layout: SheetLayout }[]>([]);
@@ -55,6 +74,97 @@
     }
   }
 
+  async function chooseReport() {
+    mode = 'report';
+    reportError = null;
+    if (reportLinks !== null) return;
+    try {
+      const all = await call('share_links');
+      reportLinks = all.filter((l) => l.kind === 'report' && l.active && !l.needs_remaking);
+      if (reportLinks.length) {
+        linkId = reportLinks[0].id;
+        await loadLink();
+      }
+    } catch (e) {
+      reportError = errorText(e);
+    }
+  }
+
+  async function loadLink() {
+    reportError = null;
+    reportStickers = [];
+    currentLink = null;
+    if (!linkId) return;
+    try {
+      const r = await call('report_stickers', { link_id: linkId });
+      reportStickers = r.stickers;
+      privateLeftOut = r.private_left_out;
+      currentLink = r.link;
+      if (!presets.length) presets = r.presets;
+      reportChosen = r.stickers.filter((s) => s.on_link).map((s) => s.item_id);
+    } catch (e) {
+      reportError = errorText(e);
+    }
+  }
+
+  // A new report link just for stickers, so stopping it never touches a
+  // tenant's own link (D-354).
+  async function makeStickerLink() {
+    makingLink = true;
+    reportError = null;
+    try {
+      const propertyId = app.status?.property?.id ?? app.status?.properties?.[0]?.id ?? '';
+      const opts = await call('link_options', { property_id: propertyId || undefined });
+      if (!opts.sync_ready) {
+        reportError =
+          'Report stickers use a report link, which lives on your own sync server. Set up sync first (Settings, Sync and devices).';
+        return;
+      }
+      const made = await call('create_report_link', {
+        property_id: opts.property_id,
+        label: `Stickers at ${opts.title}`,
+        areas: opts.areas,
+        emergency: opts.emergency.filter((e) => e.from === 'Emergency contact').map((e) => [e.label, e.phone] as [string, string]),
+        until_move_out: untilMoveOut || undefined,
+      });
+      reportLinks = [made, ...(reportLinks ?? [])];
+      linkId = made.id;
+      await loadLink();
+    } catch (e) {
+      reportError = errorText(e);
+    } finally {
+      makingLink = false;
+    }
+  }
+
+  function toggleReport(id: string) {
+    reportChosen = reportChosen.includes(id) ? reportChosen.filter((x) => x !== id) : [...reportChosen, id];
+  }
+
+  async function makeReport() {
+    if (!layout || !linkId) return;
+    busy = true;
+    try {
+      // Things not yet on the link go on it first (the page must know
+      // them), then the sheet is made on this device.
+      const missing = reportChosen.filter((id) => !reportStickers.find((s) => s.item_id === id)?.on_link);
+      if (missing.length) {
+        const r = await call('prepare_report_stickers', { link_id: linkId, item_ids: missing });
+        reportStickers = r.stickers;
+      }
+      await openFile(
+        'label_sheet_pdf',
+        { link_id: linkId, item_ids: reportChosen, layout: { ...layout, outline } },
+        'housewright-report-stickers.pdf',
+        'application/pdf',
+      );
+    } catch (e) {
+      toast({ text: errorText(e) });
+    } finally {
+      busy = false;
+    }
+  }
+
   const n = (v: number) => Math.round(v * 10) / 10;
   const perPage = $derived(layout ? layout.columns * layout.rows : 0);
 </script>
@@ -62,10 +172,63 @@
 <section aria-labelledby="labels-h">
   <p><a href="#/things">← House</a></p>
   <h1 id="labels-h">Print stickers</h1>
-  <p class="muted small">
-    Stick one on each appliance. Scanning it with the phone's camera opens the thing in Housewright
-    with its next job and a Done button. The code under it can be typed instead.
-  </p>
+  <fieldset class="modes">
+    <legend>What should scanning a sticker do?</legend>
+    <label class="check">
+      <input type="radio" name="mode" value="app" checked={mode === 'app'} onchange={() => (mode = 'app')} />
+      <span><strong>Open it in Housewright</strong><br /><span class="small muted">For your household: the thing, its next job and a Done button.</span></span>
+    </label>
+    <label class="check">
+      <input type="radio" name="mode" value="report" checked={mode === 'report'} onchange={chooseReport} data-testid="mode-report" />
+      <span><strong>Report a problem</strong><br /><span class="small muted">For tenants, family or guests: any phone camera opens a page to tell you what is wrong with this thing. No app or account.</span></span>
+    </label>
+  </fieldset>
+  {#if mode === 'report'}
+    <div data-testid="report-stickers">
+      <p class="card notice small" data-testid="sticker-warning">
+        Anyone who can see one of these stickers can use it: visitors, workers, anyone who takes a photo of it. They
+        can send you reports (at most 10 a day per link) but cannot read what you or anyone else sent. If that becomes a
+        problem, stop the link: every sticker for it stops working at once, and you print new ones with a new link.
+      </p>
+      {#if reportError}<p role="alert">{reportError}</p>{/if}
+      {#if reportLinks !== null}
+        {#if reportLinks.length}
+          <label for="sticker-link">Which report link?</label>
+          <select id="sticker-link" bind:value={linkId} onchange={loadLink}>
+            {#each reportLinks as l (l.id)}<option value={l.id}>{l.label}{l.unit_name ? ` (${l.unit_name})` : ''}</option>{/each}
+          </select>
+          <p class="small muted">Reports from these stickers arrive like any report through this link.</p>
+        {:else}
+          <p class="small">These stickers need a report link. Make one just for them, so you can stop it without touching anyone else's link.</p>
+        {/if}
+        <details class="newlink" open={!reportLinks.length}>
+          <summary>Make a new link for these stickers</summary>
+          <label class="check"><input type="checkbox" bind:checked={untilMoveOut} /> Keep it working until a move-out is recorded</label>
+          <p class="small muted">
+            {untilMoveOut
+              ? 'Your devices renew it each year while you use Housewright; it stops on the day of a move-out inspection, or when you press Stop.'
+              : 'It works for a year. Extend it from Report and job links before then, and the same stickers keep working.'}
+          </p>
+          <button onclick={makeStickerLink} disabled={makingLink} data-testid="make-sticker-link">
+            {makingLink ? 'Making the link…' : 'Make the link'}
+          </button>
+        </details>
+      {/if}
+      {#if currentLink}
+        <p class="small" data-testid="sticker-lifetime">
+          {currentLink.until_move_out
+            ? 'These stickers work until a move-out is recorded or you stop the link.'
+            : `These stickers work until ${shortDate(currentLink.expires.slice(0, 10))}. Extend the link before then to keep them working.`}
+          If the link is stopped or runs out, scanning says the sticker no longer works, and you print new ones.
+        </p>
+      {/if}
+    </div>
+  {:else}
+    <p class="muted small">
+      Stick one on each appliance. Scanning it with the phone's camera opens the thing in Housewright
+      with its next job and a Done button. The code under it can be typed instead.
+    </p>
+  {/if}
   {#if error}
     <p role="alert">{error}</p>
   {:else if stickers.length === 0}
@@ -95,6 +258,43 @@
     {/if}
     <label class="check"><input type="checkbox" bind:checked={outline} /> Draw outlines (for a test print)</label>
 
+    {#if mode === 'report'}
+      {#if currentLink}
+        <h2>Things ({reportChosen.length} of {reportStickers.length})</h2>
+        {#if privateLeftOut}
+          <p class="small muted" data-testid="private-left-out">
+            {privateLeftOut} {privateLeftOut === 1 ? 'thing is' : 'things are'} marked private, so {privateLeftOut === 1 ? 'it gets' : 'they get'} no sticker here.
+          </p>
+        {/if}
+        <p class="row">
+          <button class="quiet" onclick={() => (reportChosen = reportStickers.map((s) => s.item_id))}>All</button>
+          <button class="quiet" onclick={() => (reportChosen = [])}>None</button>
+        </p>
+        <p class="small muted">The page lists the things you print stickers for by name, to anyone who has the link.</p>
+        <ul class="preview" data-testid="report-sticker-preview">
+          {#each reportStickers as s (s.item_id)}
+            <li class:off={!reportChosen.includes(s.item_id)} data-url={s.url}>
+              <label class="sticker">
+                <input type="checkbox" checked={reportChosen.includes(s.item_id)} onchange={() => toggleReport(s.item_id)} />
+                <!-- Generated by the core from our own data; contains no markup from people. -->
+                <span class="qr" aria-hidden="true">{@html s.qr_svg}</span>
+                <span class="text">
+                  <strong>{s.code}</strong>
+                  <span class="small">{s.name}</span>
+                  {#if s.room_name}<span class="small muted">{s.room_name}</span>{/if}
+                </span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+        <p class="small muted">These codes hold a whole web address, so they are denser: the 1½ inch squares scan most easily.</p>
+        <p class="actions">
+          <button class="primary" onclick={makeReport} disabled={busy || reportChosen.length === 0 || !layout} data-testid="make-report-sheet-pdf">
+            {busy ? 'Making the sheet…' : 'Make the sticker sheet (PDF)'}
+          </button>
+        </p>
+      {/if}
+    {:else}
     <h2>Things ({chosen.length} of {stickers.length})</h2>
     <p class="row">
       <button class="quiet" onclick={() => (chosen = stickers.map((s) => s.item_id))}>All</button>
@@ -121,6 +321,7 @@
         {busy ? 'Making the sheet…' : 'Make the sticker sheet (PDF)'}
       </button>
     </p>
+    {/if}
   {/if}
 </section>
 
@@ -180,6 +381,24 @@
   }
   .actions {
     margin-top: 1rem;
+  }
+  .modes {
+    border: 0;
+    padding: 0;
+    margin: 0.5rem 0 1rem;
+  }
+  .modes legend {
+    font-weight: 550;
+  }
+  .modes .check {
+    align-items: flex-start;
+    margin: 0.4rem 0;
+  }
+  .notice {
+    border-left: 4px solid var(--attention);
+  }
+  .newlink {
+    margin: 0.75rem 0;
   }
   @media print {
     .sticker input {
