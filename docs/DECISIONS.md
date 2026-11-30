@@ -3342,6 +3342,18 @@ whether the plan is right). The app's "When would suit you?" offers Skip
 this time too (not for life safety). A test reminder's buttons record
 nothing. Tapping the notification itself still opens the task.
 
+## Text size and contrast (2026-11-29)
+
+**D-324 Text size and contrast, per device (Proposed).** Finishes "readable
+for everyone" from the feature review (the retired homeowner with low
+vision). Settings › Text and contrast: Standard (17px), Large (20px) or
+Largest (23px), and "Stronger contrast" (darker grey text, bolder edges,
+in light and dark). Kept on this device only (two people sharing a
+household need not share eyes), applied before the app draws. Every size
+is in rem, so the whole interface scales; the minimum tap size grows with
+it (never under 48px). Checked on a 375px-wide phone at Largest: nothing
+scrolls sideways and the four tabs fit.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

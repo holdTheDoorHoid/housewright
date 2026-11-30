@@ -4,6 +4,7 @@
   import { errorText } from '../lib/actions';
   import { reminders, resync, type Permission } from '../lib/reminders';
   import { saveFile } from '../lib/files';
+  import { loadDisplay, saveDisplay, type TextSize } from '../lib/display';
   import { CURRENCIES } from '../lib/money';
   import type { SyncStatus } from '../lib/api';
   import { when, shortDate } from '../lib/format';
@@ -188,11 +189,40 @@
   function toggleDay(d: Weekday) {
     winDays = winDays.includes(d) ? winDays.filter((x) => x !== d) : [...winDays, d];
   }
+
+  // Text size and contrast (D-324): this device only, applied at once.
+  let display = $state(loadDisplay());
+  function setText(text: TextSize) {
+    display = { ...display, text };
+    saveDisplay(display);
+  }
+  function setContrast(contrast: boolean) {
+    display = { ...display, contrast };
+    saveDisplay(display);
+  }
 </script>
 
 <section aria-labelledby="set-h">
   <h1 id="set-h">Settings</h1>
   {#if me}<p class="muted">Signed in on this device as {me.name}. No account needed.</p>{/if}
+
+  <h2>Text and contrast</h2>
+  <div class="seg" role="group" aria-label="Text size">
+    {#each [['standard', 'Standard'], ['large', 'Large'], ['largest', 'Largest']] as [k, label] (k)}
+      <button type="button" aria-pressed={display.text === k} onclick={() => setText(k as TextSize)} data-testid={`text-${k}`}
+        >{label}</button
+      >
+    {/each}
+  </div>
+  <label class="check"
+    ><input
+      type="checkbox"
+      checked={display.contrast}
+      onchange={(e) => setContrast((e.currentTarget as HTMLInputElement).checked)}
+      data-testid="contrast-high"
+    /> Stronger contrast: darker grey text and bolder edges</label
+  >
+  <p class="muted small">Only on this device. Buttons grow with the text.</p>
 
   <h2>Reminders</h2>
   <p class="muted small">{reminders().describe()}</p>
@@ -394,5 +424,23 @@
   }
   form.card {
     margin-top: 1rem;
+  }
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .seg button {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+  }
+  .seg button[aria-pressed='true'] {
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
   }
 </style>
