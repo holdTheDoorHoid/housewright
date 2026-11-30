@@ -856,6 +856,7 @@ pub fn task_from_report(
         steps.push(format!("What was reported: {}", r.text));
     }
     Task {
+        rotation: Vec::new(),
         id: TaskId::new(),
         property: r.property,
         item,

@@ -2230,11 +2230,13 @@ dependencies = [
  "housewright-core",
  "housewright-crypto",
  "housewright-media",
+ "housewright-notify",
  "housewright-plan",
  "housewright-sync",
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -2326,6 +2328,16 @@ dependencies = [
  "rten",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "housewright-notify"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "url",
 ]
 
 [[package]]

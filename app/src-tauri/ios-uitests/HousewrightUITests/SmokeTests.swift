@@ -119,6 +119,10 @@ final class SmokeTests: XCTestCase {
         settings.tap()
         let allow = app.buttons["Allow reminders"].firstMatch
         waitFor(allow, "Allow reminders")
+        // Settings opens with the display choices first (D-324, D-351), so
+        // the button can sit under the tab bar: bring it up before tapping.
+        app.swipeUp()
+        sleep(1)
         shot("05-settings-before-permission")
         allow.tap()
         let sysAllow = springboard.alerts.buttons["Allow"].firstMatch

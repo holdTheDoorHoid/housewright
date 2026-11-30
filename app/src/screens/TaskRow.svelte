@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Card } from '../lib/api';
-  import { dueText, placeText } from '../lib/format';
+  import { dueText, dueBar, placeText } from '../lib/format';
+  import DueBar from './DueBar.svelte';
   import { markDone, errorText } from '../lib/actions';
   import { toast } from '../lib/state.svelte';
 
@@ -26,7 +27,10 @@
     <span class="title">{card.title}</span>
     {#if placeText(card)}<span class="muted small">{placeText(card)}</span>{/if}
     <span class="small due" class:attention={card.state === 'overdue'}
-      >{dueText(card)}{#if owner}<span class="owner" data-testid="task-owner"> · {owner}</span>{/if}</span
+      ><span class:due-text={dueBar(card) !== null}>{dueText(card)}</span><DueBar {card} />{#if owner}<span
+          class="owner"
+          data-testid="task-owner"> · {owner}</span
+        >{/if}</span
     >
     {#if card.needs_review}<span class="pill attention">Moved a few times: review</span>{/if}
   </a>

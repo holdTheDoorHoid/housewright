@@ -124,10 +124,12 @@ pub enum EntityKind {
     LinkReply,
     /// A move-in or move-out inspection (Phase 12).
     Inspection,
+    /// Reminders to another app (D-343). Edited in place; removable.
+    NotifyChannel,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 33] = [
+    pub const ALL: [EntityKind; 34] = [
         EntityKind::Household,
         EntityKind::Member,
         EntityKind::Property,
@@ -161,6 +163,7 @@ impl EntityKind {
         EntityKind::LinkReport,
         EntityKind::LinkReply,
         EntityKind::Inspection,
+        EntityKind::NotifyChannel,
     ];
 
     /// The floor plan kinds (Phase 8, schema 6).
@@ -228,6 +231,7 @@ impl EntityKind {
             EntityKind::LinkReport => "link_report",
             EntityKind::LinkReply => "link_reply",
             EntityKind::Inspection => "inspection",
+            EntityKind::NotifyChannel => "notify_channel",
         }
     }
 
@@ -780,6 +784,11 @@ pub struct Task {
     /// same. See [`crate::landlord::unit_of`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// People who take turns (D-350): after one of them marks it done, it
+    /// passes to the next. Empty means no turns: `owner` stays. Left out of
+    /// files when empty, so older files read the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation: Vec<MemberId>,
 }
 entity!(Task, Task);
 

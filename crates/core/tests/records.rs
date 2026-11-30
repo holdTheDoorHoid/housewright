@@ -66,6 +66,7 @@ fn home() -> Home {
     let task = TaskId::new();
     store
         .put(&Task {
+            rotation: Vec::new(),
             id: task,
             property,
             item: Some(item),
@@ -271,6 +272,6 @@ fn a_phase_2_export_still_imports_with_records() {
     let e = export::from_json(text).unwrap();
     let mut s = Store::open_in_memory(Box::new(ManualClock::new(NOW_MS))).unwrap();
     export::import(&mut s, &e, None).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 11);
+    assert_eq!(s.schema_version().unwrap(), 12);
     assert!(costs::summarise(&s).unwrap().by_year.is_empty());
 }

@@ -2584,7 +2584,12 @@ const DEVICE_NAME_MAX: usize = 64;
 /// A device's name as any member wrote it, made safe to show: one line,
 /// no control or direction-changing characters, at most 64 characters
 /// (review SY-7). `None` if it cannot be opened or is empty.
-fn label_text(chain: &KeyChain, space: SpaceId, dev: DeviceId, label: &[u8]) -> Option<String> {
+pub(crate) fn label_text(
+    chain: &KeyChain,
+    space: SpaceId,
+    dev: DeviceId,
+    label: &[u8],
+) -> Option<String> {
     let raw = open_label(chain, space, dev, label).ok()?;
     let clean = housewright_core::landlord::clean_text(&raw, DEVICE_NAME_MAX, false);
     (!clean.trim().is_empty()).then(|| clean.trim().to_string())

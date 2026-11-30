@@ -429,6 +429,66 @@ pub async fn sync_loop(s: Shared, every: std::time::Duration) {
     }
 }
 
+/// Reminders to other apps (D-342, D-344): every `every`, work out what
+/// is due on the channels this bridge sends, send each without holding the
+/// bridge's lock (each request takes at most ten seconds), then record what
+/// happened. A status change (a problem, a test's answer) syncs at once.
+pub async fn notify_loop(s: Shared, every: std::time::Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let b = s.bridge.clone();
+        let changed = tokio::task::spawn_blocking(move || -> bool {
+            let round = {
+                let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
+                if !g.is_paired() {
+                    return false;
+                }
+                match g.api().notify_prepare() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // The kind of error only: a message could name a
+                        // record.
+                        eprintln!("housewright-bridge: reminders to other apps: {}", e.code);
+                        return false;
+                    }
+                }
+            };
+            let results: Vec<_> = round
+                .items
+                .iter()
+                .map(|o| housewright_notify::send(&o.request))
+                .collect();
+            let failed = results.iter().filter(|r| r.is_err()).count();
+            if failed > 0 {
+                // Never the address or the answer: both can hold a token.
+                eprintln!(
+                    "housewright-bridge: {failed} of {} message(s) to other apps did not go; the app shows why",
+                    results.len()
+                );
+            }
+            for e in &round.errors {
+                eprintln!("housewright-bridge: reminders to other apps: one channel skipped ({e})");
+            }
+            let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
+            match g.api().notify_finish(round, results) {
+                Ok(changed) => changed,
+                Err(e) => {
+                    eprintln!(
+                        "housewright-bridge: reminders to other apps: could not record what was sent ({})",
+                        e.code
+                    );
+                    false
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if changed {
+            s.changed.notify_one();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -22,6 +22,7 @@ mod inventory;
 mod landlord;
 mod learn;
 pub mod library;
+pub mod notify;
 mod plan;
 mod recalls;
 mod records;
@@ -50,6 +51,7 @@ use serde_json::{Value, json};
 
 pub use dto::*;
 pub use hosting::{DISCLOSURES, EXTRAS_DISCLOSURE_VERSION, HOSTING_COMMANDS};
+pub use notify::PlanFor;
 pub use records::{DOWNLOAD_COMMANDS, UPLOAD_COMMANDS};
 pub use sync::{
     MovedCopyOut, SYNC_COMMANDS, SyncStatusOut, device_key_file, device_key_from_native,
@@ -103,6 +105,10 @@ pub const COMMANDS: &[&str] = &[
     "set_intensity",
     "was_due",
     "decide_interval",
+    "notify_channels",
+    "notify_save",
+    "notify_remove",
+    "notify_test",
     "history_import_preview",
     "history_import",
     "search",
@@ -320,6 +326,26 @@ fn add_days(d: Date, n: i64) -> Date {
     d.checked_add(Span::new().days(n)).unwrap_or(d)
 }
 
+/// Where the current round of a task started (D-351): the last Done when
+/// there is one before the due date, otherwise one interval before the due
+/// date for "every N" schedules.
+fn round_start(
+    schedule: &Schedule,
+    last_done: Option<jiff::civil::Date>,
+    due: Option<jiff::civil::Date>,
+) -> Option<jiff::civil::Date> {
+    let due = due?;
+    if let Some(d) = last_done.filter(|d| *d < due) {
+        return Some(d);
+    }
+    match schedule {
+        Schedule::Fixed { every, .. } | Schedule::Floating { every } => {
+            every.add_times(due, -1).filter(|d| *d < due)
+        }
+        _ => None,
+    }
+}
+
 impl Api {
     /// With attachments kept in memory (tests, and the web's fallback).
     pub fn new(store: Store) -> Result<Self, ApiError> {
@@ -535,6 +561,7 @@ impl Api {
             }
             "intensity" | "set_intensity" => self.intensity_call(cmd, a),
             "was_due" | "decide_interval" => self.learn_call(cmd, a),
+            c if c.starts_with("notify_") => self.notify_call(c, a),
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.
@@ -750,6 +777,7 @@ impl Api {
             earliest: s.eval.window.map(|w| w.earliest),
             overdue_after: s.eval.window.map(|w| w.overdue_after),
             last_done: s.eval.last_done,
+            since: round_start(&t.schedule, s.eval.last_done, s.eval.window.map(|w| w.due)),
             snooze_count: s.eval.snooze_count,
             needs_review: s.eval.needs_review,
             minutes: t.minutes,
@@ -1008,6 +1036,16 @@ impl Api {
             unit_set: t.unit.clone(),
             asks_was_due: housewright_core::learn::asks(&t.schedule, t.priority),
             interval_suggestion: self.interval_suggestion(&t)?,
+            turns: t
+                .rotation
+                .iter()
+                .map(|m| TurnOut {
+                    id: m.to_string(),
+                    name: self.store.member_name(*m),
+                })
+                .collect(),
+            next_turn: housewright_core::turns::after(&t.rotation, t.owner)
+                .map(|m| self.store.member_name(m)),
         })
     }
 
@@ -1179,6 +1217,29 @@ impl Api {
                 )?;
                 let _: Member = self.store.fetch(&m.to_string())?;
                 t.owner = m;
+            }
+            "set_turns" => {
+                // D-350: two or more people take turns; none to stop.
+                let mut list: Vec<MemberId> = Vec::new();
+                for id in a.members.unwrap_or_default() {
+                    let m: MemberId = parse_id(&id, "member")?;
+                    let p: Member = self.store.fetch(&m.to_string())?;
+                    if !p.kind.is_person() {
+                        return Err(ApiError::invalid("only people take turns".to_string()));
+                    }
+                    if !list.contains(&m) {
+                        list.push(m);
+                    }
+                }
+                if list.len() == 1 {
+                    return Err(ApiError::invalid(
+                        "choose two or more people to take turns".to_string(),
+                    ));
+                }
+                if !list.is_empty() && !list.contains(&t.owner) {
+                    t.owner = list[0];
+                }
+                t.rotation = list;
             }
             "set_unit" => {
                 // D-326: put a task on one unit, or back to "from its room".
@@ -1621,7 +1682,21 @@ impl Api {
             return Ok(vec![]);
         }
         let me = self.me()?;
-        let now = self.store.now();
+        self.person_plan(&me, self.store.now(), horizon_days, PlanFor::ThisDevice)
+    }
+
+    /// One person's reminders strictly after `now`, soonest first: their
+    /// task reminders, notices and weekly list (D-59, D-140, D-311). For a
+    /// channel (D-344) the same plan without what each device tells only
+    /// once by itself (new reports, recall matches), and with things marked
+    /// private never named.
+    pub(crate) fn person_plan(
+        &self,
+        me: &Member,
+        now: Timestamp,
+        horizon_days: Option<i64>,
+        for_: PlanFor,
+    ) -> Result<Vec<ReminderOut>, ApiError> {
         let names = self.names()?;
         let mut by_tz: BTreeMap<String, Vec<(Task, TaskStatus)>> = BTreeMap::new();
         let props: BTreeMap<PropertyId, Property> = self
@@ -1667,7 +1742,7 @@ impl Api {
         for r in &mut out {
             r.buttons = Some(self.buttons_for(&r.task_id)?);
         }
-        out.extend(self.notice_plan(&me, &prefs, horizon_days)?);
+        out.extend(self.notice_plan(me, &prefs, horizon_days, now, for_)?);
         out.sort_by_key(|a| a.at_ms);
         out.truncate(reminders::MAX_PLANNED);
         Ok(out)

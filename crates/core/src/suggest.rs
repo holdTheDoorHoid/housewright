@@ -809,6 +809,7 @@ mod tests {
 
     fn task(title: &str, schedule: Schedule, p: PriorityClass) -> Task {
         Task {
+            rotation: Vec::new(),
             id: TaskId::new(),
             property: PropertyId::new(),
             item: None,

@@ -153,14 +153,16 @@ impl Api {
         me: &Member,
         prefs: &ReminderPrefs,
         horizon_days: Option<i64>,
+        now: jiff::Timestamp,
+        for_: crate::PlanFor,
     ) -> Result<Vec<ReminderOut>, ApiError> {
         if !me.kind.is_person() {
             return Ok(vec![]);
         }
-        let now = self.store.now();
+        let channel = for_ == crate::PlanFor::Channel;
         let p = self.first_property()?;
         let tz = TimeZone::get(&p.time_zone)?;
-        let today = self.today_in(&p.time_zone)?;
+        let today = housewright_core::schedule::civil_date(now, &tz);
         let horizon = add_days(
             today,
             horizon_days.unwrap_or(reminders::DEFAULT_HORIZON_DAYS),
@@ -225,20 +227,29 @@ impl Api {
             });
         }
         // Product recalls that name this person's things exactly (D-153).
-        out.extend(self.recall_pushes(&mine, prefs, &tz, today, now)?);
+        // Each device tells these once by itself, so not to a channel.
+        if !channel {
+            out.extend(self.recall_pushes(&mine, prefs, &tz, today, now)?);
+        }
         // A new problem report or job update (D-327), to the people who
-        // read them: owners and members.
-        if me.role.can_edit_plan() {
+        // read them: owners and members. Also told once per device.
+        if me.role.can_edit_plan() && !channel {
             out.extend(self.report_alerts(prefs, &tz, now)?);
         }
         // The weekly digest (P5): this person's tasks whose own reminders
         // have run out. Tapping it opens Today.
+        let private = self.private_tasks()?;
         let statuses: Vec<_> = self
             .store
             .ranked_tasks(me.id, now, false)?
             .into_iter()
             .filter(|(t, _)| t.owner == me.id)
-            .map(|(_, s)| s)
+            .map(|(_, mut s)| {
+                if channel && private.contains(&s.task) {
+                    s.title = crate::notify::PRIVATE_JOB.into();
+                }
+                s
+            })
             .collect();
         for d in reminders::plan_digest(&reminders::PlanInput {
             statuses: &statuses,
@@ -283,9 +294,16 @@ impl Api {
                     .waiting
                     .iter()
                     .filter_map(|id| others.iter().find(|(t, _)| t.id == *id))
-                    .map(|(t, _)| match names.members.get(&t.owner) {
-                        Some(who) => format!("{} ({who})", t.title),
-                        None => t.title.clone(),
+                    .map(|(t, _)| {
+                        let title = if channel && private.contains(&t.id) {
+                            crate::notify::PRIVATE_JOB.to_string()
+                        } else {
+                            t.title.clone()
+                        };
+                        match names.members.get(&t.owner) {
+                            Some(who) => format!("{title} ({who})"),
+                            None => title,
+                        }
                     })
                     .collect();
                 let shown = named

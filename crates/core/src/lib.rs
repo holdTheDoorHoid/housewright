@@ -25,6 +25,7 @@ pub mod labels;
 pub mod landlord;
 pub mod learn;
 pub mod model;
+pub mod notify;
 pub mod onboard;
 pub mod oplog;
 pub mod plan;
@@ -40,6 +41,7 @@ pub mod store;
 pub mod suggest;
 pub mod supplies;
 pub mod template;
+pub mod turns;
 pub mod warranty;
 
 pub use error::{Error, Result};

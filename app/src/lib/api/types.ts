@@ -105,6 +105,8 @@ export interface Card {
   earliest: DateStr | null;
   overdue_after: DateStr | null;
   last_done: DateStr | null;
+  /** Where this round started, for the "getting due" bar (D-351). */
+  since?: DateStr | null;
   snooze_count: number;
   needs_review: boolean;
   minutes: number | null;
@@ -207,6 +209,10 @@ export interface TaskDetail {
   asks_was_due: boolean;
   /** "Every 4 months instead?" when two answers in a row agree (D-340). */
   interval_suggestion: IntervalSuggestion | null;
+  /** The people who take turns, in order (D-350); empty when nobody does. */
+  turns: { id: string; name: string }[];
+  /** Whose turn comes after the owner's. */
+  next_turn: string | null;
 }
 
 // -- tools and supplies (D-166 to D-178) ---------------------------------------
@@ -969,11 +975,13 @@ export interface Commands {
   review: [
     {
       id: string;
-      action: 'change_interval' | 'reassign' | 'set_unit' | 'not_applicable' | 'pause' | 'resume';
+      action: 'change_interval' | 'reassign' | 'set_turns' | 'set_unit' | 'not_applicable' | 'pause' | 'resume';
       every?: string;
       member?: string;
       /** For set_unit: a unit id, or omitted for "from its room" (D-326). */
       unit?: string;
+      /** For set_turns: who takes turns, in order; empty to stop (D-350). */
+      members?: string[];
     },
     Card,
   ];
@@ -1020,6 +1028,11 @@ export interface Commands {
   set_intensity: [{ level: Intensity }, IntensityOut];
   was_due: [{ completion_id: string; answer: WasDue }, TaskDetail];
   decide_interval: [{ task_id: string; accept: boolean }, TaskDetail];
+  /** Reminders to other apps (D-341 to D-352). */
+  notify_channels: [None, NotifyOverview];
+  notify_save: [NotifySaveArgs, SavedChannel];
+  notify_remove: [{ id: string }, null];
+  notify_test: [{ id: string }, NotifyChannelOut];
   attachments: [{ about_kind: AboutKind; about_id: string }, AttachmentInfo[]];
   delete_attachment: [{ id: string }, { freed: number }];
   update_item: [
@@ -2060,6 +2073,10 @@ export const COMMANDS: Command[] = [
   'set_intensity',
   'was_due',
   'decide_interval',
+  'notify_channels',
+  'notify_save',
+  'notify_remove',
+  'notify_test',
   'history_import_preview',
   'history_import',
   'search',
@@ -2353,4 +2370,52 @@ export interface IntervalSuggestion {
   now: string;
   longer: boolean;
   answers: number;
+}
+
+/** Reminders to other apps (D-341 to D-352). */
+export type NotifyService = 'ntfy' | 'gotify' | 'telegram' | 'discord' | 'slack' | 'matrix' | 'pushover' | 'webhook';
+export interface NotifySender {
+  id: string;
+  name: string;
+  this_device: boolean;
+}
+export interface NotifyChannelOut {
+  id: string;
+  person: string;
+  person_name: string;
+  service: NotifyService;
+  service_name: string;
+  label: string;
+  no_details: boolean;
+  paused: boolean;
+  sender: string;
+  sender_name: string;
+  sender_known: boolean;
+  this_device_sends: boolean;
+  has_details: boolean;
+  /** Who sealed the details: "Ana (Ana's phone)", or "a device no longer in the household". */
+  set_up_by: string;
+  status?: { last_sent?: string; problem?: string; problem_since?: string };
+  test_waiting: boolean;
+  test?: { at: string; ok: boolean; words: string };
+}
+export interface NotifyOverview {
+  sync_on: boolean;
+  senders: NotifySender[];
+  channels: NotifyChannelOut[];
+  lock_screen_hidden: boolean;
+}
+export interface NotifySaveArgs {
+  id?: string;
+  person?: string;
+  label: string;
+  no_details?: boolean;
+  paused?: boolean;
+  sender: string;
+  /** `{service, ...fields}`; leave out when editing to keep what is sealed. */
+  settings?: { service: NotifyService } & Record<string, string>;
+}
+export interface SavedChannel {
+  channel: NotifyChannelOut;
+  warnings: string[];
 }
