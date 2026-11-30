@@ -258,6 +258,8 @@ pub const COMMANDS: &[&str] = &[
     "save_inspection",
     "sign_inspection",
     "delete_inspection",
+    "contractor_jobs",
+    "alarm_log",
 ];
 
 /// The bundled template library, parsed once.
@@ -697,6 +699,11 @@ impl Api {
             .map(|m| (m.id, m.name))
             .collect();
         let props: Vec<Property> = self.store.list()?;
+        let with_units = props
+            .iter()
+            .filter(|p| !p.units.is_empty())
+            .map(|p| (p.id, p.clone()))
+            .collect();
         // Named on cards and reminders only when there are several.
         let properties = if props.len() > 1 {
             props.into_iter().map(|p| (p.id, p.name)).collect()
@@ -708,14 +715,21 @@ impl Api {
             rooms,
             members,
             properties,
+            with_units,
         })
     }
 
     fn card(&self, t: &Task, s: &TaskStatus, names: &Names) -> Card {
         let item = t.item.and_then(|i| names.items.get(&i));
         let room = t.room.or(item.and_then(|i| i.room));
+        let unit = names
+            .with_units
+            .get(&t.property)
+            .and_then(|p| housewright_core::landlord::unit_of(p, t, item.and_then(|i| i.room)));
         Card {
             property_name: names.properties.get(&t.property).cloned(),
+            unit_id: unit.map(|u| u.id.clone()),
+            unit_name: unit.map(|u| u.name.clone()),
             id: t.id.to_string(),
             title: t.title.clone(),
             item_id: t.item.map(|i| i.to_string()),
@@ -971,6 +985,20 @@ impl Api {
             completion_fields: t.completion_fields.clone(),
             needs: self.need_lines(&t, true),
             waiting_for_store: self.store_trip_waiting(&t).is_some(),
+            units: names
+                .with_units
+                .get(&t.property)
+                .map(|p| {
+                    p.units
+                        .iter()
+                        .map(|u| UnitChoice {
+                            id: u.id.clone(),
+                            name: u.name.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            unit_set: t.unit.clone(),
             asks_was_due: housewright_core::learn::asks(&t.schedule, t.priority),
             interval_suggestion: self.interval_suggestion(&t)?,
         })
@@ -1144,6 +1172,19 @@ impl Api {
                 )?;
                 let _: Member = self.store.fetch(&m.to_string())?;
                 t.owner = m;
+            }
+            "set_unit" => {
+                // D-326: put a task on one unit, or back to "from its room".
+                let p: Property = self.store.fetch(&t.property.to_string())?;
+                t.unit = match a.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+                    Some(u) => Some(
+                        p.unit(u)
+                            .ok_or_else(|| ApiError::invalid("no such unit".to_string()))?
+                            .id
+                            .clone(),
+                    ),
+                    None => None,
+                };
             }
             "not_applicable" => t.not_applicable = true,
             "pause" => t.paused = true,
@@ -1969,6 +2010,8 @@ struct Names {
     members: BTreeMap<MemberId, String>,
     /// Property names, only when the household has more than one.
     properties: BTreeMap<PropertyId, String>,
+    /// Properties that have units (D-185), to name a task's unit (D-326).
+    with_units: BTreeMap<PropertyId, Property>,
 }
 
 fn reminder_text(t: &Task, names: &Names) -> ReminderText {

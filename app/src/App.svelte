@@ -50,6 +50,7 @@
   import Reports from './screens/Reports.svelte';
   import Report from './screens/Report.svelte';
   import Inspections from './screens/Inspections.svelte';
+  import AlarmLog from './screens/AlarmLog.svelte';
   import Inspection from './screens/Inspection.svelte';
 
   let fatal = $state<{ text: string; locked: boolean; stopped?: boolean } | null>(null);
@@ -209,6 +210,7 @@
     {:else if app.route.name === 'reports'}<Reports />
     {:else if app.route.name === 'report'}{#key app.route.id}<Report id={app.route.id} />{/key}
     {:else if app.route.name === 'inspections'}<Inspections />
+    {:else if app.route.name === 'alarm-log'}<AlarmLog />
     {:else if app.route.name === 'inspection'}{#key app.route.id}<Inspection id={app.route.id} />{/key}
     {/if}
   </main>

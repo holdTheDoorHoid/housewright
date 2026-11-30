@@ -226,6 +226,11 @@ impl Api {
         }
         // Product recalls that name this person's things exactly (D-153).
         out.extend(self.recall_pushes(&mine, prefs, &tz, today, now)?);
+        // A new problem report or job update (D-327), to the people who
+        // read them: owners and members.
+        if me.role.can_edit_plan() {
+            out.extend(self.report_alerts(prefs, &tz, now)?);
+        }
         // The weekly digest (P5): this person's tasks whose own reminders
         // have run out. Tapping it opens Today.
         let statuses: Vec<_> = self
@@ -301,6 +306,181 @@ impl Api {
                     title: format!("Still waiting at {place}"),
                     body: format!("Past their reminders: {list}. A call or a hand might help."),
                     open: Some("today".into()),
+                    buttons: None,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Device-local: when this device told of each new report (report id to
+/// milliseconds), so each is told once (D-327).
+const REPORT_ALERTS: &str = "report_alerts";
+/// Only reports that came in this recently are told: a phone that joins, or
+/// syncs after a long time away, does not ring for old ones.
+const REPORT_ALERT_RECENT_HOURS: i64 = 48;
+/// More new reports than this at once are told in one notice.
+const REPORT_ALERT_SINGLE: usize = 3;
+/// How long after it is planned a "now" notice fires, so the phone's
+/// scheduler has it before its moment.
+const REPORT_ALERT_LEAD_MS: i64 = 10_000;
+
+impl Api {
+    /// A notice for each new problem report or job update (D-327): planned
+    /// once per device, at once (outside quiet hours, unless the sender
+    /// said it is an emergency), while the report is still "New" (opening
+    /// it on any device ends it). Nothing the sender wrote is in it
+    /// (D-181): only the household's own names for the unit, the property
+    /// or the contractor.
+    pub(crate) fn report_alerts(
+        &self,
+        prefs: &ReminderPrefs,
+        tz: &TimeZone,
+        now: jiff::Timestamp,
+    ) -> Result<Vec<ReminderOut>, ApiError> {
+        use housewright_core::landlord::{LinkKind, LinkReport, ReportStatus, ShareLink, Urgency};
+        let recent = now
+            .checked_sub(jiff::SignedDuration::from_hours(REPORT_ALERT_RECENT_HOURS))
+            .unwrap_or(now);
+        let mut fresh: Vec<LinkReport> = self
+            .store
+            .list::<LinkReport>()?
+            .into_iter()
+            .filter(|r| r.status == ReportStatus::New && r.received_at >= recent)
+            .collect();
+        let mut told: BTreeMap<String, i64> = self
+            .store
+            .meta(REPORT_ALERTS)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        // Forget reports that are no longer new or recent.
+        let before = told.len();
+        told.retain(|id, _| fresh.iter().any(|r| r.id.to_string() == *id));
+        let mut changed = told.len() != before;
+        if fresh.is_empty() {
+            if changed {
+                self.store.set_meta(REPORT_ALERTS, "{}")?;
+            }
+            return Ok(vec![]);
+        }
+        fresh.sort_by_key(|r| r.received_at);
+        let now_ms = now.as_millisecond();
+        let untold: Vec<&LinkReport> = fresh
+            .iter()
+            .filter(|r| !told.contains_key(&r.id.to_string()))
+            .collect();
+        if !untold.is_empty() {
+            let urgent = untold.iter().any(|r| r.urgency == Urgency::Emergency);
+            let at = reminders::as_soon_as_allowed(now, prefs, tz, urgent).as_millisecond()
+                + REPORT_ALERT_LEAD_MS;
+            for r in untold {
+                told.insert(r.id.to_string(), at);
+            }
+            changed = true;
+        }
+        if changed {
+            self.store.set_meta(
+                REPORT_ALERTS,
+                &serde_json::to_string(&told).unwrap_or_default(),
+            )?;
+        }
+        // Reports told together are one notice.
+        let mut groups: BTreeMap<i64, Vec<&LinkReport>> = BTreeMap::new();
+        for r in &fresh {
+            if let Some(at) = told.get(&r.id.to_string())
+                && *at > now_ms
+            {
+                groups.entry(*at).or_default().push(r);
+            }
+        }
+        if groups.is_empty() {
+            return Ok(vec![]);
+        }
+        let links: BTreeMap<ShareLinkId, ShareLink> = self
+            .store
+            .list::<ShareLink>()?
+            .into_iter()
+            .map(|l| (l.id, l))
+            .collect();
+        let props: BTreeMap<PropertyId, Property> = self
+            .store
+            .list::<Property>()?
+            .into_iter()
+            .map(|p| (p.id, p))
+            .collect();
+        let several = props.len() > 1;
+        let mut out = Vec::new();
+        for (at, list) in groups {
+            if list.len() > REPORT_ALERT_SINGLE {
+                let urgent = list.iter().any(|r| r.urgency == Urgency::Emergency);
+                out.push(ReminderOut {
+                    task_id: format!("reports:{at}"),
+                    kind: ReminderKind::Notice,
+                    at_ms: at,
+                    title: format!("{} new problem reports", list.len()),
+                    body: if urgent {
+                        "One says it is an emergency. Tap to read them.".into()
+                    } else {
+                        "Tap to read them.".into()
+                    },
+                    open: Some("reports".into()),
+                    buttons: None,
+                });
+                continue;
+            }
+            for r in list {
+                let p = props.get(&r.property);
+                let place = r
+                    .unit
+                    .as_deref()
+                    .and_then(|u| p.and_then(|p| p.unit(u)))
+                    .map(|u| match p {
+                        Some(p) if several => format!("{}, {}", u.name, p.name),
+                        _ => u.name.clone(),
+                    })
+                    .or_else(|| p.map(|p| p.name.clone()));
+                let (title, body) = match r.kind {
+                    LinkKind::Report => (
+                        match place {
+                            Some(pl) => format!("New report from {pl}"),
+                            None => "New problem report".to_string(),
+                        },
+                        if r.urgency == Urgency::Emergency {
+                            "They said it is an emergency. Tap to read it.".to_string()
+                        } else {
+                            "Tap to read it.".to_string()
+                        },
+                    ),
+                    LinkKind::Job => {
+                        let who = links
+                            .get(&r.link)
+                            .and_then(|l| l.contractor)
+                            .and_then(|c| {
+                                self.store.get::<Contractor>(&c.to_string()).ok().flatten()
+                            })
+                            .map(|c| match &c.company {
+                                Some(co) if !co.trim().is_empty() => co.clone(),
+                                _ => c.name,
+                            })
+                            .unwrap_or_else(|| "a contractor".to_string());
+                        (
+                            if r.done {
+                                format!("Job done, says {who}")
+                            } else {
+                                format!("Job update from {who}")
+                            },
+                            "Tap to read it and confirm.".to_string(),
+                        )
+                    }
+                };
+                out.push(ReminderOut {
+                    task_id: format!("report:{}", r.id),
+                    kind: ReminderKind::Notice,
+                    at_ms: at,
+                    title: crate::recalls::cut(&title, 80),
+                    body,
+                    open: Some(format!("report/{}", r.id)),
                     buttons: None,
                 });
             }

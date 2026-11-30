@@ -83,7 +83,9 @@ async function runSteps(): Promise<SyncStatus | null> {
     for (let step = 1; ; step++) {
       const r = await call('sync_step');
       if (mine !== generation) return null;
-      if (r.report.pulled_ops > 0 || r.report.files_down > 0) {
+      // A tenant's report or a contractor's update brought in from a link
+      // re-plans reminders too: its alert goes out at once (D-327).
+      if (r.report.pulled_ops > 0 || r.report.files_down > 0 || (r.new_reports ?? 0) > 0) {
         pulled = true;
         refresh();
       }

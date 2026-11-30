@@ -189,6 +189,42 @@ pub fn place(date: Date, prefs: &ReminderPrefs, tz: &TimeZone) -> Option<Timesta
         .map(|z| z.timestamp())
 }
 
+/// The first moment at or after `now` that is outside this person's quiet
+/// hours (D-327). A new problem report is told at once, not held for the
+/// maintenance window; inside quiet hours it waits for their end, unless
+/// `urgent` (the sender said it is an emergency), which is told at once.
+/// Pure: "now" is a parameter.
+pub fn as_soon_as_allowed(
+    now: Timestamp,
+    prefs: &ReminderPrefs,
+    tz: &TimeZone,
+    urgent: bool,
+) -> Timestamp {
+    let Some(q) = &prefs.quiet_hours else {
+        return now;
+    };
+    if urgent {
+        return now;
+    }
+    let local = tz.to_datetime(now);
+    let time = local.time();
+    if !q.contains(time) {
+        return now;
+    }
+    let mut day = local.date();
+    if q.start > q.end && time >= q.start {
+        match add_days(day, 1) {
+            Some(d) => day = d,
+            None => return now,
+        }
+    }
+    day.to_datetime(q.end)
+        .to_zoned_datetime(tz.clone())
+        .map(|z| z.timestamp())
+        .unwrap_or(now)
+        .max(now)
+}
+
 /// Days after the due date for the single follow-up: half the grace period,
 /// at least two days and at most a week.
 fn follow_up_days(due: Date, overdue_after: Date) -> Option<i64> {
@@ -453,6 +489,39 @@ mod tests {
                 usage: None,
             },
         }
+    }
+
+    #[test]
+    fn a_new_report_is_told_at_once_but_not_in_quiet_hours_unless_urgent() {
+        let prefs = ReminderPrefs {
+            quiet_hours: Some(TimeRange {
+                start: time(22, 0, 0, 0),
+                end: time(7, 0, 0, 0),
+            }),
+            ..Default::default()
+        };
+        let d = date(2026, 11, 29);
+        let noon = local(d, time(12, 0, 0, 0));
+        assert_eq!(as_soon_as_allowed(noon, &prefs, &ny(), false), noon);
+        // 23:30: held until 07:00 the next morning.
+        let late = local(d, time(23, 30, 0, 0));
+        assert_eq!(
+            as_soon_as_allowed(late, &prefs, &ny(), false),
+            local(date(2026, 11, 30), time(7, 0, 0, 0))
+        );
+        // 03:00: until 07:00 the same morning.
+        let night = local(d, time(3, 0, 0, 0));
+        assert_eq!(
+            as_soon_as_allowed(night, &prefs, &ny(), false),
+            local(d, time(7, 0, 0, 0))
+        );
+        // An emergency is told at once.
+        assert_eq!(as_soon_as_allowed(late, &prefs, &ny(), true), late);
+        // No quiet hours: at once.
+        assert_eq!(
+            as_soon_as_allowed(late, &ReminderPrefs::default(), &ny(), false),
+            late
+        );
     }
 
     fn run(statuses: &[TaskStatus], prefs: &ReminderPrefs, now: Timestamp) -> Vec<PlannedReminder> {

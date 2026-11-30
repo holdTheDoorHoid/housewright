@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::entity;
 use crate::error::{Error, Result};
 use crate::ids::*;
-use crate::model::{Flagged, Task};
+use crate::model::{Completion, Flagged, Item, Property, Task, Unit};
 
 // -- the records ------------------------------------------------------------
 
@@ -120,8 +120,32 @@ pub struct ShareLink {
     pub expires: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<Timestamp>,
+    /// A report link that lasts while the tenant lives there (D-328):
+    /// household devices renew it before it runs out (each renewal still
+    /// at most a year on the server), and it stops by itself once a
+    /// move-out inspection of its property (or unit) dated after the link
+    /// was made has come. Left out of files when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub until_move_out: bool,
 }
 entity!(ShareLink, ShareLink);
+
+/// How long a "lasts until move-out" link is renewed for each time, and how
+/// close to its end a household device renews it (D-328).
+pub const TENANCY_RENEW_DAYS: u32 = 365;
+pub const TENANCY_RENEW_WITHIN_DAYS: i64 = 60;
+
+/// Whether a move-out inspection ends a "lasts until move-out" link
+/// (D-328): same property, same unit (or both for the whole property),
+/// dated after the day the link was made, and that day has come.
+pub fn moved_out(l: &ShareLink, made_on: Date, i: &Inspection, today: Date) -> bool {
+    l.until_move_out
+        && i.kind == InspectionKind::MoveOut
+        && i.property == l.property
+        && i.unit == l.unit
+        && i.date > made_on
+        && i.date <= today
+}
 
 impl ShareLink {
     /// Whether the link still accepts reports at `now`.
@@ -803,7 +827,142 @@ pub fn task_from_report(
         guidance: None,
         contractor,
         cost_category: Some(crate::model::CostCategory::Repair),
+        unit: r.unit.clone(),
     }
+}
+
+// -- units on tasks and costs (landlord basics, D-326) ---------------------
+
+/// The unit whose rooms include `room`, if any (rooms in no unit are
+/// shared, D-185).
+pub fn unit_of_room(p: &Property, room: Option<RoomId>) -> Option<&Unit> {
+    let room = room?;
+    p.units.iter().find(|u| u.rooms.contains(&room))
+}
+
+/// Which unit of `p` a task is for (D-326): the task's own unit when it
+/// names one of the property's units; otherwise the unit of the task's
+/// room, or of its thing's room (`item_room`); otherwise none (the whole
+/// property, or a shared room).
+pub fn unit_of<'a>(p: &'a Property, task: &Task, item_room: Option<RoomId>) -> Option<&'a Unit> {
+    if task.property != p.id {
+        return None;
+    }
+    if let Some(u) = task.unit.as_deref().and_then(|u| p.unit(u)) {
+        return Some(u);
+    }
+    unit_of_room(p, task.room.or(item_room))
+}
+
+// -- the smoke and CO alarm log (D-329) --------------------------------------
+
+/// The templates whose tests belong in the alarm log.
+pub const ALARM_TEMPLATES: [&str; 2] = ["smoke-alarm", "co-alarm"];
+
+/// Which kind of alarm a thing is, from its template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlarmKind {
+    Smoke,
+    Co,
+}
+
+impl AlarmKind {
+    pub fn of(item: &Item) -> Option<AlarmKind> {
+        match item.template.as_deref()? {
+            "smoke-alarm" => Some(AlarmKind::Smoke),
+            "co-alarm" => Some(AlarmKind::Co),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            AlarmKind::Smoke => "Smoke alarm",
+            AlarmKind::Co => "CO alarm",
+        }
+    }
+}
+
+/// One line of the alarm log: a life-safety task on a smoke or CO alarm,
+/// done. Read from completions (which are append-only, never edited);
+/// voided ones are left out.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AlarmLogLine {
+    pub completion: CompletionId,
+    pub at: Timestamp,
+    pub item: ItemId,
+    pub kind: AlarmKind,
+    pub room: Option<RoomId>,
+    /// The unit's id, or none for a shared room or a house.
+    pub unit: Option<String>,
+    pub task: TaskId,
+    /// The "result" field (pass or fail) when it was given.
+    pub result: Option<String>,
+    /// Who did it: `done_by` when another device recorded it, else `by`.
+    pub who: MemberId,
+    pub contractor: Option<ContractorId>,
+    pub via_link: bool,
+}
+
+/// Every smoke and CO alarm task done at `p`, newest first: for one unit
+/// (`Some(id)`, that unit's own alarms only), or for the whole property
+/// (`None`). Only life-safety tasks count (tests, batteries, replacing an
+/// alarm), not anything else filed on the alarm.
+pub fn alarm_log(
+    p: &Property,
+    unit: Option<&str>,
+    items: &[Item],
+    tasks: &[Task],
+    completions: &[Completion],
+    details: &[crate::model::CompletionDetail],
+) -> Vec<AlarmLogLine> {
+    use crate::priority::PriorityClass;
+    let voided: std::collections::BTreeSet<CompletionId> =
+        completions.iter().filter_map(|c| c.voids).collect();
+    let mut out = Vec::new();
+    for t in tasks
+        .iter()
+        .filter(|t| t.property == p.id && t.priority == PriorityClass::LifeSafety)
+    {
+        let Some(item) = t.item.and_then(|i| items.iter().find(|x| x.id == i)) else {
+            continue;
+        };
+        let Some(kind) = AlarmKind::of(item) else {
+            continue;
+        };
+        let u = unit_of(p, t, item.room).map(|u| u.id.clone());
+        if unit.is_some() && unit != u.as_deref() {
+            continue;
+        }
+        for c in completions
+            .iter()
+            .filter(|c| c.task == t.id && c.voids.is_none() && !voided.contains(&c.id))
+        {
+            let values = crate::records::effective_values(c, details);
+            let result = match values.get("result").map(|v| &v.value) {
+                Some(crate::fields::FieldValue::Choice(x)) => Some(x.clone()),
+                Some(crate::fields::FieldValue::YesNo(b)) => {
+                    Some(if *b { "pass" } else { "fail" }.to_string())
+                }
+                _ => None,
+            };
+            out.push(AlarmLogLine {
+                completion: c.id,
+                at: c.at,
+                item: item.id,
+                kind,
+                room: t.room.or(item.room),
+                unit: u.clone(),
+                task: t.id,
+                result,
+                who: c.done_by.unwrap_or(c.by),
+                contractor: crate::contractors::effective_contractor(c, details),
+                via_link: c.via_link.is_some(),
+            });
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at).then(a.completion.cmp(&b.completion)));
+    out
 }
 
 #[cfg(test)]

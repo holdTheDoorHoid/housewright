@@ -11,6 +11,16 @@
   let openOnly = $state(true);
   let checking = $state(false);
   let notice = $state<string | null>(null);
+  // Filter by unit (D-326), offered when reports name more than one place.
+  let unitFilter = $state('');
+  const units = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const r of rows ?? []) if (r.unit_id && r.unit_name) seen.set(r.unit_id, r.unit_name);
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  });
+  const shown = $derived(
+    (rows ?? []).filter((r) => (!unitFilter ? true : unitFilter === 'shared' ? !r.unit_id : r.unit_id === unitFilter)),
+  );
 
   $effect(() => {
     void app.tick;
@@ -43,6 +53,14 @@
   <p class="row">
     <button class="quiet" onclick={check} disabled={checking} data-testid="check-reports">Check for new reports</button>
     <label class="check inline"><input type="checkbox" bind:checked={openOnly} /> Only open ones</label>
+    {#if units.length}
+      <label class="visually-hidden" for="rep-unit">Unit</label>
+      <select id="rep-unit" bind:value={unitFilter} data-testid="reports-unit">
+        <option value="">Every unit</option>
+        {#each units as u (u.id)}<option value={u.id}>{u.name}</option>{/each}
+        <option value="shared">Shared or whole building</option>
+      </select>
+    {/if}
     <a href="#/links">Report and job links</a>
   </p>
   {#if notice}
@@ -54,10 +72,11 @@
     <p class="muted">Loading…</p>
   {:else}
     <ul class="stack plain" data-testid="reports">
-      {#each rows as r (r.id)}
+      {#each shown as r (r.id)}
         <li>
           <a class="card row-link" href={`#/report/${r.id}`} class:urgent={r.urgency === 'emergency' && r.status !== 'done'}>
             <span class="small muted">
+              {#if r.unit_name}<strong data-testid="report-unit">{r.unit_name}</strong> ·{/if}
               {r.kind === 'job' ? `Job update from ${r.link_label}` : r.link_label} · {when(r.received_at)}
             </span>
             <span class="text">{r.area ? `${r.area}: ` : ''}{r.text || (r.photos ? 'Photos' : '')}</span>

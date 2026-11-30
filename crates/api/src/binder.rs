@@ -371,6 +371,7 @@ impl Api {
             guidance: None,
             contractor: None,
             cost_category: None,
+            unit: None,
         };
         self.store.put(&t)?;
         Ok(t)

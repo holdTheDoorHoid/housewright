@@ -42,6 +42,7 @@ pub const DOWNLOAD_COMMANDS: &[&str] = &[
     "inspection_bundle",
     "task_ics",
     "calendar_ics",
+    "alarm_log_csv",
 ];
 
 /// Reported for a file whose stored type is not one Housewright makes.

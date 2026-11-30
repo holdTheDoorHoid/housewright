@@ -49,6 +49,14 @@
     }
   });
 
+  async function setUnit(unit: string) {
+    try {
+      await call('review', { id, action: 'set_unit', unit: unit || undefined });
+      refresh();
+    } catch (e) {
+      toast({ text: errorText(e) });
+    }
+  }
   // Learn the interval (D-340).
   let deciding = $state(false);
   async function decide(accept: boolean) {
@@ -91,6 +99,16 @@
       {#if c.minutes}<span class="pill">about {c.minutes} min</span>{/if}
     </p>
     <p class="muted small">Repeats: {c.schedule_text}. Owner: {c.owner_name}.</p>
+    {#if t.units?.length}
+      <!-- Which unit this is for (D-326): from its room unless chosen here. -->
+      <p class="small unit">
+        <label for="task-unit">Unit</label>
+        <select id="task-unit" data-testid="task-unit" value={t.unit_set ?? ''} onchange={(e) => setUnit(e.currentTarget.value)}>
+          <option value="">{c.unit_name && !t.unit_set ? `From its room (${c.unit_name})` : 'From its room, or the whole building'}</option>
+          {#each t.units as u (u.id)}<option value={u.id}>{u.name}</option>{/each}
+        </select>
+      </p>
+    {/if}
 
     {#if !c.active}
       <div class="card">
@@ -239,6 +257,11 @@
 <style>
   .suggest {
     margin: 1rem 0;
+  }
+  .unit {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
   }
   .actions {
     margin: 1rem 0;

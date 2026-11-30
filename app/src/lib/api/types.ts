@@ -89,6 +89,9 @@ export interface Status {
 export interface Card {
   /** Which property, when the household has several. */
   property_name: string | null;
+  /** Which unit (apartment), when the property has units (D-326). */
+  unit_id?: string | null;
+  unit_name?: string | null;
   id: string;
   title: string;
   item_id: string | null;
@@ -196,6 +199,10 @@ export interface TaskDetail {
   needs: NeedLine[];
   /** Waiting for the next hardware-store trip (D-174). */
   waiting_for_store: boolean;
+  /** The property's units, to put the task on one (D-326). */
+  units?: { id: string; name: string }[];
+  /** The unit chosen for the task itself, if any. */
+  unit_set?: string | null;
   /** Whether "was it due?" is asked after Done (D-340). */
   asks_was_due: boolean;
   /** "Every 4 months instead?" when two answers in a row agree (D-340). */
@@ -962,9 +969,11 @@ export interface Commands {
   review: [
     {
       id: string;
-      action: 'change_interval' | 'reassign' | 'not_applicable' | 'pause' | 'resume';
+      action: 'change_interval' | 'reassign' | 'set_unit' | 'not_applicable' | 'pause' | 'resume';
       every?: string;
       member?: string;
+      /** For set_unit: a unit id, or omitted for "from its room" (D-326). */
+      unit?: string;
     },
     Card,
   ];
@@ -1149,7 +1158,7 @@ export interface Commands {
   sync_confirm_recovery: [None, SyncStatus];
   sync_now: [None, { report: SyncReport; status: SyncStatus }];
   /** One short step of a sync (review SY-1): call again until `done`. */
-  sync_step: [None, { done: boolean; report: SyncReport; status: SyncStatus }];
+  sync_step: [None, { done: boolean; report: SyncReport; status: SyncStatus; new_reports?: number }];
   sync_devices: [None, SyncDevice[]];
   sync_invite: [{ who: 'device' | 'person' | 'home_assistant'; name?: string; role?: Role }, Invitation];
   sync_invite_poll: [None, PairState];
@@ -1238,6 +1247,8 @@ export interface Commands {
       emergency: [string, string][];
       note?: string;
       days?: number;
+      /** Lasts while the tenant lives there (D-328). */
+      until_move_out?: boolean;
     },
     LinkInfo,
   ];
@@ -1278,6 +1289,40 @@ export interface Commands {
   ];
   sign_inspection: [{ id: string; name: string; role: string; date?: DateStr }, InspectionFull];
   delete_inspection: [{ id: string }, null];
+  /** One contractor's open jobs, each with its own link (D-330). */
+  contractor_jobs: [{ id: string }, ContractorJobs];
+  /** The smoke and CO alarm log for a property or one unit (D-329). */
+  alarm_log: [{ property_id?: string; unit_id?: string }, AlarmLog];
+}
+
+export interface ContractorJobs {
+  contractor_name: string;
+  jobs: { task_id: string; task_title: string; link_id: string; url: string | null; expires: string }[];
+  message: string | null;
+}
+
+export interface AlarmLogRow {
+  completion_id: string;
+  date: DateStr;
+  kind: 'smoke' | 'co';
+  kind_label: string;
+  alarm: string;
+  room: string | null;
+  unit_name: string | null;
+  task: string;
+  result: string | null;
+  who: string;
+}
+
+export interface AlarmLog {
+  property_id: string;
+  property_name: string;
+  unit_id: string | null;
+  unit_name: string | null;
+  units: { id: string; name: string; room_ids: string[] }[];
+  alarms: number;
+  lines: AlarmLogRow[];
+  filename: string;
 }
 
 // -- floor plans (Phase 8, D-25) ---------------------------------------------
@@ -1680,6 +1725,8 @@ export interface PropertyYear {
   total: number;
   by_category: [CostCategory, number][];
   by_contractor: [string, number][];
+  /** Spend per unit, then "Shared or whole building" (D-326); empty without units. */
+  by_unit?: [string, number][];
   jobs: number;
 }
 
@@ -1721,6 +1768,8 @@ export interface LinkInfo {
   active: boolean;
   reports: number;
   open_reports: number;
+  /** Lasts until move-out: renewed by the household, ended by a move-out inspection (D-328). */
+  until_move_out?: boolean;
   shares: {
     title: string;
     areas?: string[];
@@ -1751,6 +1800,7 @@ export interface ReportRow {
   kind: LinkKind;
   link_label: string;
   property_name: string;
+  unit_id?: string | null;
   unit_name: string | null;
   received_at: string;
   area: string | null;
@@ -1912,6 +1962,8 @@ export interface DownloadCommands {
   task_ics: { id: string; date?: string; time?: string };
   /** Every switched-on task over the coming months (R12). */
   calendar_ics: { months?: number; mine?: boolean };
+  /** The smoke and CO alarm log as a spreadsheet (D-329). */
+  alarm_log_csv: { property_id?: string; unit_id?: string };
 }
 
 export const UPLOAD_COMMANDS: (keyof UploadCommands)[] = [
@@ -1937,6 +1989,7 @@ export const DOWNLOAD_COMMANDS: (keyof DownloadCommands)[] = [
   'inspection_bundle',
   'task_ics',
   'calendar_ics',
+  'alarm_log_csv',
 ];
 
 export type Command = keyof Commands;
@@ -2136,6 +2189,8 @@ export const COMMANDS: Command[] = [
   'save_inspection',
   'sign_inspection',
   'delete_inspection',
+  'contractor_jobs',
+  'alarm_log',
 ];
 
 // -- Housewright hosting (Phase 11) -------------------------------------------

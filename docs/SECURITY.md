@@ -1335,6 +1335,32 @@ task. Nothing else about the
 household is reachable from a link.
 Stop a leaked link from Home, Report and job links.
 
+**Links that last until move-out (D-328, Proposed).** A report link made
+with "Works until they move out" is renewed by the household's own devices
+for another year whenever it is within 60 days of its end; each renewal is
+the same signed "Extend" a member can press, so the server's limits (at
+most 400 days per record, the per-link quotas, the rate limits) are
+unchanged and the server learns nothing new. It stops by itself, exactly as
+"Stop this link" does (D-191), once a move-out inspection of its property
+or unit, dated after the link was made, has come. The trade-off: a leaked
+link of this kind does not run out on a timer while any household device
+still runs the app; it lives until someone stops it or a move-out is
+recorded. If no device runs for the last 60 days, it runs out like any
+other (closed, not open). The Links screen says so when it is made.
+
+**One contractor's jobs (D-330).** "Copy all their job links" puts each of
+that contractor's open job links, one per line with the job's title, into
+one message for the household to send. Nothing new reaches the server and
+each link still opens only its own task. The message is plain text in
+whatever the household sends it with, so a task on a thing marked private
+is called "A job" there.
+
+**Alerts for new reports (D-327).** The notification names only the
+household's own words (the unit, the property, the contractor), never the
+sender's text, area or name. Like any notice it is in the reminder plan,
+so a household that sends reminders by e-mail with titles (D-214) sends
+"New report from 2B" too.
+
 #### Design for a reviewer
 
 Code: `crates/crypto/src/link.rs` (Rust), `crates/server/page/link-crypto.js`

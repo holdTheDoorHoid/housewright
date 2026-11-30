@@ -607,6 +607,7 @@ fn run(cli: Cli) -> Result<()> {
                 guidance: None,
                 contractor: None,
                 cost_category: None,
+                unit: None,
             };
             store.put(&t)?;
             println!("added task '{}' {}", t.title, short(t.id));

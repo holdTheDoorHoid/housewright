@@ -70,6 +70,8 @@ pub const LANDLORD_COMMANDS: &[&str] = &[
     "save_inspection",
     "sign_inspection",
     "delete_inspection",
+    "contractor_jobs",
+    "alarm_log",
 ];
 
 // -- arguments and answers ------------------------------------------------
@@ -204,6 +206,8 @@ pub struct LinkOut {
     pub reports: usize,
     pub open_reports: usize,
     pub shares: LinkShares,
+    /// Lasts until move-out (D-328).
+    pub until_move_out: bool,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +253,10 @@ pub struct ReportLinkArgs {
     pub note: Option<String>,
     #[serde(default)]
     pub days: Option<u32>,
+    /// Lasts while the tenant lives there (D-328): renewed by the
+    /// household's devices, stopped by a move-out inspection.
+    #[serde(default)]
+    pub until_move_out: bool,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +319,7 @@ pub struct ReportRow {
     pub kind: LinkKind,
     pub link_label: String,
     pub property_name: String,
+    pub unit_id: Option<String>,
     pub unit_name: Option<String>,
     pub received_at: Timestamp,
     pub area: Option<String>,
@@ -450,6 +459,63 @@ pub struct InspectionOut {
     pub compare: Vec<ll::CompareRow>,
     pub before_date: Option<Date>,
     pub filename: String,
+}
+
+/// One contractor's open jobs, each with its own job link (D-330).
+#[derive(Serialize)]
+pub struct ContractorJobsOut {
+    pub contractor_name: String,
+    pub jobs: Vec<ContractorJob>,
+    /// Every job's link in one message to copy and send, or none when
+    /// there is no open job with a working link.
+    pub message: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ContractorJob {
+    pub task_id: String,
+    pub task_title: String,
+    pub link_id: String,
+    pub url: Option<String>,
+    pub expires: Timestamp,
+}
+
+#[derive(Deserialize)]
+pub struct AlarmLogArgs {
+    #[serde(default)]
+    pub property_id: Option<String>,
+    /// One unit's own alarms; none for every alarm at the property.
+    #[serde(default)]
+    pub unit_id: Option<String>,
+}
+
+/// The smoke and CO alarm log (D-329).
+#[derive(Serialize)]
+pub struct AlarmLogOut {
+    pub property_id: String,
+    pub property_name: String,
+    pub unit_id: Option<String>,
+    pub unit_name: Option<String>,
+    pub units: Vec<UnitOut>,
+    /// Alarms recorded there, so an empty log can say "no tests yet" apart
+    /// from "no alarms recorded".
+    pub alarms: usize,
+    pub lines: Vec<AlarmLogRow>,
+    pub filename: String,
+}
+
+#[derive(Serialize)]
+pub struct AlarmLogRow {
+    pub completion_id: String,
+    pub date: Date,
+    pub kind: ll::AlarmKind,
+    pub kind_label: String,
+    pub alarm: String,
+    pub room: Option<String>,
+    pub unit_name: Option<String>,
+    pub task: String,
+    pub result: Option<String>,
+    pub who: String,
 }
 
 fn blank(s: Option<String>) -> Option<String> {
@@ -603,6 +669,14 @@ impl Api {
                 let _: Inspection = self.store.fetch(&id.to_string())?;
                 self.store.delete(EntityKind::Inspection, &id.to_string())?;
                 ok(())
+            }
+            "contractor_jobs" => {
+                let a: IdArgs = args(a)?;
+                ok(self.contractor_jobs(&a.id)?)
+            }
+            "alarm_log" => {
+                let a: AlarmLogArgs = args(a)?;
+                ok(self.alarm_log(&a)?)
             }
             other => Err(ApiError::invalid(format!("unknown command '{other}'"))),
         }
@@ -910,6 +984,7 @@ impl Api {
                     .map_err(|e| ApiError::internal(e.to_string()))
             }),
             "inspection_pdf" => args(a).and_then(|a: InspectionPdfArgs| self.inspection_pdf(&a)),
+            "alarm_log_csv" => args(a).and_then(|a: AlarmLogArgs| self.alarm_log_csv(&a)),
             _ => return None,
         })
     }
@@ -977,6 +1052,7 @@ impl Api {
             reports: reports.len(),
             open_reports: reports.iter().filter(|r| r.status.open()).count(),
             shares: l.shares.clone(),
+            until_move_out: l.until_move_out,
         })
     }
 
@@ -1099,6 +1175,7 @@ impl Api {
         shares: LinkShares,
         manifest_job: Option<ManifestJob>,
         days: u32,
+        until_move_out: bool,
     ) -> Result<LinkOut, ApiError> {
         let me = self.need_writer()?;
         let server = self.need_link_server()?;
@@ -1168,6 +1245,7 @@ impl Api {
             created_at: now,
             expires,
             revoked_at: None,
+            until_move_out: until_move_out && kind == LinkKind::Report,
         };
         self.store.put(&l)?;
         self.link_out(&l, true)
@@ -1225,7 +1303,12 @@ impl Api {
             label,
             shares,
             None,
-            a.days.unwrap_or(365),
+            if a.until_move_out {
+                ll::TENANCY_RENEW_DAYS
+            } else {
+                a.days.unwrap_or(365)
+            },
+            a.until_move_out,
         )
     }
 
@@ -1345,6 +1428,7 @@ impl Api {
             shares,
             Some(mj),
             a.days.unwrap_or(30),
+            false,
         )
     }
 
@@ -1557,6 +1641,7 @@ impl Api {
         if links.is_empty() {
             return out;
         }
+        self.tenancy_links();
         self.retry_revokes();
         out.replies_sent = self.post_replies();
         match self.fetch_inbox(&links) {
@@ -1578,6 +1663,57 @@ impl Api {
             }
         }
         out
+    }
+
+    /// "Lasts until move-out" report links (D-328). A move-out inspection
+    /// of the link's property (or unit) dated after the link was made, once
+    /// its day has come, stops the link exactly as "Stop this link" does
+    /// (D-191 carries it to the server). Otherwise a link within
+    /// [`ll::TENANCY_RENEW_WITHIN_DAYS`] of its end is renewed for another
+    /// year, the same "Extend" any member can press: the server's limits
+    /// (400 days a record, the per-link quotas) are unchanged. A renewal
+    /// that fails is tried at the next check; if none succeeds the link
+    /// runs out like any other (closed, not open, when nobody is looking).
+    fn tenancy_links(&mut self) {
+        let Ok(links) = self.store.list::<ShareLink>() else {
+            return;
+        };
+        if !links.iter().any(|l| l.until_move_out) {
+            return;
+        }
+        let inspections: Vec<Inspection> = self.store.list().unwrap_or_default();
+        let current = SyncClient::link_server(&self.store).unwrap_or_default();
+        let now = self.store.now();
+        for l in links.into_iter().filter(|l| {
+            l.until_move_out
+                && l.kind == LinkKind::Report
+                && l.revoked_at.is_none()
+                && l.usable()
+                && same_server(&l.server, &current)
+        }) {
+            let Ok(p) = self.store.fetch::<Property>(&l.property.to_string()) else {
+                continue;
+            };
+            let tz = housewright_core::repo::zone_or_utc(&p.time_zone);
+            let today = housewright_core::schedule::civil_date(now, &tz);
+            let made_on = housewright_core::schedule::civil_date(l.created_at, &tz);
+            if inspections
+                .iter()
+                .any(|i| ll::moved_out(&l, made_on, i, today))
+            {
+                let _ = self.revoke_link(&l.id.to_string());
+                continue;
+            }
+            let renew_from = l.expires.checked_sub(jiff::SignedDuration::from_hours(
+                24 * ll::TENANCY_RENEW_WITHIN_DAYS,
+            ));
+            if renew_from.is_ok_and(|r| now >= r) {
+                let _ = self.extend_link(ExtendArgs {
+                    id: l.id.to_string(),
+                    days: ll::TENANCY_RENEW_DAYS,
+                });
+            }
+        }
     }
 
     /// What came in, what was refused, and a notice when a link's reports
@@ -1920,6 +2056,28 @@ impl Api {
         links: &BTreeMap<ShareLinkId, ShareLink>,
     ) -> Result<ReportRow, ApiError> {
         let p: Option<Property> = self.store.get(&r.property.to_string())?;
+        // A tenant's report carries its link's unit; a contractor's update
+        // is about a task, which may be on a unit (D-326).
+        let unit = match (r.unit.as_deref(), p.as_ref()) {
+            (Some(u), Some(p)) => p.unit(u).cloned(),
+            (None, Some(p)) if r.kind == LinkKind::Job && !p.units.is_empty() => {
+                let task = links
+                    .get(&r.link)
+                    .and_then(|l| l.task)
+                    .and_then(|t| self.store.get::<Task>(&t.to_string()).ok().flatten());
+                match task {
+                    Some(t) => {
+                        let item_room = t
+                            .item
+                            .and_then(|i| self.store.get::<Item>(&i.to_string()).ok().flatten())
+                            .and_then(|i| i.room);
+                        ll::unit_of(p, &t, item_room).cloned()
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         Ok(ReportRow {
             id: r.id.to_string(),
             kind: r.kind,
@@ -1928,10 +2086,8 @@ impl Api {
                 .map(|l| l.label.clone())
                 .unwrap_or_default(),
             property_name: p.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
-            unit_name: r
-                .unit
-                .as_deref()
-                .and_then(|u| p.as_ref().and_then(|p| p.unit(u)).map(|u| u.name.clone())),
+            unit_id: unit.as_ref().map(|u| u.id.clone()),
+            unit_name: unit.map(|u| u.name),
             received_at: r.received_at,
             area: r.area.clone(),
             urgency: r.urgency,
@@ -2222,6 +2378,258 @@ impl Api {
     }
 
     // -- inspections ---------------------------------------------------------
+
+    // -- one contractor's jobs (D-330) ---------------------------------------
+
+    /// A contractor's open jobs, each with its working job link, and every
+    /// link in one message to send. Each link still shows only its own
+    /// task (D-184); nothing here reaches the server. A task on a thing
+    /// marked private is named "A job" in the message, which travels as
+    /// plain text, unlike the link's page (D-192, D-193).
+    fn contractor_jobs(&self, id: &str) -> Result<ContractorJobsOut, ApiError> {
+        self.need_writer()?;
+        let cid: ContractorId = parse_id(id, "contractor")?;
+        let c: Contractor = self.store.fetch(&cid.to_string())?;
+        let now = self.store.now();
+        let mut links: Vec<ShareLink> = self
+            .store
+            .list::<ShareLink>()?
+            .into_iter()
+            .filter(|l| l.kind == LinkKind::Job && l.contractor == Some(cid) && l.active(now))
+            .collect();
+        links.sort_by_key(|l| l.created_at);
+        let mut jobs = Vec::new();
+        let mut lines = Vec::new();
+        for l in &links {
+            let Some(t) = l
+                .task
+                .and_then(|t| self.store.get::<Task>(&t.to_string()).ok().flatten())
+            else {
+                continue;
+            };
+            if t.not_applicable {
+                continue;
+            }
+            // Done since the link was made: no longer open.
+            if self
+                .store
+                .effective_completions(t.id)?
+                .iter()
+                .any(|x| x.at > l.created_at)
+            {
+                continue;
+            }
+            let url = link_fragment(l).map(|f| link_url(&l.server, &f));
+            let private = match t.item {
+                Some(i) => self
+                    .store
+                    .get::<Item>(&i.to_string())?
+                    .is_none_or(|i| i.sensitivity == Sensitivity::Sensitive),
+                None => false,
+            };
+            let shown = l
+                .shares
+                .job
+                .as_ref()
+                .map(|j| j.title.clone())
+                .unwrap_or_else(|| t.title.clone());
+            if let Some(u) = &url {
+                let n = lines.len() + 1;
+                let name = if private {
+                    "A job".to_string()
+                } else {
+                    shown.clone()
+                };
+                lines.push(format!("{n}. {name}\n{u}"));
+            }
+            jobs.push(ContractorJob {
+                task_id: t.id.to_string(),
+                task_title: t.title.clone(),
+                link_id: l.id.to_string(),
+                url,
+                expires: l.expires,
+            });
+        }
+        let message = (!lines.is_empty()).then(|| {
+            format!(
+                "Your open jobs with us:\n\n{}\n\nEach link opens one job. Send notes, photos or \"The job is done\" from it.",
+                lines.join("\n\n")
+            )
+        });
+        Ok(ContractorJobsOut {
+            contractor_name: match &c.company {
+                Some(co) if !co.trim().is_empty() => format!("{} ({co})", c.name),
+                _ => c.name.clone(),
+            },
+            jobs,
+            message,
+        })
+    }
+
+    // -- the smoke and CO alarm log (D-329) ----------------------------------
+
+    fn alarm_log(&self, a: &AlarmLogArgs) -> Result<AlarmLogOut, ApiError> {
+        self.need_writer()?;
+        let p: Property = match blank(a.property_id.clone()) {
+            Some(id) => self
+                .store
+                .fetch(&parse_id::<PropertyId>(&id, "property")?.to_string())?,
+            None => match self.scope()? {
+                Some(pid) => self.store.fetch(&pid.to_string())?,
+                None => self.first_property()?,
+            },
+        };
+        let unit = match blank(a.unit_id.clone()) {
+            Some(u) => Some(
+                p.unit(&u)
+                    .ok_or_else(|| ApiError::invalid("no such unit".to_string()))?
+                    .clone(),
+            ),
+            None => None,
+        };
+        let items: Vec<Item> = self.store.list_by("property", &p.id.to_string())?;
+        let tasks: Vec<Task> = self.store.list_by("property", &p.id.to_string())?;
+        let mut completions = Vec::new();
+        for t in &tasks {
+            completions.extend(
+                self.store
+                    .list_by::<Completion>("task", &t.id.to_string())?,
+            );
+        }
+        let details: Vec<CompletionDetail> = self.store.list()?;
+        let lines = ll::alarm_log(
+            &p,
+            unit.as_ref().map(|u| u.id.as_str()),
+            &items,
+            &tasks,
+            &completions,
+            &details,
+        );
+        let names = self.names()?;
+        let tz = housewright_core::repo::zone_or_utc(&p.time_zone);
+        let contractors: BTreeMap<ContractorId, Contractor> = self
+            .store
+            .list::<Contractor>()?
+            .into_iter()
+            .map(|c| (c.id, c))
+            .collect();
+        let alarms = items
+            .iter()
+            .filter(|i| ll::AlarmKind::of(i).is_some())
+            .filter(|i| match &unit {
+                Some(u) => ll::unit_of_room(&p, i.room).is_some_and(|x| x.id == u.id),
+                None => true,
+            })
+            .count();
+        let rows = lines
+            .into_iter()
+            .map(|l| {
+                let item = items.iter().find(|i| i.id == l.item);
+                let task = tasks.iter().find(|t| t.id == l.task);
+                let member = names
+                    .members
+                    .get(&l.who)
+                    .cloned()
+                    .unwrap_or_else(|| "someone".into());
+                let who = match l.contractor.and_then(|c| contractors.get(&c)) {
+                    Some(k) => {
+                        let firm = match &k.company {
+                            Some(co) if !co.trim().is_empty() => co.clone(),
+                            _ => k.name.clone(),
+                        };
+                        if l.via_link {
+                            format!("{firm}, confirmed by {member}")
+                        } else {
+                            format!("{firm} (recorded by {member})")
+                        }
+                    }
+                    None => member,
+                };
+                AlarmLogRow {
+                    completion_id: l.completion.to_string(),
+                    date: housewright_core::schedule::civil_date(l.at, &tz),
+                    kind: l.kind,
+                    kind_label: l.kind.label().into(),
+                    // A thing marked private is not named (D-41).
+                    alarm: match item {
+                        Some(i) if i.sensitivity != Sensitivity::Sensitive => i.name.clone(),
+                        _ => l.kind.label().into(),
+                    },
+                    room: l.room.and_then(|r| names.rooms.get(&r).cloned()),
+                    unit_name: l
+                        .unit
+                        .as_deref()
+                        .and_then(|u| p.unit(u))
+                        .map(|u| u.name.clone()),
+                    task: task.map(|t| t.title.clone()).unwrap_or_default(),
+                    result: l.result,
+                    who,
+                }
+            })
+            .collect();
+        let slug: String = format!(
+            "{}{}",
+            p.name,
+            unit.as_ref()
+                .map(|u| format!(" {}", u.name))
+                .unwrap_or_default()
+        )
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+        Ok(AlarmLogOut {
+            property_id: p.id.to_string(),
+            property_name: p.name.clone(),
+            unit_id: unit.as_ref().map(|u| u.id.clone()),
+            unit_name: unit.as_ref().map(|u| u.name.clone()),
+            units: p
+                .units
+                .iter()
+                .map(|u| UnitOut {
+                    id: u.id.clone(),
+                    name: u.name.clone(),
+                    room_ids: u.rooms.iter().map(|r| r.to_string()).collect(),
+                })
+                .collect(),
+            alarms,
+            lines: rows,
+            filename: format!("alarm-log-{slug}.csv"),
+        })
+    }
+
+    /// The alarm log as a spreadsheet (D-329), with cells that cannot start
+    /// a formula.
+    fn alarm_log_csv(&self, a: &AlarmLogArgs) -> Result<Vec<u8>, ApiError> {
+        let log = self.alarm_log(a)?;
+        let mut out = String::from("Date,Property,Unit,Room,Alarm,Kind,Task,Result,Done by\r\n");
+        for l in &log.lines {
+            let cells = [
+                l.date.to_string(),
+                log.property_name.clone(),
+                l.unit_name.clone().unwrap_or_default(),
+                l.room.clone().unwrap_or_default(),
+                l.alarm.clone(),
+                l.kind_label.clone(),
+                l.task.clone(),
+                l.result.clone().unwrap_or_default(),
+                l.who.clone(),
+            ];
+            let row: Vec<String> = cells.iter().map(|c| costs::csv_cell(c)).collect();
+            out.push_str(&row.join(","));
+            out.push_str("\r\n");
+        }
+        Ok(out.into_bytes())
+    }
 
     fn inspection_row(&self, i: &Inspection) -> Result<InspectionRow, ApiError> {
         let p: Option<Property> = self.store.get(&i.property.to_string())?;

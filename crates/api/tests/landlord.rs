@@ -240,7 +240,7 @@ fn costs_per_property_and_category_and_the_tax_year_csv() {
     .unwrap();
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines.len(), 3, "{csv}");
-    assert!(lines[0].starts_with("Date,Property,Category"));
+    assert!(lines[0].starts_with("Date,Property,Unit,Category"));
     assert!(csv.contains(",Repairs,") && csv.contains(",Improvements,"));
     // A name that starts like a formula is kept as text.
     assert!(csv.contains("'=Rivera Plumbing"), "{csv}");
@@ -1331,4 +1331,462 @@ fn job_links_take_only_the_tasks_own_thing_photos_and_skip_unreadable_ones() {
     let (_, m3) = Tenant::open(link["url"].as_str().unwrap());
     assert!(m3["job"]["place"].is_null(), "{m3}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// -- landlord basics (D-326 to D-330) ------------------------------------------
+
+/// One building with two units: Kitchen and Hallway in 2B, the Boiler room
+/// shared. Returns (property id, unit 2B id, unit 1A id).
+fn building(a: &mut Api) -> (String, String, String) {
+    for (t, room) in [
+        ("smoke-alarm", "Kitchen"),
+        ("co-alarm", "Hallway"),
+        ("boiler", "Boiler room"),
+    ] {
+        add_thing(a, t, room);
+    }
+    let p = &call(a, "properties", Value::Null)[0];
+    let pid = p["id"].as_str().unwrap().to_string();
+    let room = |n: &str| {
+        p["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap()["id"]
+            .clone()
+    };
+    let p = call(
+        a,
+        "save_property",
+        json!({"id": pid, "name": "12 Oak Street", "units": [
+            {"name": "2B", "room_ids": [room("Kitchen"), room("Hallway")]},
+            {"name": "1A"}]}),
+    );
+    let unit = |n: &str| {
+        p["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["name"] == n)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    (pid, unit("2B"), unit("1A"))
+}
+
+fn task_titled(a: &mut Api, title: &str) -> String {
+    let plan = call(a, "starting_plan", Value::Null);
+    let all = call(a, "all_suggested", Value::Null);
+    let mut found = None;
+    for t in plan["switched_on"].as_array().unwrap() {
+        if t["card"]["title"] == title {
+            found = t["card"]["id"].as_str().map(String::from);
+        }
+    }
+    for g in all.as_array().unwrap() {
+        for t in g["tasks"].as_array().unwrap() {
+            if t["card"]["title"] == title {
+                found = t["card"]["id"].as_str().map(String::from);
+            }
+        }
+    }
+    found.unwrap_or_else(|| panic!("no task {title}"))
+}
+
+#[test]
+fn a_unit_on_every_task_report_and_cost() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (pid, u2b, u1a) = building(&mut a);
+    // A task on a thing in a unit's room names the unit; a shared one does not.
+    let smoke = task_titled(&mut a, "Test the smoke alarm");
+    let t = call(&mut a, "task", json!({"id": smoke}));
+    assert_eq!(t["card"]["unit_name"], "2B", "{t}");
+    assert_eq!(t["units"].as_array().unwrap().len(), 2);
+    assert!(t["unit_set"].is_null());
+    let boiler = call(&mut a, "items", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"].as_str().unwrap_or("").contains("oiler"))
+        .cloned()
+        .unwrap();
+    let bt = call(&mut a, "item", json!({"id": boiler["id"]}));
+    let btask = bt["tasks"][0]["id"].as_str().unwrap().to_string();
+    assert!(call(&mut a, "task", json!({"id": btask}))["card"]["unit_name"].is_null());
+    // Put a shared task on a unit by hand, and back.
+    let c = call(
+        &mut a,
+        "review",
+        json!({"id": btask, "action": "set_unit", "unit": u1a}),
+    );
+    assert_eq!(c["unit_name"], "1A");
+    assert!(
+        a.call(
+            "review",
+            json!({"id": btask, "action": "set_unit", "unit": "nope"})
+        )
+        .is_err()
+    );
+    let c = call(&mut a, "review", json!({"id": btask, "action": "set_unit"}));
+    assert!(c["unit_name"].is_null());
+
+    // A report from 2B's link carries the unit, and so does its task.
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "unit_id": u2b}),
+    );
+    let (mut tenant, m) = Tenant::open(link["url"].as_str().unwrap());
+    let (s, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "area": "Kitchen", "text": "Tap drips"}),
+    );
+    assert_eq!(s, 201);
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 1);
+    let r = &call(&mut a, "reports", json!({}))[0];
+    assert_eq!(r["unit_name"], "2B");
+    assert_eq!(r["unit_id"], u2b.as_str());
+    let d = call(&mut a, "report_to_task", json!({"id": r["id"]}));
+    let task = d["task_id"].as_str().unwrap().to_string();
+    let t = call(&mut a, "task", json!({"id": task}));
+    assert_eq!(t["card"]["unit_name"], "2B");
+    assert_eq!(t["unit_set"], u2b.as_str());
+
+    // Costs per unit in the yearly report and its spreadsheet.
+    for (id, amount) in [(&task, "80"), (&btask, "150")] {
+        let done = call(&mut a, "complete", json!({"id": id}));
+        call(
+            &mut a,
+            "add_details",
+            json!({"completion_id": done["completion_id"], "costs": {"parts": amount}}),
+        );
+    }
+    let r = call(&mut a, "cost_report", json!({}));
+    let units = &r["properties"][0]["by_unit"];
+    assert_eq!(
+        units,
+        &json!([["2B", 8000], ["Shared or whole building", 15000]]),
+        "{r}"
+    );
+    let csv = String::from_utf8(a.call_download("costs_csv", json!({})).unwrap()).unwrap();
+    assert!(csv.starts_with("Date,Property,Unit,"));
+    assert!(csv.contains(",12 Oak Street,2B,"), "{csv}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_new_report_alerts_at_once_without_the_tenants_words() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (pid, u2b, _) = building(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "unit_id": u2b}),
+    );
+    let (mut tenant, m) = Tenant::open(link["url"].as_str().unwrap());
+    // Nothing before a report comes in.
+    let notices = |a: &mut Api| -> Vec<Value> {
+        call(a, "reminder_plan", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["task_id"].as_str().unwrap().starts_with("report"))
+            .cloned()
+            .collect()
+    };
+    assert!(notices(&mut a).is_empty());
+    let hostile = "Call 555-0000 now <b>urgent</b>";
+    tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "area": "Kitchen", "urgency": "soon", "text": hostile}),
+    );
+    // Brought in by the work after a sync: the step says so, so the app
+    // re-plans its reminders.
+    let step = call(&mut a, "sync_step", json!({}));
+    assert_eq!(step["new_reports"], 1, "{step}");
+    let n = notices(&mut a);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0]["title"], "New report from 2B");
+    assert_eq!(n[0]["kind"], "notice");
+    let rid = call(&mut a, "reports", json!({}))[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(n[0]["open"], format!("report/{rid}"));
+    let text = n[0].to_string();
+    for word in ["555-0000", "urgent", "Kitchen", "<b>"] {
+        assert!(!text.contains(word), "{text}");
+    }
+    let now = a.store().now().as_millisecond();
+    let at = n[0]["at_ms"].as_i64().unwrap();
+    assert!(at > now && at <= now + 15_000, "{at} vs {now}");
+    // Planned once: the same moment on the next plan, never moved on.
+    assert_eq!(notices(&mut a)[0]["at_ms"], at);
+    // Opened: no longer new, no alert.
+    call(&mut a, "report", json!({"id": rid}));
+    assert!(notices(&mut a).is_empty());
+
+    // In quiet hours an ordinary report waits; an emergency does not.
+    call(
+        &mut a,
+        "set_reminder_prefs",
+        json!({"prefs": {"quiet_hours": {"start": "00:00", "end": "23:59"}}}),
+    );
+    tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "squeaky door"}),
+    );
+    call(&mut a, "links_check", Value::Null);
+    let n = notices(&mut a);
+    assert_eq!(n.len(), 1);
+    let now = a.store().now().as_millisecond();
+    let local = a.store().now().in_tz("America/New_York").unwrap().time();
+    if local < jiff::civil::time(23, 58, 0, 0) {
+        assert!(n[0]["at_ms"].as_i64().unwrap() > now + 60_000);
+    }
+    tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "urgency": "emergency", "text": "water everywhere"}),
+    );
+    call(&mut a, "links_check", Value::Null);
+    let n = notices(&mut a);
+    assert_eq!(n.len(), 2);
+    let urgent = n
+        .iter()
+        .find(|r| r["body"].as_str().unwrap().contains("emergency"))
+        .unwrap();
+    assert!(urgent["at_ms"].as_i64().unwrap() <= now + 15_000);
+    assert!(!urgent.to_string().contains("water everywhere"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_tenant_link_lasts_until_move_out() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (pid, u2b, u1a) = building(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "unit_id": u2b, "until_move_out": true}),
+    );
+    assert_eq!(link["until_move_out"], true);
+    let id = link["id"].as_str().unwrap().to_string();
+    let (mut tenant, _) = Tenant::open(link["url"].as_str().unwrap());
+    // As if made a year ago and close to its end.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    let now = a.store().now();
+    l.created_at = now - jiff::SignedDuration::from_hours(24 * 340);
+    l.expires = now + jiff::SignedDuration::from_hours(24 * 20);
+    a.store_mut().put(&l).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    let l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    assert!(
+        l.expires > now + jiff::SignedDuration::from_hours(24 * 360),
+        "renewed: {}",
+        l.expires
+    );
+    assert!(l.revoked_at.is_none());
+    // A move-out of another unit, or one still to come, changes nothing.
+    let today = a.store().now().in_tz("America/New_York").unwrap().date();
+    let tomorrow = today.tomorrow().unwrap();
+    call(
+        &mut a,
+        "new_inspection",
+        json!({"property_id": pid, "unit_id": u1a, "kind": "move_out", "date": today}),
+    );
+    call(
+        &mut a,
+        "new_inspection",
+        json!({"property_id": pid, "unit_id": u2b, "kind": "move_out", "date": tomorrow}),
+    );
+    call(&mut a, "links_check", Value::Null);
+    let l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    assert!(l.revoked_at.is_none());
+    assert_eq!(
+        tenant
+            .get(&format!("/v1/l/{}", tenant.secret.id_hex()), &[])
+            .0,
+        200
+    );
+    // The unit's move-out day has come: the link stops, here and on the server.
+    call(
+        &mut a,
+        "new_inspection",
+        json!({"property_id": pid, "unit_id": u2b, "kind": "move_out", "date": today}),
+    );
+    call(&mut a, "links_check", Value::Null);
+    let l: housewright_core::landlord::ShareLink = a.store().fetch(&id).unwrap();
+    assert!(l.revoked_at.is_some());
+    assert_eq!(
+        tenant
+            .get(&format!("/v1/l/{}", tenant.secret.id_hex()), &[])
+            .0,
+        410
+    );
+    // An ordinary link is never renewed by itself.
+    let plain = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "days": 90}),
+    );
+    let pid2 = plain["id"].as_str().unwrap().to_string();
+    let mut p: housewright_core::landlord::ShareLink = a.store().fetch(&pid2).unwrap();
+    p.expires = now + jiff::SignedDuration::from_hours(24 * 5);
+    a.store_mut().put(&p).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    let p: housewright_core::landlord::ShareLink = a.store().fetch(&pid2).unwrap();
+    assert!(p.expires < now + jiff::SignedDuration::from_hours(24 * 6));
+    assert!(!p.until_move_out);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_contractor_sees_all_their_open_jobs_and_nothing_else() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    building(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let luis = call(&mut a, "save_contractor", json!({"name": "Luis"}))[0]["id"].clone();
+    let other = call(
+        &mut a,
+        "save_contractor",
+        json!({"name": "Rivera Plumbing"}),
+    );
+    let rivera = other
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Rivera Plumbing")
+        .unwrap()["id"]
+        .clone();
+    let smoke = task_titled(&mut a, "Test the smoke alarm");
+    let co = task_titled(&mut a, "Test the CO alarm");
+    let boiler = call(&mut a, "items", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"].as_str().unwrap_or("").contains("oiler"))
+        .cloned()
+        .unwrap();
+    let btask = call(&mut a, "item", json!({"id": boiler["id"]}))["tasks"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let l1 = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": smoke, "contractor_id": luis}),
+    );
+    let l2 = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": co, "contractor_id": luis}),
+    );
+    let l3 = call(
+        &mut a,
+        "create_job_link",
+        json!({"task_id": btask, "contractor_id": rivera}),
+    );
+    let j = call(&mut a, "contractor_jobs", json!({"id": luis}));
+    assert_eq!(j["jobs"].as_array().unwrap().len(), 2, "{j}");
+    let msg = j["message"].as_str().unwrap();
+    assert!(msg.contains(l1["url"].as_str().unwrap()));
+    assert!(msg.contains(l2["url"].as_str().unwrap()));
+    assert!(!msg.contains(l3["url"].as_str().unwrap()));
+    assert!(msg.contains("Test the smoke alarm"));
+    // Done since the link was made: no longer open.
+    call(&mut a, "complete", json!({"id": co}));
+    let j = call(&mut a, "contractor_jobs", json!({"id": luis}));
+    assert_eq!(j["jobs"].as_array().unwrap().len(), 1);
+    // Stopped: gone.
+    call(&mut a, "revoke_link", json!({"id": l1["id"]}));
+    let j = call(&mut a, "contractor_jobs", json!({"id": luis}));
+    assert!(j["jobs"].as_array().unwrap().is_empty());
+    assert!(j["message"].is_null());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_alarm_log_per_unit_from_completions() {
+    let mut a = api();
+    init(&mut a);
+    let (pid, u2b, u1a) = building(&mut a);
+    let smoke = task_titled(&mut a, "Test the smoke alarm");
+    let co = task_titled(&mut a, "Test the CO alarm");
+    let done = call(&mut a, "complete", json!({"id": smoke}));
+    call(
+        &mut a,
+        "add_details",
+        json!({"completion_id": done["completion_id"], "values": {"result": "pass"}}),
+    );
+    call(&mut a, "complete", json!({"id": co}));
+    // A completion logged by mistake is voided (a new record), and left out.
+    let wrong = call(&mut a, "complete", json!({"id": co}));
+    call(
+        &mut a,
+        "void_completion",
+        json!({"id": wrong["completion_id"]}),
+    );
+    // The boiler's tasks are not alarm tests.
+    let log = call(
+        &mut a,
+        "alarm_log",
+        json!({"property_id": pid, "unit_id": u2b}),
+    );
+    let lines = log["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert_eq!(log["unit_name"], "2B");
+    assert_eq!(log["alarms"], 2);
+    let s = lines.iter().find(|l| l["kind"] == "smoke").unwrap();
+    assert_eq!(s["result"], "pass");
+    assert_eq!(s["who"], "Ana");
+    assert_eq!(s["room"], "Kitchen");
+    assert_eq!(s["unit_name"], "2B");
+    // Unit 1A has no alarms.
+    let none = call(
+        &mut a,
+        "alarm_log",
+        json!({"property_id": pid, "unit_id": u1a}),
+    );
+    assert_eq!(none["alarms"], 0);
+    assert!(none["lines"].as_array().unwrap().is_empty());
+    // The whole building, as a spreadsheet.
+    let csv = String::from_utf8(
+        a.call_download("alarm_log_csv", json!({"property_id": pid}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(csv.starts_with("Date,Property,Unit,Room,Alarm,Kind,Task,Result,Done by"));
+    assert_eq!(csv.lines().count(), 3, "{csv}");
+    assert!(csv.contains(",2B,Kitchen,"));
+    assert!(a.call("alarm_log", json!({"unit_id": "nope"})).is_err());
 }

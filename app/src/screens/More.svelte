@@ -47,6 +47,7 @@
     { href: '#/reports', label: 'Problem reports' },
     { href: '#/links', label: 'Report and job links' },
     { href: '#/inspections', label: 'Inspections' },
+    { href: '#/alarm-log', label: 'Smoke and CO alarm log', hint: 'Per unit' },
   ]);
   const settings: Link[] = [
     { href: '#/settings', label: 'Reminders, calendar and settings' },

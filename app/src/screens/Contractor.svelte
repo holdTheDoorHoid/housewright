@@ -1,7 +1,7 @@
 <script lang="ts">
   // One contractor's page: call or email them, their licence and insurance
   // (with the certificate attached), the jobs they did and what they cost.
-  import { call, type ContractorPage } from '../lib/api';
+  import { call, type ContractorPage, type ContractorJobs } from '../lib/api';
   import { app, go, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { money, COST_KINDS } from '../lib/money';
@@ -25,6 +25,26 @@
       .then((p) => (page = p))
       .catch((e) => (error = errorText(e)));
   });
+
+  // Their open jobs, each with its own job link, sent in one message
+  // (D-330). Owners and members only; nothing to show otherwise.
+  let open_jobs = $state<ContractorJobs | null>(null);
+  $effect(() => {
+    void app.tick;
+    void tick;
+    call('contractor_jobs', { id })
+      .then((j) => (open_jobs = j))
+      .catch(() => (open_jobs = null));
+  });
+  async function copyJobs() {
+    if (!open_jobs?.message) return;
+    try {
+      await navigator.clipboard.writeText(open_jobs.message);
+      toast({ text: 'Copied: every open job and its link.' });
+    } catch {
+      toast({ text: 'Could not copy here. Open each job and copy its link.' });
+    }
+  }
 
   const c = $derived(page?.contractor);
   const tel = $derived(telHref(c?.phone));
@@ -253,6 +273,27 @@
           Opens a search for {c.company || c.name}{#if c.service_area} in {c.service_area}{/if} on that site, outside
           Housewright. The site sees what was searched for; nothing is fetched or saved here.
         </p>
+      </section>
+    {/if}
+
+    {#if open_jobs?.jobs.length}
+      <section class="card" data-testid="open-jobs" aria-labelledby="kp-open">
+        <h2 id="kp-open">Open jobs with a link</h2>
+        <ul class="small">
+          {#each open_jobs.jobs as j (j.link_id)}
+            <li><a href={`#/task/${j.task_id}`}>{j.task_title}</a> <span class="muted">· link works until {date(j.expires.slice(0, 10))}</span></li>
+          {/each}
+        </ul>
+        {#if open_jobs.message}
+          <p>
+            <button onclick={copyJobs} data-testid="copy-jobs">Copy all their job links</button>
+          </p>
+          <p class="small muted">
+            One message with each job's own link, to send by text or email. Each link still shows only its own job,
+            never the others, your tenants or your other things. A task on something you marked private is called
+            “A job” in the message.
+          </p>
+        {/if}
       </section>
     {/if}
 

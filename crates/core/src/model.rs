@@ -772,6 +772,14 @@ pub struct Task {
     /// from a problem report; maintenance when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_category: Option<CostCategory>,
+    /// The unit (apartment) this job is for, by [`Unit::id`], when it is
+    /// not clear from the task's room or thing: a task made from a unit's
+    /// problem report, or one a member put on a unit (landlord basics,
+    /// D-326). Absent means "from the room or thing, else the whole
+    /// property"; left out of files when absent, so older files read the
+    /// same. See [`crate::landlord::unit_of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
 }
 entity!(Task, Task);
 
