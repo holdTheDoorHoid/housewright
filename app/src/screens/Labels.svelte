@@ -81,6 +81,9 @@
   async function chooseReport() {
     mode = 'report';
     reportError = null;
+    // Report stickers hold a longer web address, so their code needs bigger
+    // labels to scan (D-352, N-L4): start on the recommended 1½ inch squares.
+    if (preset === 'letter-30' && presets.some((p) => p.key === 'letter-24-square')) preset = 'letter-24-square';
     try {
       const all = await call('share_links');
       const usable = all.filter((l) => l.kind === 'report' && l.active && !l.needs_remaking);
