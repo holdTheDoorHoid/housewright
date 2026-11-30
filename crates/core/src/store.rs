@@ -78,6 +78,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (9, migration_9),
     (10, migration_10),
     (11, migration_11),
+    (12, migration_12),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -228,6 +229,11 @@ fn migration_11(conn: &Connection) -> rusqlite::Result<()> {
         ))?;
     }
     Ok(())
+}
+
+/// Reminders to other apps (D-343).
+fn migration_12(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&entity_table(EntityKind::NotifyChannel))
 }
 
 /// How far an operation's clock may be ahead of the reference time (the

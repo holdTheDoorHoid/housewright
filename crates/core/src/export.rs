@@ -32,8 +32,10 @@ pub const EXPORT_FORMAT: &str = "housewright-export";
 /// landlord depth) adds `share_link`, `link_report`, `link_reply`,
 /// `inspection`, `property.units`, `task.contractor`,
 /// `task.cost_category`, `completion.via_link` and
-/// `completion_detail.category`. Older files import unchanged.
-pub const EXPORT_VERSION: u32 = 11;
+/// `completion_detail.category`; version 12 adds `notify_channel` (D-343;
+/// its settings are sealed to the sending device). Older files import
+/// unchanged.
+pub const EXPORT_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Export {

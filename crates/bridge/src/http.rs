@@ -429,6 +429,52 @@ pub async fn sync_loop(s: Shared, every: std::time::Duration) {
     }
 }
 
+/// Reminders to other apps (D-342, D-344): every `every`, work out what
+/// is due on the channels this bridge sends, send each without holding the
+/// bridge's lock (each request takes at most ten seconds), then record what
+/// happened. A status change (a problem, a test's answer) syncs at once.
+pub async fn notify_loop(s: Shared, every: std::time::Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let b = s.bridge.clone();
+        let changed = tokio::task::spawn_blocking(move || -> bool {
+            let round = {
+                let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
+                if !g.is_paired() {
+                    return false;
+                }
+                match g.api().notify_prepare() {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("housewright-bridge: reminders to other apps: {}", e.message);
+                        return false;
+                    }
+                }
+            };
+            let results: Vec<_> = round
+                .items
+                .iter()
+                .map(|o| housewright_notify::send(&o.request))
+                .collect();
+            let failed = results.iter().filter(|r| r.is_err()).count();
+            if failed > 0 {
+                // Never the address or the answer: both can hold a token.
+                eprintln!(
+                    "housewright-bridge: {failed} of {} message(s) to other apps did not go; the app shows why",
+                    results.len()
+                );
+            }
+            let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
+            g.api().notify_finish(round, results).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        if changed {
+            s.changed.notify_one();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

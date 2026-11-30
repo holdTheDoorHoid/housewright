@@ -1020,6 +1020,11 @@ export interface Commands {
   set_intensity: [{ level: Intensity }, IntensityOut];
   was_due: [{ completion_id: string; answer: WasDue }, TaskDetail];
   decide_interval: [{ task_id: string; accept: boolean }, TaskDetail];
+  /** Reminders to other apps (D-341 to D-352). */
+  notify_channels: [None, NotifyOverview];
+  notify_save: [NotifySaveArgs, SavedChannel];
+  notify_remove: [{ id: string }, null];
+  notify_test: [{ id: string }, NotifyChannelOut];
   attachments: [{ about_kind: AboutKind; about_id: string }, AttachmentInfo[]];
   delete_attachment: [{ id: string }, { freed: number }];
   update_item: [
@@ -2034,6 +2039,10 @@ export const COMMANDS: Command[] = [
   'set_intensity',
   'was_due',
   'decide_interval',
+  'notify_channels',
+  'notify_save',
+  'notify_remove',
+  'notify_test',
   'history_import_preview',
   'history_import',
   'search',
@@ -2324,4 +2333,50 @@ export interface IntervalSuggestion {
   now: string;
   longer: boolean;
   answers: number;
+}
+
+/** Reminders to other apps (D-341 to D-352). */
+export type NotifyService = 'ntfy' | 'gotify' | 'telegram' | 'discord' | 'slack' | 'matrix' | 'pushover' | 'webhook';
+export interface NotifySender {
+  id: string;
+  name: string;
+  this_device: boolean;
+}
+export interface NotifyChannelOut {
+  id: string;
+  person: string;
+  person_name: string;
+  service: NotifyService;
+  service_name: string;
+  label: string;
+  no_details: boolean;
+  paused: boolean;
+  sender: string;
+  sender_name: string;
+  sender_known: boolean;
+  this_device_sends: boolean;
+  has_details: boolean;
+  status?: { last_sent?: string; problem?: string; problem_since?: string };
+  test_waiting: boolean;
+  test?: { at: string; ok: boolean; words: string };
+}
+export interface NotifyOverview {
+  sync_on: boolean;
+  senders: NotifySender[];
+  channels: NotifyChannelOut[];
+  lock_screen_hidden: boolean;
+}
+export interface NotifySaveArgs {
+  id?: string;
+  person?: string;
+  label: string;
+  no_details?: boolean;
+  paused?: boolean;
+  sender: string;
+  /** `{service, ...fields}`; leave out when editing to keep what is sealed. */
+  settings?: { service: NotifyService } & Record<string, string>;
+}
+export interface SavedChannel {
+  channel: NotifyChannelOut;
+  warnings: string[];
 }

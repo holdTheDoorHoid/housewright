@@ -15,6 +15,7 @@ path = "src/main.rs"
 housewright-api.workspace = true
 housewright-core.workspace = true
 housewright-crypto.workspace = true
+housewright-notify = { workspace = true, features = ["native"] }
 housewright-sync = { workspace = true, features = ["native-http"] }
 serde.workspace = true
 serde_json.workspace = true

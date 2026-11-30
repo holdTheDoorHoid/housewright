@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use housewright_bridge::http::{
-    Limits, Shared, router, serve as serve_api, stored_token, sync_loop,
+    Limits, Shared, notify_loop, router, serve as serve_api, stored_token, sync_loop,
 };
 use housewright_bridge::{Bridge, PairIn};
 
@@ -176,6 +176,8 @@ async fn serve(dir: &std::path::Path, listen: SocketAddr, token: Option<String>,
         shared.clone(),
         Duration::from_secs(every.max(10)),
     ));
+    // Reminders to other apps (D-342): checked every minute.
+    tokio::spawn(notify_loop(shared.clone(), Duration::from_secs(60)));
     let l = tokio::net::TcpListener::bind(listen)
         .await
         .unwrap_or_else(|e| fail(format!("listening on {listen}: {e}")));

@@ -20,6 +20,7 @@ pub mod hosting;
 mod links;
 #[cfg(feature = "native-http")]
 pub mod native;
+pub mod notes;
 mod pairing;
 mod state;
 

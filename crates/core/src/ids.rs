@@ -107,6 +107,8 @@ define_id!(
     LinkReplyId,
     /// A move-in or move-out inspection.
     InspectionId,
+    /// A channel that sends someone's reminders to another app (D-343).
+    NotifyChannelId,
     /// An operation in the operation log.
     OpId,
 );

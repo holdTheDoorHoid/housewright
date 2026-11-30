@@ -22,6 +22,7 @@ mod inventory;
 mod landlord;
 mod learn;
 pub mod library;
+pub mod notify;
 mod plan;
 mod recalls;
 mod records;
@@ -50,6 +51,7 @@ use serde_json::{Value, json};
 
 pub use dto::*;
 pub use hosting::{DISCLOSURES, EXTRAS_DISCLOSURE_VERSION, HOSTING_COMMANDS};
+pub use notify::PlanFor;
 pub use records::{DOWNLOAD_COMMANDS, UPLOAD_COMMANDS};
 pub use sync::{
     MovedCopyOut, SYNC_COMMANDS, SyncStatusOut, device_key_file, device_key_from_native,
@@ -103,6 +105,10 @@ pub const COMMANDS: &[&str] = &[
     "set_intensity",
     "was_due",
     "decide_interval",
+    "notify_channels",
+    "notify_save",
+    "notify_remove",
+    "notify_test",
     "history_import_preview",
     "history_import",
     "search",
@@ -528,6 +534,7 @@ impl Api {
             }
             "intensity" | "set_intensity" => self.intensity_call(cmd, a),
             "was_due" | "decide_interval" => self.learn_call(cmd, a),
+            c if c.starts_with("notify_") => self.notify_call(c, a),
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.
@@ -1614,7 +1621,21 @@ impl Api {
             return Ok(vec![]);
         }
         let me = self.me()?;
-        let now = self.store.now();
+        self.person_plan(&me, self.store.now(), horizon_days, PlanFor::ThisDevice)
+    }
+
+    /// One person's reminders strictly after `now`, soonest first: their
+    /// task reminders, notices and weekly list (D-59, D-140, D-311). For a
+    /// channel (D-344) the same plan without what each device tells only
+    /// once by itself (new reports, recall matches), and with things marked
+    /// private never named.
+    pub(crate) fn person_plan(
+        &self,
+        me: &Member,
+        now: Timestamp,
+        horizon_days: Option<i64>,
+        for_: PlanFor,
+    ) -> Result<Vec<ReminderOut>, ApiError> {
         let names = self.names()?;
         let mut by_tz: BTreeMap<String, Vec<(Task, TaskStatus)>> = BTreeMap::new();
         let props: BTreeMap<PropertyId, Property> = self
@@ -1660,7 +1681,7 @@ impl Api {
         for r in &mut out {
             r.buttons = Some(self.buttons_for(&r.task_id)?);
         }
-        out.extend(self.notice_plan(&me, &prefs, horizon_days)?);
+        out.extend(self.notice_plan(me, &prefs, horizon_days, now, for_)?);
         out.sort_by_key(|a| a.at_ms);
         out.truncate(reminders::MAX_PLANNED);
         Ok(out)

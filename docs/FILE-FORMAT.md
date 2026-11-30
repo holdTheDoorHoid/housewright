@@ -1,4 +1,4 @@
-# Housewright export format (version 11)
+# Housewright export format (version 12)
 
 Housewright can write everything about a household to one JSON file and read it
 back without losing anything. The format is documented here so that your data is
@@ -97,6 +97,7 @@ Required fields are in **bold**.
 | `link_report` | (version 11) **id** (derived from the link and `server_report`), **link**, **kind**, **property**, unit, **server_report** (32 hex), **received_at**, **by** (the member whose device imported it), area, urgency (`emergency`, `soon`, `whenever`), **text** (what the sender wrote, cleaned, untrusted), name and contact (wrapped, sensitive), contact_pref (`text`, `call`, `email`, `link_only`), photos (attachment ids, `about` this report), done (a job update saying the work is done), **reply_secret** (wrapped, sensitive), status (`new`, `seen`, `scheduled`, `done`, `closed`), task, completion. Edited in place by the household; may be deleted (spam). |
 | `link_reply` | (version 11) **id**, **report**, **link**, **by**, **at**, status, text. A record: what was sent back to the sender stays sent. |
 | `inspection` | (version 11) **id**, **property**, unit, **kind** (`move_in`, `move_out`, `routine`), **date**, tenant, **rooms** `[{name, room, entries: [{label, condition (good, fair, poor, damaged, none), note, photos: [attachment ids]}]}]`, signatures `[{name, role, date}]`, notes, compare_to (an earlier inspection), **by**. Edited in place. |
+| `notify_channel` | (version 12) **id**, **person** (whose reminders), **service** (`ntfy`, `gotify`, `telegram`, `discord`, `slack`, `matrix`, `pushover`, `webhook`), **label**, no_details (`true`: "A Housewright job is due" only; left out when false), **sender** (the sending device's id, hex), **sender_since**, sealed (wrapped, always sensitive: the service's settings sealed to the sender with HPKE, `{recipient, enc, ct}`; no other device can open it), paused, **created_by**, **created_at**, test_asked, status (written by the sender only: `{device, last_sent, problem, problem_since, test: {asked, at, ok, words}}`). Edited in place; removable (D-343). |
 | `template_fields` | (version 3) **id** (a template id), **fields** (field definitions the household added to every thing made from that template) |
 
 `schedule` uses the same shapes as templates, plus two that only a real house
@@ -338,6 +339,10 @@ removes one, or adds a new kind bumps `version`.
   cannot apply the new kinds over sync, and clears the new fields when it
   saves a property or task: every device in a household should run this
   version before anyone makes a link.
+- **Version 12** (reminders to other apps, D-343) added the
+  `notify_channel` kind (storage schema 12). Version 1 to 11 files import
+  unchanged. A version 11 program refuses a version 12 file and cannot
+  apply `notify_channel` records over sync; nothing else changed.
 
 ## Changes from the 2026-11-29 security review
 

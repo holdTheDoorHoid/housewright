@@ -1,0 +1,208 @@
+//! Sending, on native builds (the bridge). The same client as sync
+//! (`ureq` with rustls), set up for this: ten seconds in all, no
+//! redirects, statuses as answers, at most [`ANSWER_MAX`] read back.
+
+use std::io::Read;
+use std::time::Duration;
+
+use crate::{ANSWER_MAX, Failure, Request, TIMEOUT_SECS, may_send_to};
+
+/// Send one request. `Ok(())` for any 2xx answer.
+pub fn send(req: &Request) -> Result<(), Failure> {
+    if !may_send_to(&req.url) {
+        return Err(Failure::NotAllowed);
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .user_agent("Housewright")
+        .build()
+        .into();
+    let mut b = ureq::http::Request::builder()
+        .method(req.method)
+        .uri(&req.url);
+    for (k, v) in &req.headers {
+        b = b.header(k.as_str(), v.as_str());
+    }
+    // Never say why in words from the client: its errors can repeat the
+    // address, and Telegram's address holds the bot token.
+    let request = b.body(req.body.clone()).map_err(|_| Failure::NotAllowed)?;
+    let res = agent.run(request).map_err(|e| match e {
+        ureq::Error::Timeout(_) => Failure::Timeout,
+        _ => Failure::Unreachable,
+    })?;
+    let status = res.status().as_u16();
+    // Read (and drop) a little of the answer so the connection ends cleanly.
+    let mut sink = Vec::new();
+    let _ = res
+        .into_body()
+        .into_reader()
+        .take(ANSWER_MAX as u64)
+        .read_to_end(&mut sink);
+    match status {
+        200..=299 => Ok(()),
+        300..=399 => Err(Failure::Redirect),
+        s => Err(Failure::Refused(s)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::msg;
+    use crate::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    /// What a local test server received.
+    pub struct Got {
+        pub head: String,
+        pub body: Vec<u8>,
+    }
+
+    /// A one-request HTTP server on 127.0.0.1 that answers `status`.
+    fn server(status: u16, extra: &'static str) -> (String, std::thread::JoinHandle<Got>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let mut s = s;
+            write!(
+                s,
+                "HTTP/1.1 {status} X\r\n{extra}Content-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            .unwrap();
+            Got { head, body }
+        });
+        (format!("http://127.0.0.1:{port}"), h)
+    }
+
+    #[test]
+    fn ntfy_on_a_local_server() {
+        let (url, h) = server(200, "");
+        let n = ntfy::Ntfy {
+            server: url,
+            topic: "house_jobs".into(),
+            token: Some("tk_0123456789".into()),
+        };
+        send(&n.request(&msg())).unwrap();
+        let got = h.join().unwrap();
+        assert!(got.head.starts_with("POST / HTTP/1.1"), "{}", got.head);
+        assert!(
+            got.head.contains("authorization: Bearer tk_0123456789")
+                || got.head.contains("Authorization: Bearer tk_0123456789"),
+            "{}",
+            got.head
+        );
+        let j: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
+        assert_eq!(j["topic"], "house_jobs");
+        assert_eq!(j["title"], "Test the smoke alarms");
+    }
+
+    #[test]
+    fn telegram_and_pushover_against_a_stand_in() {
+        let (url, h) = server(200, "");
+        let t = telegram::Telegram {
+            bot_token: "123456789:AAEabcdefghijklmnopqrstuvwxyz012345".into(),
+            chat_id: "42".into(),
+            api: Some(url),
+        };
+        send(&t.request(&msg())).unwrap();
+        let got = h.join().unwrap();
+        assert!(got.head.starts_with(
+            "POST /bot123456789:AAEabcdefghijklmnopqrstuvwxyz012345/sendMessage HTTP/1.1"
+        ));
+        let (url, h) = server(200, "");
+        let p = pushover::Pushover {
+            user_key: "u".repeat(30),
+            app_token: "a".repeat(30),
+            api: Some(url),
+        };
+        send(&p.request(&msg())).unwrap();
+        assert!(h.join().unwrap().head.starts_with("POST /1/messages.json"));
+    }
+
+    #[test]
+    fn matrix_gotify_and_webhook_on_a_local_server() {
+        let (url, h) = server(200, "");
+        let m = matrix::Matrix {
+            homeserver: url,
+            access_token: "syt_abcdefghijklmnopqrstuvwxyz".into(),
+            room_id: "!r:example.org".into(),
+        };
+        send(&m.request(&msg())).unwrap();
+        assert!(
+            h.join().unwrap().head.starts_with(
+                "PUT /_matrix/client/v3/rooms/%21r%3Aexample.org/send/m.room.message/hw"
+            )
+        );
+        let (url, h) = server(200, "");
+        let g = gotify::Gotify {
+            server: url,
+            token: "AbCdEf123456".into(),
+        };
+        send(&g.request(&msg())).unwrap();
+        let got = h.join().unwrap();
+        assert!(got.head.starts_with("POST /message"));
+        assert!(
+            got.head
+                .to_ascii_lowercase()
+                .contains("x-gotify-key: abcdef123456")
+        );
+        let (url, h) = server(204, "");
+        let w = webhook::Webhook {
+            url: format!("{url}/hook"),
+            token: None,
+        };
+        send(&w.request(&msg())).unwrap();
+        let got = h.join().unwrap();
+        let j: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
+        assert_eq!(j["source"], "housewright");
+    }
+
+    #[test]
+    fn refusals_redirects_and_addresses() {
+        let (url, h) = server(401, "");
+        let w = webhook::Webhook { url, token: None };
+        assert_eq!(send(&w.request(&msg())), Err(Failure::Refused(401)));
+        h.join().unwrap();
+        let (url, h) = server(302, "Location: https://elsewhere.example/\r\n");
+        let w = webhook::Webhook { url, token: None };
+        assert_eq!(send(&w.request(&msg())), Err(Failure::Redirect));
+        h.join().unwrap();
+        // Plain http to a public address is refused before connecting.
+        let w = webhook::Webhook {
+            url: "http://example.org/hook".into(),
+            token: None,
+        };
+        assert_eq!(send(&w.request(&msg())), Err(Failure::NotAllowed));
+        // Nothing listening: unreachable, in words without the address.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let w = webhook::Webhook {
+            url: format!("http://127.0.0.1:{port}/secret-path"),
+            token: None,
+        };
+        let e = send(&w.request(&msg())).unwrap_err();
+        assert_eq!(e, Failure::Unreachable);
+        assert!(!e.words(Service::Webhook).contains("secret-path"));
+    }
+}
