@@ -3525,13 +3525,13 @@ refused by name ("is marked private, so it cannot have a sticker anyone
 can scan"), and the sticker screen counts private things without naming
 them. A thing marked private, moved to another property or removed after
 printing is left out of every manifest this device sends, and at the next
-check (`links_check`, after each sync) is taken off the link and the
-manifest is sent again, so the page stops listing it; its sticker then
-opens the plain form. The page lists the sticker things' names to anyone
+check (`links_check`, after each sync) the manifest is sent again, so the
+page stops listing it (D-360); its sticker then opens the plain form. The page lists the sticker things' names to anyone
 holding the link or any sticker for it: the screen says so.
 
 **D-355 Which link, and when it stops (Proposed).** The sticker screen asks
-which report link (only working report links are offered), or makes one
+which report link (only working report links are offered; a tenant's
+own only after a warning, D-358), or makes one
 just for the stickers ("Stickers at 12 Oak Street", the property's rooms
 and the household's emergency contacts, a year), recommended so that
 stopping it never touches a tenant's own link. "Keep it working until a
@@ -3543,8 +3543,9 @@ works. Its link has been stopped or has expired. Please contact them
 another way, and let them know the sticker needs replacing.", and new
 stickers come from a new link. Putting things on a link sends its
 manifest again with the same expiry and a higher version. At most 200
-things per link. Commands: `report_stickers` (offline), 
-`prepare_report_stickers` (sends the manifest), and `label_sheet_pdf` with
+things per link. Commands: `report_stickers` (offline),
+`prepare_report_stickers` and `remove_report_stickers` (send the
+manifest), and `label_sheet_pdf` with
 `link_id` (offline; only things already on the link). Owners and members
 only: a sticker is the link.
 
@@ -3577,6 +3578,56 @@ once. The screen says this plainly where the stickers are printed. Older
 devices: one that extends or renews a sticker link drops its `things`
 (the stickers then open the plain form, still working), and one that
 edits a report drops its `item`, as with `task.unit` (D-326).
+
+**D-358 Stickers get their own link; a tenant's link only after a warning
+(Proposed; review of PR #50, M2).** Refines D-355. A link made on the
+sticker screen is marked as made for stickers (`share_link.stickers`, left
+out when false), and the screen chooses such a link first, else "A new
+link just for these stickers"; it never chooses a tenant's link by itself.
+Putting stickers on a link not made for them (a tenant's own) is refused
+until the person confirms (`confirm_shared`), after a warning in plain
+words: anyone who sees a sticker could use up that link's 10 reports a
+day, so its tenant could not report; stopping it stops the tenant's link
+and every sticker together; and a "until move-out" link stops its stickers
+at move-out.
+
+**D-359 A unit's link offers only that unit's things (Proposed; M1).**
+Refines D-353. On a link for one unit, only things in that unit's own
+rooms can have a sticker; shared rooms and other units' things need a link
+for the whole property (which is what the sticker screen makes). So a
+unit's page never lists other units' or shared things, and a report from
+a sticker is never filed under the wrong unit (the unit flows into the
+task and the alarm log, D-326, D-329).
+
+**D-360 The page is kept in step with the records (Proposed; M3, L4).**
+Refines D-354. Each sticker link keeps a digest of the thing list its page
+last received (`share_link.things_digest`, synced, left out when absent);
+at every check, when the list the page would get differs in any way (a
+rename, a room, a place marked private, a thing marked private), the
+manifest is sent again with the same expiry. A thing that is on this
+device and is now marked private, at another property or outside the
+link's unit is taken off the link; one not on this device (not synced yet,
+or removed) is only left out of the page, never taken off.
+
+**D-361 Taking a thing off a link (Proposed; M4).** "Take off this link"
+on the sticker screen removes a thing from the link's page
+(`remove_report_stickers`) and sends the manifest again; its printed
+sticker then opens the plain form. Unticking a thing only leaves it off
+the sheet being printed; the screen says that a thing put on the link
+stays there until taken off.
+
+**D-362 Smaller fixes from the review (Proposed).** L1: a report's thing
+is set only when that thing is still on this device and may still have a
+sticker, and the links are read again after renewals and sticker changes
+before what arrived is matched; a task title never names a thing marked
+private. L2: a task made from a sticker's report is in the thing's own
+room, unless the person chooses another. L3 (not changed): two devices
+that change one link at once (stickers on one, Extend on another) keep
+the later record; the page still gets a valid manifest, and the next check
+sends the thing list again if it differs (D-360). N2 (not changed): a long
+sync server address makes the code denser; the sheet already refuses
+labels too small for a readable code, and the screen recommends the 1½
+inch squares.
 
 ## Open questions for the owner
 

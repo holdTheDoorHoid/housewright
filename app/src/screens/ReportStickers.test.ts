@@ -33,6 +33,7 @@ const link = {
   active: true,
   needs_remaking: false,
   until_move_out: false,
+  stickers: true,
   expires: '2027-11-30T00:00:00Z',
   url: 'https://sync.example.net/l/#x',
 };
@@ -81,7 +82,11 @@ describe('report a problem stickers', () => {
     expect(screen.getByTestId('sticker-lifetime').textContent).toMatch(/Extend the link/);
     // Only report links are offered.
     const select = screen.getByLabelText('Which report link?') as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['Stickers at 12 Oak Street']);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      'Stickers at 12 Oak Street',
+      'A new link just for these stickers',
+    ]);
+    expect(screen.queryByTestId('shared-link-warning')).toBeNull();
     // The furnace is not on the link yet: choose it, then print.
     const boxes = preview.querySelectorAll('input[type=checkbox]');
     await fireEvent.click(boxes[1]);
@@ -91,6 +96,73 @@ describe('report a problem stickers', () => {
     expect(prep?.args).toEqual({ link_id: 'l1', item_ids: ['b'] });
     const pdf = fake.calls.find((c) => c.cmd === 'label_sheet_pdf');
     expect(pdf?.args).toMatchObject({ link_id: 'l1', item_ids: ['a', 'b'] });
+  });
+
+  it("warns before using a tenant's own link, and prefers a new one (M2)", async () => {
+    const tenants = { ...link, id: 't1', label: 'Tenants at 12 Oak Street', stickers: false, until_move_out: true };
+    const fake = new FakeBackend({
+      label_sheet: () => ({ presets, stickers: [{ ...sticker('a', 'Water heater', false), code: 'HW-AAAAA' }] }),
+      share_links: () => [tenants],
+      report_stickers: () => ({ link: tenants, presets, stickers: [sticker('a', 'Water heater', false)], private_left_out: 0 }),
+      prepare_report_stickers: () => ({ link: tenants, presets, stickers: [sticker('a', 'Water heater', true)], private_left_out: 0 }),
+      label_sheet_pdf: () => null,
+    });
+    useBackend(fake);
+    render(Labels);
+    await screen.findByTestId('sticker-preview');
+    await fireEvent.click(screen.getByTestId('mode-report'));
+    // Default: a new link just for stickers, not the tenant's.
+    expect(await screen.findByTestId('make-sticker-link')).toBeTruthy();
+    const select = screen.getByLabelText('Which report link?') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    await fireEvent.change(select, { target: { value: 't1' } });
+    const warn = await screen.findByTestId('shared-link-warning');
+    expect(warn.textContent).toMatch(/not made for stickers and stops by itself at move-out/);
+    const preview = await screen.findByTestId('report-sticker-preview');
+    await fireEvent.click(preview.querySelectorAll('input[type=checkbox]')[0]);
+    const make = screen.getByTestId('make-report-sheet-pdf') as HTMLButtonElement;
+    expect(make.disabled).toBe(true);
+    await fireEvent.click(screen.getByTestId('confirm-shared'));
+    expect(make.disabled).toBe(false);
+    await fireEvent.click(make);
+    await waitFor(() => expect(fake.calls.some((c) => c.cmd === 'prepare_report_stickers')).toBe(true));
+    expect(fake.calls.find((c) => c.cmd === 'prepare_report_stickers')?.args).toEqual({
+      link_id: 't1',
+      item_ids: ['a'],
+      confirm_shared: true,
+    });
+  });
+
+  it('takes a thing off the link (M4)', async () => {
+    const fake = new FakeBackend({
+      label_sheet: () => ({ presets, stickers: [{ ...sticker('a', 'Water heater', false), code: 'HW-AAAAA' }] }),
+      share_links: () => [link],
+      report_stickers: () => ({ link, presets, stickers: [sticker('a', 'Water heater', true)], private_left_out: 0 }),
+      remove_report_stickers: () => ({ link, presets, stickers: [sticker('a', 'Water heater', false)], private_left_out: 0 }),
+    });
+    useBackend(fake);
+    window.confirm = () => true;
+    render(Labels);
+    await screen.findByTestId('sticker-preview');
+    await fireEvent.click(screen.getByTestId('mode-report'));
+    await fireEvent.click(await screen.findByTestId('remove-sticker'));
+    await waitFor(() => expect(screen.queryByTestId('remove-sticker')).toBeNull());
+    expect(fake.calls.find((c) => c.cmd === 'remove_report_stickers')?.args).toEqual({ link_id: 'l1', item_ids: ['a'] });
+  });
+
+  it('shows report mode even when the household stickers cannot load (N4)', async () => {
+    useBackend(
+      new FakeBackend({
+        label_sheet: () => {
+          throw new Error('boom');
+        },
+        share_links: () => [link],
+        report_stickers: () => ({ link, presets, stickers: [sticker('a', 'Water heater', true)], private_left_out: 0 }),
+      }),
+    );
+    render(Labels);
+    await fireEvent.click(await screen.findByTestId('mode-report'));
+    expect(await screen.findByTestId('report-sticker-preview')).toBeTruthy();
   });
 
   it('offers to make a link just for stickers when there is none', async () => {

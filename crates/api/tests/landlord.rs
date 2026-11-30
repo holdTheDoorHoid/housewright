@@ -1820,7 +1820,7 @@ fn report_a_problem_stickers_from_sheet_to_task() {
     let link = call(
         &mut a,
         "create_report_link",
-        json!({"property_id": pid, "areas": ["Basement", "Kitchen"], "label": "Stickers"}),
+        json!({"property_id": pid, "areas": ["Basement", "Kitchen", "Hallway"], "label": "Stickers", "stickers": true}),
     );
     let lid = link["id"].as_str().unwrap().to_string();
     let plain_url = link["url"].as_str().unwrap().to_string();
@@ -1893,10 +1893,7 @@ fn report_a_problem_stickers_from_sheet_to_task() {
             .contains("water heater")
     );
     let other = things.iter().find(|t| t["h"] != hint).unwrap();
-    assert!(
-        other.get("area").is_none(),
-        "Hallway is not one of the link's areas"
-    );
+    assert_eq!(other["area"], "Hallway");
     assert!(!manifest.to_string().contains("Gun safe"));
 
     // The PDF prints; a link that is not a report link cannot.
@@ -1963,10 +1960,28 @@ fn report_a_problem_stickers_from_sheet_to_task() {
 
     // The smoke alarm is marked private after printing: the next check
     // takes it off the link and the page stops listing it.
+    let alarm_hint = things.iter().find(|t| t["h"] != hint).unwrap()["h"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut it: housewright_core::model::Item = a.store().fetch(&alarm_id).unwrap();
     it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
     a.store_mut().put(&it).unwrap();
-    call(&mut a, "links_check", Value::Null);
+    // L1: a report already sent from its sticker is not filed under it.
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "Beeping", "thing": alarm_hint}),
+    );
+    assert_eq!(st, 201);
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 1);
+    let beeping = call(&mut a, "reports", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["text"] == "Beeping")
+        .unwrap()
+        .clone();
+    assert!(beeping["item_id"].is_null(), "{beeping}");
     let (_, manifest) = Tenant::open(&plain_url);
     assert_eq!(
         manifest["things"].as_array().unwrap().len(),
@@ -1991,5 +2006,159 @@ fn a_link_without_stickers_has_no_things_in_its_manifest() {
     init(&mut a);
     let (_t, manifest) = link_setup(&mut a, &url);
     assert!(manifest.get("things").is_none(), "{manifest}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review of PR #50: M1 (a unit's link offers only that unit's things),
+/// M2 (a tenant's own link needs a confirmation), M3 (any change to what
+/// the page lists is sent again), M4 (a thing can be taken off a link),
+/// L2 (the task takes the thing's own room).
+#[test]
+fn sticker_links_respect_units_tenants_changes_and_removal() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (pid, b2, _a1) = building(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let items = call(&mut a, "items", Value::Null);
+    let id_of = |room: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["room_name"] == room)
+            .unwrap_or_else(|| panic!("{room}: {items}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (kitchen_alarm, boiler) = (id_of("Kitchen"), id_of("Boiler room"));
+
+    // M1: 2B's sticker link lists only 2B's own things.
+    let l2b = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "unit_id": b2, "stickers": true, "areas": ["Kitchen", "Hallway", "Boiler room"]}),
+    );
+    let lid = l2b["id"].as_str().unwrap().to_string();
+    assert_eq!(l2b["stickers"], true);
+    let sheet = call(&mut a, "report_stickers", json!({"link_id": lid}));
+    let listed: Vec<&str> = sheet["stickers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["item_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed.len(), 2, "{sheet}");
+    assert!(
+        !listed.contains(&boiler.as_str()),
+        "the shared boiler is not 2B's"
+    );
+    let e = a
+        .call(
+            "prepare_report_stickers",
+            json!({"link_id": lid, "item_ids": [boiler]}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("unit"), "{}", e.message);
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [kitchen_alarm]}),
+    );
+    let (mut tenant, m) = Tenant::open(l2b["url"].as_str().unwrap());
+    assert_eq!(m["things"].as_array().unwrap().len(), 1);
+
+    // M3: a rename and a place marked private reach the page at the next
+    // check, though no thing was added or taken off.
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.name = "Kitchen smoke detector".into();
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert_eq!(m["things"][0]["name"], "Kitchen smoke detector");
+    assert_eq!(m["things"][0]["area"], "Kitchen");
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.location_note = Some(housewright_core::model::Flagged::sensitive(
+        "behind the panel".to_string(),
+    ));
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    let (v1, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert!(m["things"][0].get("area").is_none(), "{m}");
+    // Nothing changed: nothing is sent again.
+    call(&mut a, "links_check", Value::Null);
+    assert_eq!(tenant.manifest().0, v1);
+
+    // L2: a report from the sticker that picked another room still makes
+    // a task in the thing's own room.
+    let hint = m["things"][0]["h"].as_str().unwrap().to_string();
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "area": "Hallway", "text": "Chirping", "thing": hint}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let rep = call(&mut a, "reports", json!({}))[0].clone();
+    assert_eq!(rep["item_id"], kitchen_alarm.as_str());
+    let owner = call(&mut a, "members", Value::Null)[0]["id"].clone();
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": rep["id"], "owner_id": owner}),
+    );
+    let t = call(&mut a, "task", json!({"id": d["task_id"]}));
+    assert_eq!(t["card"]["room_name"], "Kitchen", "{t}");
+    assert_eq!(t["card"]["unit_name"], "2B");
+
+    // M4: taken off the link, the page no longer lists it.
+    let out = call(
+        &mut a,
+        "remove_report_stickers",
+        json!({"link_id": lid, "item_ids": [kitchen_alarm]}),
+    );
+    assert!(
+        out["stickers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["on_link"] == false)
+    );
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert!(m.get("things").is_none(), "{m}");
+
+    // M2: a tenant's own link (not made for stickers) needs a confirmation.
+    let tenants = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Boiler room"]}),
+    );
+    assert_eq!(tenants["stickers"], false);
+    let e = a
+        .call(
+            "prepare_report_stickers",
+            json!({"link_id": tenants["id"], "item_ids": [boiler]}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "confirm_shared");
+    let ok = call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": tenants["id"], "item_ids": [boiler], "confirm_shared": true}),
+    );
+    assert!(
+        ok["stickers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["item_id"] == boiler.as_str() && s["on_link"] == true)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

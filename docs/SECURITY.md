@@ -1384,6 +1384,15 @@ household device, and otherwise ignored. Stickers are got ready only when
 the sync server serves a genuine page release that reads them (release 3
 or newer, `STICKER_PAGE_RELEASE`); an older or unknown page would open them
 as an error.
+Stickers get a link of their own by default (D-358): a sticker on a tenant's
+own link would let anyone who sees it use up that tenant's daily reports, and
+stopping it would stop the tenant's link too, so the screen warns and asks
+before allowing it. On a link for one unit only that unit's own things can have
+a sticker (D-359), so a unit's page never names other units' things and reports
+are never filed under the wrong unit. Whatever the page lists is re-sent at the
+next check whenever it would differ (a rename, a place marked private; D-360),
+and a thing can be taken off a link (D-361). An incoming hint names a thing on
+the report only if that thing may still have a sticker (D-362).
 
 #### Design for a reviewer
 

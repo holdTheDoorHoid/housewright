@@ -135,6 +135,16 @@ pub struct ShareLink {
     /// was made has come. Left out of files when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_move_out: bool,
+    /// Made on the sticker screen, for "Report a problem" stickers only
+    /// (D-358): putting stickers on any other report link (a tenant's own)
+    /// needs a confirmation. Left out of files when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stickers: bool,
+    /// A digest of the sticker things this link's page last received
+    /// (D-360): any difference (a rename, a room, a place marked private)
+    /// sends the manifest again. Left out of files when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub things_digest: Option<String>,
 }
 entity!(ShareLink, ShareLink);
 

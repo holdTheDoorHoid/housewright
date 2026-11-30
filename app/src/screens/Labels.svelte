@@ -25,6 +25,7 @@
   let reportError = $state<string | null>(null);
   let makingLink = $state(false);
   let untilMoveOut = $state(false);
+  let confirmShared = $state(false);
 
   let stickers = $state<Sticker[]>([]);
   let presets = $state<{ key: string; label: string; layout: SheetLayout }[]>([]);
@@ -74,17 +75,18 @@
     }
   }
 
+  // Links made on this screen for stickers come first; a tenant's own link
+  // can be chosen, but only after a warning (D-358). The list is read again
+  // each time, so a link stopped elsewhere is not offered (review N3).
   async function chooseReport() {
     mode = 'report';
     reportError = null;
-    if (reportLinks !== null) return;
     try {
       const all = await call('share_links');
-      reportLinks = all.filter((l) => l.kind === 'report' && l.active && !l.needs_remaking);
-      if (reportLinks.length) {
-        linkId = reportLinks[0].id;
-        await loadLink();
-      }
+      const usable = all.filter((l) => l.kind === 'report' && l.active && !l.needs_remaking);
+      reportLinks = [...usable.filter((l) => l.stickers), ...usable.filter((l) => !l.stickers)];
+      if (!reportLinks.some((l) => l.id === linkId)) linkId = reportLinks.find((l) => l.stickers)?.id ?? '';
+      await loadLink();
     } catch (e) {
       reportError = errorText(e);
     }
@@ -94,6 +96,7 @@
     reportError = null;
     reportStickers = [];
     currentLink = null;
+    confirmShared = false;
     if (!linkId) return;
     try {
       const r = await call('report_stickers', { link_id: linkId });
@@ -108,7 +111,7 @@
   }
 
   // A new report link just for stickers, so stopping it never touches a
-  // tenant's own link (D-354).
+  // tenant's own link (D-355, D-358).
   async function makeStickerLink() {
     makingLink = true;
     reportError = null;
@@ -126,6 +129,7 @@
         areas: opts.areas,
         emergency: opts.emergency.filter((e) => e.from === 'Emergency contact').map((e) => [e.label, e.phone] as [string, string]),
         until_move_out: untilMoveOut || undefined,
+        stickers: true,
       });
       reportLinks = [made, ...(reportLinks ?? [])];
       linkId = made.id;
@@ -141,6 +145,21 @@
     reportChosen = reportChosen.includes(id) ? reportChosen.filter((x) => x !== id) : [...reportChosen, id];
   }
 
+  // Take a thing off the link's page (D-361): its printed sticker then
+  // opens the plain form.
+  async function removeSticker(s: ReportSticker) {
+    if (!confirm(`Take "${s.name}" off this link? Its printed sticker will then open the plain report form, without the thing chosen.`)) return;
+    try {
+      const r = await call('remove_report_stickers', { link_id: linkId, item_ids: [s.item_id] });
+      reportStickers = r.stickers;
+      reportChosen = reportChosen.filter((x) => x !== s.item_id);
+    } catch (e) {
+      toast({ text: errorText(e) });
+    }
+  }
+
+  const needsConfirm = $derived(!!currentLink && !currentLink.stickers);
+
   async function makeReport() {
     if (!layout || !linkId) return;
     busy = true;
@@ -149,7 +168,11 @@
       // them), then the sheet is made on this device.
       const missing = reportChosen.filter((id) => !reportStickers.find((s) => s.item_id === id)?.on_link);
       if (missing.length) {
-        const r = await call('prepare_report_stickers', { link_id: linkId, item_ids: missing });
+        const r = await call('prepare_report_stickers', {
+          link_id: linkId,
+          item_ids: missing,
+          confirm_shared: needsConfirm && confirmShared ? true : undefined,
+        });
         reportStickers = r.stickers;
       }
       await openFile(
@@ -192,27 +215,46 @@
       </p>
       {#if reportError}<p role="alert">{reportError}</p>{/if}
       {#if reportLinks !== null}
-        {#if reportLinks.length}
-          <label for="sticker-link">Which report link?</label>
-          <select id="sticker-link" bind:value={linkId} onchange={loadLink}>
-            {#each reportLinks as l (l.id)}<option value={l.id}>{l.label}{l.unit_name ? ` (${l.unit_name})` : ''}</option>{/each}
-          </select>
-          <p class="small muted">Reports from these stickers arrive like any report through this link.</p>
+        <label for="sticker-link">Which report link?</label>
+        <select id="sticker-link" bind:value={linkId} onchange={loadLink}>
+          {#each reportLinks as l (l.id)}
+            <option value={l.id}>{l.label}{l.unit_name ? ` (${l.unit_name})` : ''}{l.stickers ? '' : ' (not made for stickers)'}</option>
+          {/each}
+          <option value="">A new link just for these stickers</option>
+        </select>
+        {#if !linkId}
+          <div class="card newlink">
+            <p class="small">
+              Best: a link only for stickers. Stopping it then never touches a tenant's own link, and visitors cannot use
+              up a tenant's daily reports.
+            </p>
+            <label class="check"><input type="checkbox" bind:checked={untilMoveOut} /> Keep it working until a move-out is recorded</label>
+            <p class="small muted">
+              {untilMoveOut
+                ? 'Your devices renew it each year while you use Housewright; it stops on the day of a move-out inspection, or when you press Stop.'
+                : 'It works for a year. Extend it from Report and job links before then, and the same stickers keep working.'}
+            </p>
+            <button onclick={makeStickerLink} disabled={makingLink} data-testid="make-sticker-link">
+              {makingLink ? 'Making the link…' : 'Make the link'}
+            </button>
+          </div>
         {:else}
-          <p class="small">These stickers need a report link. Make one just for them, so you can stop it without touching anyone else's link.</p>
-        {/if}
-        <details class="newlink" open={!reportLinks.length}>
-          <summary>Make a new link for these stickers</summary>
-          <label class="check"><input type="checkbox" bind:checked={untilMoveOut} /> Keep it working until a move-out is recorded</label>
           <p class="small muted">
-            {untilMoveOut
-              ? 'Your devices renew it each year while you use Housewright; it stops on the day of a move-out inspection, or when you press Stop.'
-              : 'It works for a year. Extend it from Report and job links before then, and the same stickers keep working.'}
+            Reports from these stickers arrive like any report through this link{currentLink?.unit_name
+              ? `, for ${currentLink.unit_name}. Only things in ${currentLink.unit_name}'s own rooms can have a sticker on it; use a link for the whole property for shared things`
+              : ''}.
           </p>
-          <button onclick={makeStickerLink} disabled={makingLink} data-testid="make-sticker-link">
-            {makingLink ? 'Making the link…' : 'Make the link'}
-          </button>
-        </details>
+        {/if}
+        {#if needsConfirm}
+          <div class="card notice small" data-testid="shared-link-warning">
+            <p>
+              This link was not made for stickers{currentLink?.until_move_out ? ' and stops by itself at move-out' : ''}.
+              Anyone who sees a sticker could use up its 10 reports a day, so its tenant could not report, and stopping it
+              stops the tenant's link and every sticker together.
+            </p>
+            <label class="check"><input type="checkbox" bind:checked={confirmShared} data-testid="confirm-shared" /> Use it for stickers anyway</label>
+          </div>
+        {/if}
       {/if}
       {#if currentLink}
         <p class="small" data-testid="sticker-lifetime">
@@ -229,10 +271,12 @@
       with its next job and a Done button. The code under it can be typed instead.
     </p>
   {/if}
-  {#if error}
+  {#if mode === 'app' && error}
     <p role="alert">{error}</p>
-  {:else if stickers.length === 0}
+  {:else if mode === 'app' && stickers.length === 0}
     <p class="muted">Add some things first.</p>
+  {:else if mode === 'report' && !currentLink}
+    <!-- Choose or make a link above first. -->
   {:else}
     <label for="sheet">Sticker sheet</label>
     <select id="sheet" bind:value={preset} onchange={() => preset === 'custom' && !custom && useCustom()}>
@@ -270,7 +314,11 @@
           <button class="quiet" onclick={() => (reportChosen = reportStickers.map((s) => s.item_id))}>All</button>
           <button class="quiet" onclick={() => (reportChosen = [])}>None</button>
         </p>
-        <p class="small muted">The page lists the things you print stickers for by name, to anyone who has the link.</p>
+        {#if reportStickers.length === 0}<p class="muted">No things here can have a sticker on this link yet.</p>{/if}
+        <p class="small muted">
+          A ticked thing goes on the link's page when you make the sheet, and stays there, listed by name to anyone who
+          has the link or a sticker, until you take it off this link.
+        </p>
         <ul class="preview" data-testid="report-sticker-preview">
           {#each reportStickers as s (s.item_id)}
             <li class:off={!reportChosen.includes(s.item_id)} data-url={s.url}>
@@ -282,14 +330,18 @@
                   <strong>{s.code}</strong>
                   <span class="small">{s.name}</span>
                   {#if s.room_name}<span class="small muted">{s.room_name}</span>{/if}
+                  {#if s.on_link}<span class="small muted">On this link's page</span>{/if}
                 </span>
               </label>
+              {#if s.on_link}
+                <button class="quiet small" onclick={() => removeSticker(s)} data-testid="remove-sticker">Take off this link</button>
+              {/if}
             </li>
           {/each}
         </ul>
         <p class="small muted">These codes hold a whole web address, so they are denser: the 1½ inch squares scan most easily.</p>
         <p class="actions">
-          <button class="primary" onclick={makeReport} disabled={busy || reportChosen.length === 0 || !layout} data-testid="make-report-sheet-pdf">
+          <button class="primary" onclick={makeReport} disabled={busy || reportChosen.length === 0 || !layout || (needsConfirm && !confirmShared)} data-testid="make-report-sheet-pdf">
             {busy ? 'Making the sheet…' : 'Make the sticker sheet (PDF)'}
           </button>
         </p>

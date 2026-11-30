@@ -262,6 +262,7 @@ pub const COMMANDS: &[&str] = &[
     "alarm_log",
     "report_stickers",
     "prepare_report_stickers",
+    "remove_report_stickers",
 ];
 
 /// The bundled template library, parsed once.

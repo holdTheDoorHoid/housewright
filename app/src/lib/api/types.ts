@@ -1249,6 +1249,8 @@ export interface Commands {
       days?: number;
       /** Lasts while the tenant lives there (D-328). */
       until_move_out?: boolean;
+      /** Made for "Report a problem" stickers (D-358). */
+      stickers?: boolean;
     },
     LinkInfo,
   ];
@@ -1296,7 +1298,9 @@ export interface Commands {
   /** "Report a problem" stickers for one report link (D-352); offline. */
   report_stickers: [{ link_id: string }, ReportStickers];
   /** Put things on a link's stickers and send its page again (D-352). */
-  prepare_report_stickers: [{ link_id: string; item_ids: string[] }, ReportStickers];
+  prepare_report_stickers: [{ link_id: string; item_ids: string[]; confirm_shared?: boolean }, ReportStickers];
+  /** Take things off a link's stickers and send its page again (D-361). */
+  remove_report_stickers: [{ link_id: string; item_ids: string[] }, ReportStickers];
 }
 
 export interface ReportSticker extends Sticker {
@@ -1787,6 +1791,8 @@ export interface LinkInfo {
   open_reports: number;
   /** Lasts until move-out: renewed by the household, ended by a move-out inspection (D-328). */
   until_move_out?: boolean;
+  /** Made for "Report a problem" stickers (D-358). */
+  stickers?: boolean;
   shares: {
     title: string;
     areas?: string[];
@@ -2213,6 +2219,7 @@ export const COMMANDS: Command[] = [
   'alarm_log',
   'report_stickers',
   'prepare_report_stickers',
+  'remove_report_stickers',
 ];
 
 // -- Housewright hosting (Phase 11) -------------------------------------------
