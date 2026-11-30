@@ -157,34 +157,52 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
             tasks.push((t["id"].as_str().unwrap().to_string(), title));
         }
     }
-    assert!(tasks.len() > MAX_PER_DAY + 1, "{}", tasks.len());
+    assert!(tasks.len() > MAX_PER_DAY + 4, "{}", tasks.len());
     // Quiet from 09:30 to 10:00 (reminders come at 09:00).
     call(
         &mut a,
         "set_reminder_prefs",
         json!({"prefs": {"quiet_hours": {"start": "09:30", "end": "10:00"}}}),
     );
-    // Every job moved to day D (one reminder each, at 09:00), but one to
-    // D + 3; nothing else is due before then.
+    // Days with reminders at 09:00, none of them a Sunday (the weekly list
+    // comes on Sundays): D (most jobs), D + 1 (one job), and two days in a
+    // row later, D2 and D3 (one job each). Nothing else is due before.
     let tz = TimeZone::get("America/New_York").unwrap();
     let today = tz.to_datetime(jiff::Timestamp::now()).date();
-    let d = today.checked_add(jiff::Span::new().days(10)).unwrap();
-    // D + 3 or 4, not a Sunday (the weekly list comes on Sundays).
-    let mut d2 = today.checked_add(jiff::Span::new().days(13)).unwrap();
-    if d2.weekday() == jiff::civil::Weekday::Sunday {
-        d2 = d2.tomorrow().unwrap();
+    let add = |d: Date, n: i64| d.checked_add(jiff::Span::new().days(n)).unwrap();
+    let sunday = |d: Date| d.weekday() == jiff::civil::Weekday::Sunday;
+    let mut d = add(today, 10);
+    while sunday(d) || sunday(add(d, 1)) {
+        d = add(d, 1);
     }
-    let (late_id, late_title) = tasks
-        .iter()
-        .find(|(_, t)| !private_titles.contains(t))
-        .cloned()
-        .unwrap();
+    let d1 = add(d, 1);
+    let mut d2 = add(d, 3);
+    while sunday(d2) || sunday(add(d2, 1)) {
+        d2 = add(d2, 1);
+    }
+    let d3 = add(d2, 1);
+    // Every job to D first; then three that the plan reminds about (not
+    // the ones that wait for a sensor or a meter) to the other days.
     for (id, _) in &tasks {
-        let until = if *id == late_id { d2 } else { d };
+        call(&mut a, "snooze", json!({"id": id, "until": d.to_string()}));
+    }
+    let planned: Vec<String> = call(&mut a, "reminder_plan", json!({"horizon_days": 40}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["task_id"].as_str().unwrap().to_string())
+        .collect();
+    let ordinary: Vec<(String, String)> = tasks
+        .iter()
+        .filter(|(id, t)| !private_titles.contains(t) && planned.contains(id))
+        .cloned()
+        .collect();
+    let (late_id, late_title) = ordinary[0].clone();
+    for (id, day) in [(&late_id, d2), (&ordinary[1].0, d1), (&ordinary[2].0, d3)] {
         call(
             &mut a,
             "snooze",
-            json!({"id": id, "until": until.to_string()}),
+            json!({"id": id, "until": day.to_string()}),
         );
     }
 
@@ -287,7 +305,14 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
     clock.set(ny_ms(d, 8, 0));
     assert!(catch(b.api(), |_| Ok(())).is_empty());
     clock.set(ny_ms(d, 9, 1));
-    let got = catch(b.api(), |_| Ok(()));
+    // The webhook refuses every one (a bad token): given up, not retried.
+    let got = catch(b.api(), |o| {
+        if o.service == Service::Webhook {
+            Err(Failure::Refused(401))
+        } else {
+            Ok(())
+        }
+    });
     let on_full: Vec<&Caught> = got.iter().filter(|c| c.channel == full_id).collect();
     let on_plain: Vec<&Caught> = got.iter().filter(|c| c.channel == plain_id).collect();
     assert_eq!(on_full.len(), MAX_PER_DAY, "{got:?}");
@@ -312,6 +337,7 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
         }
     }
     assert!(named > 0);
+    let mut keys = std::collections::BTreeSet::new();
     for c in &on_plain {
         assert_eq!(c.body["kind"], "rescheduled");
         assert_eq!(c.body["title"], "Housewright");
@@ -319,7 +345,15 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
             c.body["message"],
             "A Housewright job is due. Open Housewright to see it."
         );
+        // The id sent out names no job (review LOW 4).
+        let key = c.body["key"].as_str().unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(!tasks.iter().any(|(id, _)| key.contains(id.as_str())));
+        keys.insert(key.to_string());
     }
+    assert_eq!(keys.len(), MAX_PER_DAY);
+    let st = channel(&mut b, &plain_id).status.unwrap();
+    assert!(st.problem.unwrap().contains("token"));
     // No repeats, and the rest stay capped.
     clock.set(ny_ms(d, 9, 2));
     assert!(catch(b.api(), |_| Ok(())).is_empty());
@@ -329,8 +363,18 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
     clock.set(ny_ms(d, 9, 3));
     assert!(catch(b.api(), |_| Ok(())).is_empty());
 
-    // Day D + 3: the one job left. Looked at before 09:00; at 09:45 it is
-    // quiet hours, so it waits; at 10:05 it goes.
+    // Day D + 1, 23 hours and 59 minutes later: one more job. The ntfy
+    // channel sent 12 in the last 24 hours, so it is capped; the webhook
+    // sent none (all were refused), so it still sends (review MEDIUM 1).
+    clock.set(ny_ms(d1, 9, 0) + 30_000);
+    let got = catch(b.api(), |_| Ok(()));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].channel, plain_id);
+    let st = channel(&mut b, &plain_id).status.unwrap();
+    assert!(st.problem.is_none());
+
+    // Day D2: one job. Looked at before 09:00; at 09:45 it is quiet hours,
+    // so it waits; at 10:05 it goes.
     clock.set(ny_ms(d2, 8, 59));
     assert!(catch(b.api(), |_| Ok(())).is_empty());
     clock.set(ny_ms(d2, 9, 45));
@@ -363,6 +407,23 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
     clock.set(ny_ms(d2, 10, 7));
     assert!(catch(b.api(), |_| Ok(())).is_empty());
 
+    // Day D3: the ntfy channel is paused over 09:00. Unpaused at 09:02,
+    // the reminder it was paused over does not come out (review MEDIUM 2).
+    clock.set(ny_ms(d3, 8, 0));
+    assert!(catch(b.api(), |_| Ok(())).is_empty());
+    let mut c = channel(&mut b, &full_id);
+    c.paused = true;
+    b.api().store_mut().put(&c).unwrap();
+    clock.set(ny_ms(d3, 9, 1));
+    let got = catch(b.api(), |_| Ok(()));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].channel, plain_id);
+    let mut c = channel(&mut b, &full_id);
+    c.paused = false;
+    b.api().store_mut().put(&c).unwrap();
+    clock.set(ny_ms(d3, 9, 2));
+    assert!(catch(b.api(), |_| Ok(())).is_empty());
+
     // Paused: nothing at all, not even a test.
     let mut c = channel(&mut b, &full_id);
     c.paused = true;
@@ -372,4 +433,245 @@ fn only_the_bridge_sends_once_quietly_capped_and_privately() {
 
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(bdir);
+}
+
+/// One channel's view in the owner's overview.
+fn view(a: &mut Api, id: &str) -> Value {
+    call(a, "notify_channels", Value::Null)["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn ask_test(a: &mut Api, id: &str) {
+    call(a, "notify_test", json!({"id": id}));
+}
+
+fn tests_sent(b: &mut Bridge, clock: &ManualClock) -> Vec<String> {
+    clock.advance(61_000);
+    catch(b.api(), |_| Ok(()))
+        .into_iter()
+        .filter(|c| c.test)
+        .map(|c| c.channel)
+        .collect()
+}
+
+#[test]
+fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devices() {
+    use housewright_core::model::{Member, MemberKind, Role};
+    use housewright_notify::Settings;
+
+    let (url, dir) = server();
+    let new_api = || {
+        let mut x = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+        x.set_transport(Box::new(UreqTransport::default()));
+        x
+    };
+    // Ana, the owner, with sync.
+    let mut a = new_api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's phone"}),
+    );
+    // Carla has no device of her own: the owner sets up her channel.
+    let carla = Member {
+        id: housewright_core::ids::MemberId::new(),
+        name: "Carla".into(),
+        role: Role::Member,
+        kind: MemberKind::Person,
+        contact: None,
+        reminders: None,
+        helper: false,
+    };
+    a.store_mut().put(&carla).unwrap();
+    // Ben joins as a member with his phone.
+    let inv = call(
+        &mut a,
+        "sync_invite",
+        json!({"who": "person", "name": "Ben", "role": "member"}),
+    );
+    let mut ben = new_api();
+    call(
+        &mut ben,
+        "sync_join",
+        json!({"code": inv["qr_text"], "device_name": "Ben's phone"}),
+    );
+    call(&mut a, "sync_invite_poll", Value::Null);
+    call(&mut ben, "sync_join_poll", Value::Null);
+    call(&mut ben, "sync_join_confirm", json!({"matches": true}));
+    call(&mut a, "sync_invite_confirm", json!({"matches": true}));
+    assert_eq!(
+        call(&mut ben, "sync_join_poll", Value::Null)["state"],
+        "done"
+    );
+    // The bridge, with a clock of its own (a test at most once a minute).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = ManualClock::new(now - 4 * 60_000);
+    let mut b = Bridge::in_memory(Some(Box::new(clock.clone()))).unwrap();
+    pair(&mut a, &mut b);
+    call(&mut ben, "sync_now", Value::Null);
+    let sender = call(&mut a, "notify_channels", Value::Null)["senders"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ntfy =
+        |topic: &str| json!({"service": "ntfy", "server": "http://127.0.0.1:9", "topic": topic});
+
+    // Ana's own, Carla's (made by the owner), Ben's own (from his phone).
+    let ana_ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Ana", "sender": sender, "settings": ntfy("ana_topic")}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let carla_ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Carla", "person": carla.id.to_string(), "sender": sender,
+               "settings": ntfy("carla_topic")}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        view(&mut a, &carla_ch)["set_up_by"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ana")
+    );
+    // Ben may not make one for Ana through the app.
+    assert!(
+        ben.call(
+            "notify_save",
+            json!({"label": "x", "person": a.store().author().unwrap().to_string(),
+                   "sender": sender, "settings": ntfy("ben_topic")})
+        )
+        .is_err()
+    );
+    let ben_ch = call(
+        &mut ben,
+        "notify_save",
+        json!({"label": "Ben", "sender": sender, "settings": ntfy("ben_topic")}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(&mut ben, "notify_test", json!({"id": ben_ch}));
+    ask_test(&mut a, &ana_ch);
+    ask_test(&mut a, &carla_ch);
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    let mut sent = tests_sent(&mut b, &clock);
+    sent.sort();
+    let mut want = vec![ana_ch.clone(), carla_ch.clone(), ben_ch.clone()];
+    want.sort();
+    assert_eq!(sent, want);
+
+    // Ben's device, going round the app: reseals Ana's channel to his own
+    // webhook, and makes a new one for Ana. Sync takes both, but the
+    // bridge sends neither (review HIGH 1).
+    let mut stolen: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    let evil =
+        Settings::parse(json!({"service": "webhook", "url": "http://127.0.0.1:9/evil"})).unwrap();
+    ben.seal_channel(&mut stolen, evil.clone()).unwrap();
+    stolen.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&stolen).unwrap();
+    let mut forged = stolen.clone();
+    forged.id = housewright_core::ids::NotifyChannelId::new();
+    forged.service = String::new();
+    ben.seal_channel(&mut forged, evil).unwrap();
+    ben.store_mut().put(&forged).unwrap();
+    // Pointing his own channel at Ana does not open either.
+    let mut moved: NotifyChannel = ben.store().fetch(&ben_ch).unwrap();
+    moved.person = stolen.person;
+    moved.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&moved).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    for id in [&ana_ch, &forged.id.to_string()] {
+        let st = channel(&mut b, id).status.unwrap();
+        assert!(st.problem.unwrap().contains("may not send"), "{id}");
+    }
+    let st = channel(&mut b, &ben_ch).status.unwrap();
+    assert!(st.problem.unwrap().contains("cannot open"));
+    // Ben also writes a cheerful status on the forged channel; the owner's
+    // app does not believe a status the bridge did not write (LOW 7).
+    b.sync_quietly();
+    call(&mut ben, "sync_now", Value::Null);
+    let mut cheer: NotifyChannel = ben.store().fetch(&forged.id.to_string()).unwrap();
+    let mut s = cheer.status.clone().unwrap();
+    s.problem = None;
+    cheer.status = Some(s);
+    ben.store_mut().put(&cheer).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    assert!(view(&mut a, &forged.id.to_string())["status"].is_null());
+    assert!(view(&mut a, &ana_ch)["status"]["problem"].is_string());
+
+    // Ana sets hers up again: it works again.
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "settings": ntfy("ana_topic")}),
+    );
+    ask_test(&mut a, &ana_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert_eq!(tests_sent(&mut b, &clock), vec![ana_ch.clone()]);
+
+    // Ben fixes his own back, then his phone is removed from the
+    // household: his channel stops by itself; Carla's (made by the
+    // owner) goes on.
+    let mut back: NotifyChannel = ben.store().fetch(&ben_ch).unwrap();
+    back.person = ben.store().author().unwrap();
+    ben.store_mut().put(&back).unwrap();
+    call(
+        &mut ben,
+        "notify_save",
+        json!({"id": ben_ch, "label": "Ben", "sender": sender, "settings": ntfy("ben_topic")}),
+    );
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    let fixed: NotifyChannel = b.api().store().fetch(&ben_ch).unwrap();
+    assert_ne!(fixed.person, stolen.person, "the person is Ben's again");
+    let devices = call(&mut a, "sync_devices", Value::Null);
+    let bens = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "Ben's phone")
+        .unwrap()["id"]
+        .clone();
+    call(&mut a, "sync_remove_device", json!({"id": bens}));
+    ask_test(&mut a, &ben_ch);
+    ask_test(&mut a, &carla_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert_eq!(tests_sent(&mut b, &clock), vec![carla_ch.clone()]);
+    let st = channel(&mut b, &ben_ch).status.unwrap();
+    assert!(st.problem.unwrap().contains("no longer in the household"));
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(
+        view(&mut a, &ben_ch)["set_up_by"],
+        "a device no longer in the household"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
 }

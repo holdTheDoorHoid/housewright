@@ -12,13 +12,19 @@ pub fn send(req: &Request) -> Result<(), Failure> {
     if !may_send_to(&req.url) {
         return Err(Failure::NotAllowed);
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    // ureq takes a proxy from HTTP(S)_PROXY by default. Plain http goes
+    // only to this home network, so never through a proxy, which would
+    // carry the token and the reminder off it unprotected.
+    let plain = req.url.starts_with("http://");
+    let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent("Housewright")
-        .build()
-        .into();
+        .user_agent("Housewright");
+    if plain {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
     let mut b = ureq::http::Request::builder()
         .method(req.method)
         .uri(&req.url);
@@ -102,7 +108,7 @@ mod tests {
             topic: "house_jobs".into(),
             token: Some("tk_0123456789".into()),
         };
-        send(&n.request(&msg())).unwrap();
+        send(&n.request(&msg()).unwrap()).unwrap();
         let got = h.join().unwrap();
         assert!(got.head.starts_with("POST / HTTP/1.1"), "{}", got.head);
         assert!(
@@ -124,7 +130,7 @@ mod tests {
             chat_id: "42".into(),
             api: Some(url),
         };
-        send(&t.request(&msg())).unwrap();
+        send(&t.request(&msg()).unwrap()).unwrap();
         let got = h.join().unwrap();
         assert!(got.head.starts_with(
             "POST /bot123456789:AAEabcdefghijklmnopqrstuvwxyz012345/sendMessage HTTP/1.1"
@@ -135,7 +141,7 @@ mod tests {
             app_token: "a".repeat(30),
             api: Some(url),
         };
-        send(&p.request(&msg())).unwrap();
+        send(&p.request(&msg()).unwrap()).unwrap();
         assert!(h.join().unwrap().head.starts_with("POST /1/messages.json"));
     }
 
@@ -147,7 +153,7 @@ mod tests {
             access_token: "syt_abcdefghijklmnopqrstuvwxyz".into(),
             room_id: "!r:example.org".into(),
         };
-        send(&m.request(&msg())).unwrap();
+        send(&m.request(&msg()).unwrap()).unwrap();
         assert!(
             h.join().unwrap().head.starts_with(
                 "PUT /_matrix/client/v3/rooms/%21r%3Aexample.org/send/m.room.message/hw"
@@ -158,7 +164,7 @@ mod tests {
             server: url,
             token: "AbCdEf123456".into(),
         };
-        send(&g.request(&msg())).unwrap();
+        send(&g.request(&msg()).unwrap()).unwrap();
         let got = h.join().unwrap();
         assert!(got.head.starts_with("POST /message"));
         assert!(
@@ -171,7 +177,7 @@ mod tests {
             url: format!("{url}/hook"),
             token: None,
         };
-        send(&w.request(&msg())).unwrap();
+        send(&w.request(&msg()).unwrap()).unwrap();
         let got = h.join().unwrap();
         let j: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
         assert_eq!(j["source"], "housewright");
@@ -181,18 +187,24 @@ mod tests {
     fn refusals_redirects_and_addresses() {
         let (url, h) = server(401, "");
         let w = webhook::Webhook { url, token: None };
-        assert_eq!(send(&w.request(&msg())), Err(Failure::Refused(401)));
+        assert_eq!(
+            send(&w.request(&msg()).unwrap()),
+            Err(Failure::Refused(401))
+        );
         h.join().unwrap();
         let (url, h) = server(302, "Location: https://elsewhere.example/\r\n");
         let w = webhook::Webhook { url, token: None };
-        assert_eq!(send(&w.request(&msg())), Err(Failure::Redirect));
+        assert_eq!(send(&w.request(&msg()).unwrap()), Err(Failure::Redirect));
         h.join().unwrap();
         // Plain http to a public address is refused before connecting.
         let w = webhook::Webhook {
             url: "http://example.org/hook".into(),
             token: None,
         };
-        assert_eq!(send(&w.request(&msg())), Err(Failure::NotAllowed));
+        // `request` refuses such settings; a request built anyway is still
+        // refused by `send` before connecting.
+        assert!(w.request(&msg()).is_err());
+        assert_eq!(send(&w.build(&msg())), Err(Failure::NotAllowed));
         // Nothing listening: unreachable, in words without the address.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -201,7 +213,7 @@ mod tests {
             url: format!("http://127.0.0.1:{port}/secret-path"),
             token: None,
         };
-        let e = send(&w.request(&msg())).unwrap_err();
+        let e = send(&w.request(&msg()).unwrap()).unwrap_err();
         assert_eq!(e, Failure::Unreachable);
         assert!(!e.words(Service::Webhook).contains("secret-path"));
     }

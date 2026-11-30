@@ -41,7 +41,7 @@ impl Channel for Pushover {
         Ok(vec![])
     }
 
-    fn request(&self, m: &Message) -> Request {
+    fn build(&self, m: &Message) -> Request {
         let (title, message) = m.clipped();
         let message = if message.is_empty() {
             title.clone()
@@ -70,7 +70,7 @@ mod tests {
             api: None,
         };
         assert!(p.check().is_ok());
-        let r = p.request(&msg());
+        let r = p.request(&msg()).unwrap();
         assert_eq!(r.url, "https://api.pushover.net/1/messages.json");
         let j = json(&r);
         assert_eq!(j["user"], "u".repeat(30));

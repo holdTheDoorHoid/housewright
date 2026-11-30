@@ -220,32 +220,29 @@ impl Failure {
         }
     }
 
-    /// Plain words for the channel's status.
+    /// Plain words for the channel's status: the class of failure only.
     pub fn words(&self, service: Service) -> String {
         let s = service.name();
         match self {
             Failure::NotAllowed => format!(
                 "Housewright does not send to this {s} address (it must start with https://). Enter the details again."
             ),
-            Failure::Timeout => format!("{s} did not answer within {TIMEOUT_SECS} seconds."),
-            Failure::Unreachable => format!(
-                "Could not reach {s}. Check that the sending device is online and the address is right."
+            // Only classes of answer, never a status code or how a
+            // connection failed: the bridge must not become a way to
+            // probe what answers on its network (D-347).
+            Failure::Timeout | Failure::Unreachable => format!(
+                "{s} did not answer. Check that the sending device is online and the address is right."
             ),
             Failure::Redirect => format!(
                 "{s} answered with a move to another address, which Housewright does not follow. Check the address."
             ),
-            Failure::Refused(401 | 403) => format!(
-                "{s} refused the message: check the {}, then enter it again.",
+            Failure::Refused(c) if *c == 429 || *c >= 500 => {
+                format!("{s} could not take the message just then.")
+            }
+            Failure::Refused(_) => format!(
+                "{s} refused the message: check the {}, then enter the details again.",
                 service.secret_name()
             ),
-            Failure::Refused(404) => format!(
-                "{s} does not know this address or chat (404). Check the details and enter them again."
-            ),
-            Failure::Refused(429) => format!("{s} asked Housewright to slow down."),
-            Failure::Refused(c) if *c >= 500 => format!("{s} had a problem of its own ({c})."),
-            Failure::Refused(c) => {
-                format!("{s} refused the message ({c}). Check the details and enter them again.")
-            }
         }
     }
 }
@@ -256,8 +253,15 @@ pub trait Channel {
     /// Check the settings. Returns warnings to show (plain http, a
     /// guessable public topic), or why they cannot be used.
     fn check(&self) -> Result<Vec<String>, String>;
-    /// The request for one message. Call [`Channel::check`] first.
-    fn request(&self, m: &Message) -> Request;
+    /// The request for one message, from settings that passed
+    /// [`Channel::check`]. Use [`Channel::request`].
+    fn build(&self, m: &Message) -> Request;
+    /// Check the settings, then build the request: settings that do not
+    /// check out never become a request.
+    fn request(&self, m: &Message) -> Result<Request, String> {
+        self.check()?;
+        Ok(self.build(m))
+    }
 }
 
 /// A channel's settings, as entered and as sealed to the sending device.
@@ -341,10 +345,12 @@ pub const PLAIN_HTTP_WARNING: &str = "This address starts with http://, so the t
 /// `.internal`).
 pub fn private_host(host: &url::Host<&str>) -> bool {
     match host {
-        url::Host::Ipv4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        // Not link-local (169.254/16, fe80::/10): cloud metadata services
+        // live there, and no self-hosted ntfy does.
+        url::Host::Ipv4(a) => a.is_private() || a.is_loopback(),
         url::Host::Ipv6(a) => {
             let s = a.segments()[0];
-            a.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+            a.is_loopback() || (s & 0xfe00) == 0xfc00
         }
         url::Host::Domain(d) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
@@ -393,6 +399,18 @@ pub fn check_url(text: &str, plain_for_private: bool) -> Result<Checked, String>
         "http" => Err("The address must start with https://".into()),
         _ => Err(bad()),
     }
+}
+
+/// A self-hosted server's address (ntfy, Gotify, Matrix): as
+/// [`check_url`] with plain http for a private host, and no `?query`
+/// (a server's base address never has one; a token typed there would be
+/// logged by every proxy on the way).
+pub fn check_server(text: &str) -> Result<Checked, String> {
+    let c = check_url(text, true)?;
+    if c.url.query().is_some() {
+        return Err("A server address has no ? part. Leave out everything from the ?.".into());
+    }
+    Ok(c)
 }
 
 /// The last check before anything is sent (whatever the settings said):
@@ -515,6 +533,13 @@ mod tests {
         ] {
             assert!(check_url(bad, true).is_err(), "{bad}");
         }
+        // Link-local (cloud metadata) is not "private".
+        assert!(check_url("http://169.254.169.254/latest", true).is_err());
+        assert!(check_url("http://[fe80::1]/", true).is_err());
+        assert!(!may_send_to("http://169.254.169.254/"));
+        // A server address has no query.
+        assert!(check_server("https://ntfy.example.org/?auth=x").is_err());
+        assert!(check_server("https://ntfy.example.org/sub").is_ok());
         assert!(!may_send_to("http://example.org/x"));
         assert!(!may_send_to("https://a:b@example.org/x"));
         assert!(may_send_to("https://example.org/x"));
@@ -562,6 +587,22 @@ mod tests {
             Failure::Refused(401)
                 .words(Service::Telegram)
                 .contains("bot token")
+        );
+        // Classes only: no status code, no difference between a closed
+        // port and silence.
+        assert!(
+            !Failure::Refused(404)
+                .words(Service::Webhook)
+                .contains("404")
+        );
+        assert!(
+            !Failure::Refused(503)
+                .words(Service::Webhook)
+                .contains("503")
+        );
+        assert_eq!(
+            Failure::Timeout.words(Service::Webhook),
+            Failure::Unreachable.words(Service::Webhook)
         );
         assert_eq!(segment("!room:example.org"), "%21room%3Aexample.org");
     }

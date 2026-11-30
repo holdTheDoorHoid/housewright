@@ -36,7 +36,7 @@ impl Channel for Discord {
         Ok(vec![])
     }
 
-    fn request(&self, m: &Message) -> Request {
+    fn build(&self, m: &Message) -> Request {
         Request::json(
             Service::Discord,
             "POST",
@@ -63,7 +63,7 @@ mod tests {
         assert!(d.check().is_ok());
         let mut m = msg();
         m.title = "@everyone clean the gutters".into();
-        let r = d.request(&m);
+        let r = d.request(&m).unwrap();
         assert_eq!(r.url, "https://discord.com/api/webhooks/123/abcDEF");
         let j = json(&r);
         assert_eq!(j["allowed_mentions"]["parse"], serde_json::json!([]));

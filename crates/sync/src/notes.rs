@@ -56,7 +56,7 @@ pub fn this_device(store: &Store) -> Result<Option<String>> {
 }
 
 /// Seal `plaintext` to the household device `device` (lowercase hex id),
-/// which must be in the latest roster.
+/// which must be in the latest roster, signed by this device.
 pub fn seal_for_device(
     store: &Store,
     device: &str,
@@ -72,15 +72,43 @@ pub fn seal_for_device(
         .find(id)
         .filter(|e| e.role != DeviceRole::Recovery)
         .ok_or_else(|| SyncError::Invalid("that device is no longer in this household".into()))?;
-    Ok(seal_note(latest.space, &e.device, context, plaintext)?)
+    Ok(seal_note(
+        &st.secret,
+        latest.space,
+        &e.device,
+        context,
+        plaintext,
+    )?)
 }
 
-/// Open a note sealed to this device.
+/// A note opened here, and who sealed it.
+pub struct OpenedNote {
+    pub plain: Zeroizing<Vec<u8>>,
+    /// The member id the sealing device acts as.
+    pub sealer_member: String,
+    pub sealer_role: DeviceRole,
+}
+
+/// Open a note sealed to this device. The sealer must be in the latest
+/// roster (a device since removed is refused, D-343), and its signature
+/// must verify.
 pub fn open_for_this_device(
     store: &Store,
     context: &[u8],
     note: &SealedNote,
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<OpenedNote> {
     let st = State::load(store)?;
-    Ok(open_note(&st.secret, st.latest().space, context, note)?)
+    let latest = st.latest();
+    let sealer = latest
+        .find(note.sealer)
+        .filter(|e| e.role != DeviceRole::Recovery)
+        .ok_or_else(|| {
+            SyncError::Invalid("set up on a device that is no longer in the household".into())
+        })?;
+    let plain = open_note(&st.secret, latest.space, context, note, &sealer.device)?;
+    Ok(OpenedNote {
+        plain,
+        sealer_member: sealer.member.clone(),
+        sealer_role: sealer.role,
+    })
 }

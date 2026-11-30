@@ -2356,6 +2356,8 @@ export interface NotifyChannelOut {
   sender_known: boolean;
   this_device_sends: boolean;
   has_details: boolean;
+  /** Who sealed the details: "Ana (Ana's phone)", or "a device no longer in the household". */
+  set_up_by: string;
   status?: { last_sent?: string; problem?: string; problem_since?: string };
   test_waiting: boolean;
   test?: { at: string; ok: boolean; words: string };

@@ -26,6 +26,7 @@ function channel(over: Partial<NotifyChannelOut> = {}): NotifyChannelOut {
     sender_known: true,
     this_device_sends: false,
     has_details: true,
+    set_up_by: "Ana (Ana's phone)",
     test_waiting: false,
     ...over,
   };
@@ -80,6 +81,7 @@ describe('Also send to…', () => {
     expect(await screen.findByText('My Telegram')).toBeTruthy();
     expect(screen.getByText(/Sent by Home Assistant, not by this device/)).toBeTruthy();
     expect(screen.getByText(/check the bot token/)).toBeTruthy();
+    expect(screen.getByText(/Set up by Ana \(Ana’s phone\)|Set up by Ana \(Ana's phone\)/)).toBeTruthy();
   });
 
   it('adds a channel with a warning, help, and the details sent once', async () => {

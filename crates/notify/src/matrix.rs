@@ -27,7 +27,7 @@ impl Channel for Matrix {
 
     fn check(&self) -> Result<Vec<String>, String> {
         need(&self.homeserver, "homeserver address")?;
-        let c = check_url(&self.homeserver, true)?;
+        let c = check_server(&self.homeserver)?;
         plain_token(&self.access_token, "access token", 16, 512)?;
         need(&self.room_id, "room id")?;
         let ok = self.room_id.starts_with('!')
@@ -43,10 +43,11 @@ impl Channel for Matrix {
         Ok(c.warning.into_iter().collect())
     }
 
-    fn request(&self, m: &Message) -> Request {
-        let base = check_url(&self.homeserver, true)
-            .map(|c| c.url)
-            .unwrap_or_else(|_| url::Url::parse("https://invalid.invalid").expect("valid"));
+    fn build(&self, m: &Message) -> Request {
+        let Ok(base) = check_server(&self.homeserver).map(|c| c.url) else {
+            // Checked by `request` first.
+            return Request::json(Service::Matrix, "PUT", String::new(), json!({}));
+        };
         let txn: String = Sha256::digest(m.key.as_bytes())[..16]
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -61,7 +62,8 @@ impl Channel for Matrix {
                     segment(&self.room_id)
                 ),
             ),
-            json!({"msgtype": "m.text", "body": m.text()}),
+            // No mentions at all, so "@room" in a title pings nobody.
+            json!({"msgtype": "m.text", "body": m.text(), "m.mentions": {}}),
         )
         .header("Authorization", format!("Bearer {}", self.access_token))
     }
@@ -80,21 +82,22 @@ mod tests {
             room_id: "!AbC123:example.org".into(),
         };
         assert!(x.check().unwrap().is_empty());
-        let r = x.request(&msg());
+        let r = x.request(&msg()).unwrap();
         assert_eq!(r.method, "PUT");
         assert!(r.url.starts_with(
             "https://matrix.example.org/_matrix/client/v3/rooms/%21AbC123%3Aexample.org/send/m.room.message/hw"
         ));
         // The same message, the same transaction id (a retry is not doubled).
-        assert_eq!(r.url, x.request(&msg()).url);
+        assert_eq!(r.url, x.request(&msg()).unwrap().url);
         let mut other = msg();
         other.key = "another".into();
-        assert_ne!(r.url, x.request(&other).url);
+        assert_ne!(r.url, x.request(&other).unwrap().url);
         assert_eq!(
             header(&r, "authorization"),
             Some("Bearer syt_abcdefghijklmnopqrstuvwxyz")
         );
         assert_eq!(json(&r)["msgtype"], "m.text");
+        assert_eq!(json(&r)["m.mentions"], serde_json::json!({}));
         let mut bad = x.clone();
         bad.room_id = "#house:example.org".into();
         assert!(bad.check().is_err());

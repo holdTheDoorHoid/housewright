@@ -66,7 +66,7 @@ impl Channel for Telegram {
         Ok(vec![])
     }
 
-    fn request(&self, m: &Message) -> Request {
+    fn build(&self, m: &Message) -> Request {
         let api = self.api.as_deref().unwrap_or(API);
         Request::json(
             Service::Telegram,
@@ -92,7 +92,7 @@ mod tests {
             api: None,
         };
         assert!(t.check().unwrap().is_empty());
-        let r = t.request(&msg());
+        let r = t.request(&msg()).unwrap();
         assert_eq!(
             r.url,
             format!("https://api.telegram.org/bot{TOKEN}/sendMessage")

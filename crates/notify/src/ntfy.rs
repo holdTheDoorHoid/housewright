@@ -34,7 +34,7 @@ impl Channel for Ntfy {
     }
 
     fn check(&self) -> Result<Vec<String>, String> {
-        let c = check_url(&self.server, true)?;
+        let c = check_server(&self.server)?;
         let mut w: Vec<String> = c.warning.into_iter().collect();
         need(&self.topic, "topic name")?;
         if self.topic.len() > 64
@@ -57,15 +57,17 @@ impl Channel for Ntfy {
         Ok(w)
     }
 
-    fn request(&self, m: &Message) -> Request {
-        let base = check_url(&self.server, true)
-            .map(|c| c.url)
-            .unwrap_or_else(|_| url::Url::parse(PUBLIC).expect("valid"));
+    fn build(&self, m: &Message) -> Request {
+        // Checked by `request` first; never a fallback to ntfy.sh, which
+        // would carry this person's token there.
+        let url = check_server(&self.server)
+            .map(|c| join(&c.url, "/"))
+            .unwrap_or_default();
         let (title, message) = m.clipped();
         let r = Request::json(
             Service::Ntfy,
             "POST",
-            join(&base, "/"),
+            url,
             json!({"topic": self.topic, "title": title, "message": message, "tags": ["house"]}),
         );
         match &self.token {
@@ -88,7 +90,7 @@ mod tests {
             token: Some("tk_abcdefghijklmnop".into()),
         };
         assert!(n.check().unwrap().is_empty());
-        let r = n.request(&msg());
+        let r = n.request(&msg()).unwrap();
         assert_eq!(r.method, "POST");
         assert_eq!(r.url, "https://ntfy.example.org/");
         assert_eq!(
@@ -108,7 +110,7 @@ mod tests {
         assert_eq!(n.server, PUBLIC);
         let w = n.check().unwrap();
         assert!(w[0].contains("guesses"), "{w:?}");
-        assert!(header(&n.request(&msg()), "authorization").is_none());
+        assert!(header(&n.request(&msg()).unwrap(), "authorization").is_none());
         let bad = Ntfy {
             server: PUBLIC.into(),
             topic: "my topic".into(),
@@ -121,6 +123,14 @@ mod tests {
             token: None,
         };
         assert_eq!(lan.check().unwrap(), vec![PLAIN_HTTP_WARNING.to_string()]);
+        // A bad server is an error, never a fallback to ntfy.sh with the
+        // token.
+        let bad_server = Ntfy {
+            server: "ftp://ntfy.example.org".into(),
+            topic: "house".into(),
+            token: Some("tk_abcdefghij".into()),
+        };
+        assert!(bad_server.request(&msg()).is_err());
         let public_http = Ntfy {
             server: "http://ntfy.sh".into(),
             topic: "house".into(),

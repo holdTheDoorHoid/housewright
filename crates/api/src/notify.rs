@@ -16,11 +16,15 @@
 use std::collections::BTreeMap;
 
 use housewright_core::ids::{MemberId, NotifyChannelId};
-use housewright_core::model::{EntityKind, Flagged, Item, Member, Role, Sensitivity, Task};
+use housewright_core::model::{
+    EntityKind, Flagged, Item, Member, Property, Role, Sensitivity, Task,
+};
 use housewright_core::notify::{ChannelStatus, NotifyChannel, TestOutcome};
 use housewright_core::reminders::ReminderKind;
 use housewright_crypto::note::SealedNote;
+use housewright_crypto::roster::DeviceRole;
 use housewright_notify::{Failure, Message, MessageKind, Request, Service, Settings};
+use housewright_sync::notes::KnownDevice;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,9 +40,8 @@ pub const MAX_LATE_MS: i64 = 6 * 60 * 60 * 1000;
 pub const MAX_PER_DAY: usize = 12;
 /// Tries for a failure that may pass (no answer, 429, 5xx), a minute apart.
 pub const TRIES: u32 = 3;
-/// A test asked longer ago than this is not sent when the sender first
-/// sees it (it was off): the person is told to ask again.
-pub const TEST_FRESH_MS: i64 = 10 * 60 * 1000;
+/// At most one test per channel this often (by the sender's clock).
+pub const TEST_GAP_MS: i64 = 60 * 1000;
 /// "Last sent" is written back at most this often (each write syncs).
 pub const LAST_SENT_EVERY_MS: i64 = 12 * 60 * 60 * 1000;
 
@@ -98,6 +101,9 @@ pub struct ChannelOut {
     pub this_device_sends: bool,
     /// The details are sealed (always, once saved).
     pub has_details: bool,
+    /// Who sealed the details: "Ana (Ana's phone)", or "a device no longer
+    /// in the household" (then the sender no longer sends it, D-343).
+    pub set_up_by: String,
     /// What the sender last said; absent until it has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<ChannelStatusOut>,
@@ -167,8 +173,48 @@ fn service_key(s: Service) -> String {
         .unwrap_or_default()
 }
 
-fn context(id: &NotifyChannelId) -> Vec<u8> {
-    format!("housewright/notify-channel/{id}").into_bytes()
+/// What a channel's note is bound to: the channel, whose reminders, and
+/// which service (D-343). Changing the record's person or service makes
+/// the note unopenable.
+fn context(c: &NotifyChannel) -> Vec<u8> {
+    format!(
+        "housewright/notify-channel/v2/{}/{}/{}",
+        c.id, c.person, c.service
+    )
+    .into_bytes()
+}
+
+/// What is sealed: the service's settings and a per-channel secret that
+/// keys the message ids sent out (D-347), so a receiver of "No details"
+/// messages cannot tell which ones are about the same job.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedSettings {
+    settings: Settings,
+    key: String,
+}
+
+/// The stable name of a reminder kind, for message keys.
+fn kind_key(k: ReminderKind) -> &'static str {
+    match k {
+        ReminderKind::Due => "due",
+        ReminderKind::FollowUp => "follow_up",
+        ReminderKind::Rescheduled => "rescheduled",
+        ReminderKind::Notice => "notice",
+    }
+}
+
+/// "Ana (Ana's phone)".
+fn device_words(d: &KnownDevice, names: &Names) -> String {
+    let who = d
+        .member
+        .parse::<MemberId>()
+        .ok()
+        .and_then(|m| names.members.get(&m).cloned());
+    match who {
+        Some(w) => format!("{w} ({})", d.name),
+        None => d.name.clone(),
+    }
 }
 
 impl Api {
@@ -249,8 +295,26 @@ impl Api {
         let devices = housewright_sync::notes::known_devices(&self.store)?;
         let sender = devices.iter().find(|d| d.id == c.sender);
         let names = self.names()?;
-        let status = c.status.as_ref().filter(|s| s.device == c.sender);
+        // A status is believed only when the sender's own member wrote it
+        // (sync checks every change's author against the device that sent
+        // it), and it names the sender (review LOW 7).
+        let status_author =
+            self.store
+                .field_author(EntityKind::NotifyChannel, &c.id.to_string(), "status")?;
+        let status = c.status.as_ref().filter(|s| {
+            s.device == c.sender
+                && sender.is_some_and(|d| status_author.is_some_and(|a| a.to_string() == d.member))
+        });
         let test = status.and_then(|s| s.test.as_ref());
+        let sealer = c
+            .sealed
+            .as_ref()
+            .and_then(|f| serde_json::from_value::<SealedNote>(f.value.clone()).ok())
+            .map(|n| n.sealer.to_string());
+        let set_up_by = sealer
+            .and_then(|id| devices.iter().find(|d| d.id == id))
+            .map(|d| device_words(d, &names))
+            .unwrap_or_else(|| "a device no longer in the household".into());
         Ok(ChannelOut {
             id: c.id.to_string(),
             person: c.person.to_string(),
@@ -267,6 +331,7 @@ impl Api {
             sender_known: sender.is_some(),
             this_device_sends: sender.is_some_and(|d| d.this_device),
             has_details: c.sealed.is_some(),
+            set_up_by,
             status: status.map(|s| ChannelStatusOut {
                 last_sent: s.last_sent,
                 problem: s.problem.clone(),
@@ -293,6 +358,30 @@ impl Api {
             ));
         }
         Ok(c)
+    }
+
+    /// Seal `settings` for `c`'s sender, from this device, with a new
+    /// per-channel secret; sets `c.service` and `c.sealed`. The sender
+    /// sends it only if this device belongs to `c.person` or to an owner
+    /// (D-343): that rule is checked where it cannot be skipped, on the
+    /// sender.
+    pub fn seal_channel(&self, c: &mut NotifyChannel, settings: Settings) -> Result<(), ApiError> {
+        c.service = service_key(settings.service());
+        let key = housewright_crypto::primitives::random::<32>()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let sealed = SealedSettings {
+            settings,
+            key: housewright_crypto::encoding::hex(&key),
+        };
+        let plain = zeroize::Zeroizing::new(
+            serde_json::to_vec(&sealed).map_err(|e| ApiError::internal(e.to_string()))?,
+        );
+        let note =
+            housewright_sync::notes::seal_for_device(&self.store, &c.sender, &context(c), &plain)?;
+        c.sealed = Some(Flagged::sensitive(
+            serde_json::to_value(&note).map_err(|e| ApiError::internal(e.to_string()))?,
+        ));
+        Ok(())
     }
 
     fn notify_save(&mut self, a: SaveArgs) -> Result<SavedChannel, ApiError> {
@@ -360,19 +449,7 @@ impl Api {
         if let Some(v) = a.settings {
             let s = Settings::parse(v).map_err(ApiError::invalid)?;
             warnings = s.channel().check().map_err(ApiError::invalid)?;
-            let plain = zeroize::Zeroizing::new(
-                serde_json::to_vec(&s).map_err(|e| ApiError::internal(e.to_string()))?,
-            );
-            let note = housewright_sync::notes::seal_for_device(
-                &self.store,
-                &c.sender,
-                &context(&c.id),
-                &plain,
-            )?;
-            c.service = service_key(s.service());
-            c.sealed = Some(Flagged::sensitive(
-                serde_json::to_value(&note).map_err(|e| ApiError::internal(e.to_string()))?,
-            ));
+            self.seal_channel(&mut c, s)?;
         }
         c.label = label;
         c.no_details = a.no_details;
@@ -404,8 +481,13 @@ pub struct Outgoing {
 pub struct NotifyRound {
     pub now_ms: i64,
     pub items: Vec<Outgoing>,
-    /// Channels whose reminders were looked at (not in quiet hours).
+    /// Channels whose reminders were looked at.
     checked: Vec<String>,
+    /// Per channel: the earliest reminder held for quiet hours.
+    held: BTreeMap<String, i64>,
+    /// Channels that could not be looked at, with the kind of error (for
+    /// the sender's log; never a value).
+    pub errors: Vec<String>,
 }
 
 /// An item of a round and what happened to it.
@@ -420,14 +502,21 @@ struct LocalState {
     since_ms: i64,
     /// Reminders planned up to here have been looked at.
     cursor_ms: i64,
-    /// Message key to when it went (or was given up on).
+    /// Message key to when it was handled: sent, capped or given up on.
+    /// Only used so nothing is handled twice.
     #[serde(default)]
     sent: BTreeMap<String, i64>,
+    /// When each message really went (or is going), for the daily cap.
+    #[serde(default)]
+    delivered: Vec<i64>,
     #[serde(default)]
     tries: BTreeMap<String, u32>,
-    /// The last `test_asked` answered.
+    /// The last `test_asked` answered, and when (by this device's clock)
+    /// the last test went.
     #[serde(default)]
     test_done_ms: i64,
+    #[serde(default)]
+    last_test_ms: i64,
 }
 
 fn state_key(id: &NotifyChannelId) -> String {
@@ -461,6 +550,32 @@ fn rfc3339(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The id a message carries out: keyed with the channel's own secret, so
+/// it is stable for a repeat but says nothing about which job (D-347).
+fn outward_key(secret: &str, key: &str) -> String {
+    housewright_crypto::encoding::hex(&housewright_crypto::primitives::hmac_sha256(
+        secret.as_bytes(),
+        key.as_bytes(),
+    ))[..32]
+        .to_string()
+}
+
+/// A channel this device sends, opened and allowed.
+struct Ready {
+    channel: NotifyChannel,
+    settings: Settings,
+    secret: String,
+}
+
+/// What the plan's time zones and private things are, for one round.
+struct RoundFacts {
+    private_tasks: std::collections::BTreeSet<TaskId>,
+    private_items: std::collections::BTreeSet<String>,
+    /// Each task's property's zone; notices use the first property's.
+    task_zone: BTreeMap<String, jiff::tz::TimeZone>,
+    default_zone: jiff::tz::TimeZone,
+}
+
 impl Api {
     /// Tasks on things marked private (D-41): never named to a channel.
     pub(crate) fn private_tasks(&self) -> Result<std::collections::BTreeSet<TaskId>, ApiError> {
@@ -480,14 +595,40 @@ impl Api {
             .collect())
     }
 
-    fn private_items(&self) -> Result<std::collections::BTreeSet<String>, ApiError> {
-        Ok(self
+    fn round_facts(&self) -> Result<RoundFacts, ApiError> {
+        let private_items = self
             .store
             .list::<Item>()?
             .into_iter()
             .filter(|i| i.sensitivity == Sensitivity::Sensitive)
             .map(|i| format!("item/{}", i.id))
-            .collect())
+            .collect();
+        let zones: BTreeMap<PropertyId, jiff::tz::TimeZone> = self
+            .store
+            .list::<Property>()?
+            .into_iter()
+            .map(|p| (p.id, housewright_core::repo::zone_or_utc(&p.time_zone)))
+            .collect();
+        let task_zone = self
+            .store
+            .list::<Task>()?
+            .into_iter()
+            .filter_map(|t| {
+                zones
+                    .get(&t.property)
+                    .map(|z| (t.id.to_string(), z.clone()))
+            })
+            .collect();
+        let default_zone = self
+            .first_property()
+            .map(|p| housewright_core::repo::zone_or_utc(&p.time_zone))
+            .unwrap_or(jiff::tz::TimeZone::UTC);
+        Ok(RoundFacts {
+            private_tasks: self.private_tasks()?,
+            private_items,
+            task_zone,
+            default_zone,
+        })
     }
 
     fn load_state(&self, c: &NotifyChannel, now_ms: i64) -> Result<LocalState, ApiError> {
@@ -503,9 +644,6 @@ impl Api {
             _ => LocalState {
                 since_ms: since,
                 cursor_ms: now_ms.max(since),
-                // A test asked before this device took the channel on is
-                // still answered (it is how people check a new channel).
-                test_done_ms: 0,
                 ..Default::default()
             },
         })
@@ -517,6 +655,15 @@ impl Api {
             &serde_json::to_string(st).map_err(|e| ApiError::internal(e.to_string()))?,
         )?;
         Ok(())
+    }
+
+    /// A channel not sent this round (paused, or not usable): nothing
+    /// planned until now is sent later, so unpausing or fixing it does not
+    /// let old reminders out in a burst (review MEDIUM 2).
+    fn pass_over(&self, c: &NotifyChannel, now_ms: i64) -> Result<(), ApiError> {
+        let mut st = self.load_state(c, now_ms)?;
+        st.cursor_ms = st.cursor_ms.max(now_ms);
+        self.save_state(&c.id, &st)
     }
 
     /// Write the channel's status when it changed (each write syncs).
@@ -545,48 +692,83 @@ impl Api {
         Ok(true)
     }
 
-    fn problem(&mut self, c: &NotifyChannel, words: String) -> Result<bool, ApiError> {
+    fn problem(&mut self, c: &NotifyChannel, words: &str) -> Result<bool, ApiError> {
         let now = self.store.now();
         self.set_status(c, |s| {
-            if s.problem.as_deref() != Some(&words) {
-                s.problem = Some(words);
+            if s.problem.as_deref() != Some(words) {
+                s.problem = Some(words.to_string());
                 s.problem_since = Some(now);
             }
         })
     }
 
-    /// The channels this device sends, with their settings opened.
-    fn my_channels(&mut self) -> Result<Vec<(NotifyChannel, Settings)>, ApiError> {
+    /// Open a channel's details and decide whether it may be sent
+    /// (D-343): the details must be signed by a device still in the
+    /// household that belongs to the channel's person or to an owner, and
+    /// bound to this channel, person and service.
+    fn open_channel(&self, c: &NotifyChannel) -> Result<(Settings, String), &'static str> {
+        const CANNOT_OPEN: &str = "This device cannot open the details (they were sealed for another device, changed, or this device was set up again). Enter them again.";
+        let note = c
+            .sealed
+            .as_ref()
+            .and_then(|f| serde_json::from_value::<SealedNote>(f.value.clone()).ok())
+            .ok_or(CANNOT_OPEN)?;
+        let opened = match housewright_sync::notes::open_for_this_device(
+            &self.store,
+            &context(c),
+            &note,
+        ) {
+            Ok(o) => o,
+            Err(housewright_sync::SyncError::Invalid(_)) => {
+                return Err(
+                    "Set up on a device that is no longer in the household, so it is no longer sent. Set it up again from one of your devices.",
+                );
+            }
+            Err(_) => return Err(CANNOT_OPEN),
+        };
+        if opened.sealer_member != c.person.to_string() && opened.sealer_role != DeviceRole::Owner {
+            return Err(
+                "Set up on a device that may not send this person's reminders (only their own devices or an owner's may), so it is not sent. Set it up again from one of their devices.",
+            );
+        }
+        let sealed: SealedSettings =
+            serde_json::from_slice(&opened.plain).map_err(|_| CANNOT_OPEN)?;
+        if service_key(sealed.settings.service()) != c.service {
+            return Err(CANNOT_OPEN);
+        }
+        Ok((sealed.settings, sealed.key))
+    }
+
+    /// The channels this device sends, opened and allowed. The others it
+    /// sends are passed over, with a problem written for the household.
+    fn my_channels(&mut self, now_ms: i64) -> Result<Vec<Ready>, ApiError> {
         let Some(me) = housewright_sync::notes::this_device(&self.store)? else {
             return Ok(vec![]);
         };
         let mut out = Vec::new();
         for c in self.store.list::<NotifyChannel>()? {
-            if c.sender != me || c.paused {
+            if c.sender != me {
                 continue;
             }
-            let opened = c
-                .sealed
-                .as_ref()
-                .and_then(|f| serde_json::from_value::<SealedNote>(f.value.clone()).ok())
-                .and_then(|n| {
-                    housewright_sync::notes::open_for_this_device(&self.store, &context(&c.id), &n)
-                        .ok()
-                })
-                .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok())
-                .and_then(|v| Settings::parse(v).ok());
-            match opened {
-                Some(s) => match s.channel().check() {
-                    Ok(_) => out.push((c, s)),
+            if c.paused {
+                self.pass_over(&c, now_ms)?;
+                continue;
+            }
+            match self.open_channel(&c) {
+                Ok((settings, secret)) => match settings.channel().check() {
+                    Ok(_) => out.push(Ready {
+                        channel: c,
+                        settings,
+                        secret,
+                    }),
                     Err(e) => {
-                        self.problem(&c, format!("The details no longer check out: {e}"))?;
+                        self.pass_over(&c, now_ms)?;
+                        self.problem(&c, &format!("The details no longer check out: {e}"))?;
                     }
                 },
-                None => {
-                    self.problem(
-                        &c,
-                        "This device cannot open the details (they were sealed for another device, or this device was set up again). Enter them again.".into(),
-                    )?;
+                Err(words) => {
+                    self.pass_over(&c, now_ms)?;
+                    self.problem(&c, words)?;
                 }
             }
         }
@@ -594,8 +776,9 @@ impl Api {
     }
 
     /// The messages due now on the channels this device sends (D-344).
-    /// Each is recorded as sent before it goes, so a crash between sending
-    /// and [`Api::notify_finish`] never repeats one.
+    /// Each is recorded as handled before it goes, so a crash between
+    /// sending and [`Api::notify_finish`] never repeats one. A channel that
+    /// fails is noted in `errors` and the others go on.
     pub fn notify_prepare(&mut self) -> Result<NotifyRound, ApiError> {
         let now = self.store.now();
         let now_ms = now.as_millisecond();
@@ -606,123 +789,151 @@ impl Api {
         if self.store.meta("household_id")?.is_none() {
             return Ok(round);
         }
-        let private_tasks = self.private_tasks()?;
-        let private_items = self.private_items()?;
-        for (c, settings) in self.my_channels()? {
-            let mut st = self.load_state(&c, now_ms)?;
-            let cid = c.id.to_string();
-            // A test, at once (quiet hours are for reminders the person did
-            // not just ask for).
-            if let Some(asked) = c.test_asked {
-                let asked_ms = asked.as_millisecond();
-                let answered = c
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.test.as_ref())
-                    .is_some_and(|t| t.asked == asked);
-                if asked_ms > st.test_done_ms && !answered {
-                    st.test_done_ms = asked_ms;
-                    if now_ms - asked_ms <= TEST_FRESH_MS {
-                        let m = Message {
-                            kind: MessageKind::Test,
-                            title: "Housewright".into(),
-                            body: if c.no_details {
-                                "Test message: Housewright reminders will arrive here.".into()
-                            } else {
-                                format!(
-                                    "Test message: Housewright reminders for {} will arrive here.",
-                                    self.names()?
-                                        .members
-                                        .get(&c.person)
-                                        .cloned()
-                                        .unwrap_or_default()
-                                )
-                            },
-                            at: rfc3339(now_ms),
-                            key: format!("{cid}:test:{asked_ms}"),
-                        };
-                        round.items.push(Outgoing {
-                            channel: cid.clone(),
-                            service: settings.service(),
-                            key: m.key.clone(),
-                            at_ms: now_ms,
-                            test: true,
-                            request: settings.channel().request(&m),
-                        });
-                    } else {
-                        self.set_status(&c, |s| {
-                            s.test = Some(TestOutcome {
-                                asked,
-                                at: now,
-                                ok: false,
-                                words: "Not sent: the sending device was off when you asked. Ask again now that it is on.".into(),
-                            })
-                        })?;
-                    }
-                }
+        let facts = self.round_facts()?;
+        for ready in self.my_channels(now_ms)? {
+            let cid = ready.channel.id.to_string();
+            if let Err(e) = self.prepare_channel(&ready, &facts, now, &mut round) {
+                round.errors.push(e.code);
+                // The round goes on without it; nothing was marked handled.
+                round.items.retain(|o| o.channel != cid);
+                round.checked.retain(|c| *c != cid);
+                round.held.remove(&cid);
             }
-            let Some(person) = self.store.get::<Member>(&c.person.to_string())? else {
-                self.save_state(&c.id, &st)?;
-                continue;
-            };
-            let prefs = person.reminders.clone().unwrap_or_default();
-            let tz = housewright_core::repo::zone_or_utc(&self.first_property()?.time_zone);
-            let local = tz.to_datetime(now).time();
-            if prefs.quiet_hours.is_some_and(|q| q.contains(local)) {
-                // Held: nothing is looked at, so it goes when they end.
-                self.save_state(&c.id, &st)?;
-                continue;
-            }
-            round.checked.push(cid.clone());
-            let from_ms = st.cursor_ms.max(now_ms - MAX_LATE_MS);
-            let from = Timestamp::from_millisecond(from_ms)
-                .map_err(|e| ApiError::internal(e.to_string()))?;
-            let mut room = MAX_PER_DAY
-                .saturating_sub(st.sent.values().filter(|t| **t > now_ms - DAY_MS).count());
-            for r in self.person_plan(&person, from, Some(2), PlanFor::Channel)? {
-                if r.at_ms > now_ms {
-                    break;
-                }
-                let key = format!("{cid}:{}:{:?}:{}", r.task_id, r.kind, r.at_ms);
-                if st.sent.contains_key(&key) {
-                    continue;
-                }
-                if room == 0 {
-                    // Capped (P5): left for the phones and the weekly list.
-                    st.sent.insert(key, now_ms);
-                    continue;
-                }
-                room -= 1;
-                let private = r
-                    .task_id
-                    .parse::<TaskId>()
-                    .is_ok_and(|t| private_tasks.contains(&t))
-                    || r.open.as_ref().is_some_and(|o| private_items.contains(o));
-                let (title, body) = if c.no_details || private {
-                    plain_words(r.kind)
-                } else {
-                    (r.title.clone(), r.body.clone())
-                };
-                let m = Message {
-                    kind: message_kind(r.kind),
-                    title,
-                    body,
-                    at: rfc3339(r.at_ms),
-                    key: key.clone(),
-                };
-                st.sent.insert(key.clone(), now_ms);
-                round.items.push(Outgoing {
-                    channel: cid.clone(),
-                    service: settings.service(),
-                    key,
-                    at_ms: r.at_ms,
-                    test: false,
-                    request: settings.channel().request(&m),
-                });
-            }
-            self.save_state(&c.id, &st)?;
         }
         Ok(round)
+    }
+
+    fn prepare_channel(
+        &mut self,
+        ready: &Ready,
+        facts: &RoundFacts,
+        now: Timestamp,
+        round: &mut NotifyRound,
+    ) -> Result<(), ApiError> {
+        let c = &ready.channel;
+        let now_ms = now.as_millisecond();
+        let mut st = self.load_state(c, now_ms)?;
+        let cid = c.id.to_string();
+        let build = |m: &Message| {
+            ready
+                .settings
+                .channel()
+                .request(m)
+                .map_err(|_| ApiError::invalid("the details do not check out".to_string()))
+        };
+        // A test, once for each request, whatever the clocks say (the
+        // phone's clock may be wrong), and at most one a minute. Quiet
+        // hours are for reminders the person did not just ask for.
+        if let Some(asked) = c.test_asked {
+            let asked_ms = asked.as_millisecond();
+            let answered = c
+                .status
+                .as_ref()
+                .and_then(|s| s.test.as_ref())
+                .is_some_and(|t| t.asked == asked);
+            if asked_ms != st.test_done_ms && !answered && now_ms - st.last_test_ms >= TEST_GAP_MS {
+                st.test_done_ms = asked_ms;
+                st.last_test_ms = now_ms;
+                let body = if c.no_details {
+                    "Test message: Housewright reminders will arrive here.".to_string()
+                } else {
+                    let who = self.names()?.members.get(&c.person).cloned();
+                    format!(
+                        "Test message: Housewright reminders for {} will arrive here.",
+                        who.unwrap_or_default()
+                    )
+                };
+                let raw = format!("{cid}:test:{asked_ms}");
+                let m = Message {
+                    kind: MessageKind::Test,
+                    title: "Housewright".into(),
+                    body,
+                    at: rfc3339(now_ms),
+                    key: outward_key(&ready.secret, &raw),
+                };
+                round.items.push(Outgoing {
+                    channel: cid.clone(),
+                    service: ready.settings.service(),
+                    key: raw,
+                    at_ms: now_ms,
+                    test: true,
+                    request: build(&m)?,
+                });
+            }
+        }
+        let Some(person) = self.store.get::<Member>(&c.person.to_string())? else {
+            st.cursor_ms = st.cursor_ms.max(now_ms);
+            self.save_state(&c.id, &st)?;
+            return Ok(());
+        };
+        let prefs = person.reminders.clone().unwrap_or_default();
+        round.checked.push(cid.clone());
+        let from_ms = st.cursor_ms.max(now_ms - MAX_LATE_MS);
+        let from =
+            Timestamp::from_millisecond(from_ms).map_err(|e| ApiError::internal(e.to_string()))?;
+        st.delivered.retain(|t| *t > now_ms - DAY_MS);
+        let mut room = MAX_PER_DAY.saturating_sub(st.delivered.len());
+        for r in self.person_plan(&person, from, Some(2), PlanFor::Channel)? {
+            if r.at_ms > now_ms {
+                break;
+            }
+            let key = format!("{cid}:{}:{}:{}", r.task_id, kind_key(r.kind), r.at_ms);
+            if st.sent.contains_key(&key) {
+                continue;
+            }
+            // The plan never places a reminder in quiet hours; one sent late
+            // (the sender was off) waits for them to end, in the zone of
+            // its own property.
+            let zone = facts
+                .task_zone
+                .get(&r.task_id)
+                .unwrap_or(&facts.default_zone);
+            if prefs
+                .quiet_hours
+                .is_some_and(|q| q.contains(zone.to_datetime(now).time()))
+            {
+                let h = round.held.entry(cid.clone()).or_insert(r.at_ms);
+                *h = (*h).min(r.at_ms);
+                continue;
+            }
+            if room == 0 {
+                // Capped (P5): left for the phones and the weekly list.
+                st.sent.insert(key, now_ms);
+                continue;
+            }
+            room -= 1;
+            let private = r
+                .task_id
+                .parse::<TaskId>()
+                .is_ok_and(|t| facts.private_tasks.contains(&t))
+                || r.open
+                    .as_ref()
+                    .is_some_and(|o| facts.private_items.contains(o));
+            let (title, body) = if c.no_details || private {
+                plain_words(r.kind)
+            } else {
+                (r.title.clone(), r.body.clone())
+            };
+            let m = Message {
+                kind: message_kind(r.kind),
+                title,
+                body,
+                at: rfc3339(r.at_ms),
+                key: outward_key(&ready.secret, &key),
+            };
+            let request = build(&m)?;
+            st.sent.insert(key.clone(), now_ms);
+            st.delivered.push(now_ms);
+            round.items.push(Outgoing {
+                channel: cid.clone(),
+                service: ready.settings.service(),
+                key,
+                at_ms: r.at_ms,
+                test: false,
+                request,
+            });
+        }
+        self.save_state(&c.id, &st)
     }
 
     /// Record what happened to each item of `round` (results in the same
@@ -754,7 +965,7 @@ impl Api {
                 continue;
             };
             let mut st = self.load_state(&c, round.now_ms)?;
-            let mut retry_from: Option<i64> = None;
+            let mut back_to: Option<i64> = round.held.get(&cid).copied();
             let mut sent_one = false;
             let mut failed: Option<String> = None;
             let mut test: Option<TestOutcome> = None;
@@ -778,11 +989,15 @@ impl Api {
                         sent_one = true;
                     }
                     Err(f) => {
+                        // It did not go: it does not count against the cap.
+                        if let Some(i) = st.delivered.iter().rposition(|t| *t == round.now_ms) {
+                            st.delivered.remove(i);
+                        }
                         let tries = st.tries.get(&o.key).copied().unwrap_or(0) + 1;
                         if f.passing() && tries < TRIES {
                             st.tries.insert(o.key.clone(), tries);
                             st.sent.remove(&o.key);
-                            retry_from = Some(retry_from.map_or(o.at_ms, |r| r.min(o.at_ms)));
+                            back_to = Some(back_to.map_or(o.at_ms, |r| r.min(o.at_ms)));
                         } else {
                             st.tries.remove(&o.key);
                             failed = Some(f.words(o.service));
@@ -791,7 +1006,7 @@ impl Api {
                 }
             }
             if round.checked.contains(&cid) {
-                st.cursor_ms = match retry_from {
+                st.cursor_ms = match back_to {
                     Some(at) => (at - 1).min(round.now_ms),
                     None => round.now_ms,
                 };
@@ -857,5 +1072,16 @@ mod tests {
         }
         assert_eq!(service_name("telegram"), "Telegram");
         assert_eq!(service_key(Service::Ntfy), "ntfy");
+        assert_eq!(kind_key(ReminderKind::FollowUp), "follow_up");
+    }
+
+    #[test]
+    fn outward_keys_are_stable_and_unlinkable() {
+        let a = outward_key("secret-1", "c:task-1:due:1");
+        assert_eq!(a, outward_key("secret-1", "c:task-1:due:1"));
+        assert_eq!(a.len(), 32);
+        assert!(!a.contains("task"));
+        assert_ne!(a, outward_key("secret-2", "c:task-1:due:1"));
+        assert_ne!(a, outward_key("secret-1", "c:task-1:follow_up:2"));
     }
 }

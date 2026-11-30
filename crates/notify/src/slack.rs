@@ -41,7 +41,7 @@ impl Channel for Slack {
         Ok(vec![])
     }
 
-    fn request(&self, m: &Message) -> Request {
+    fn build(&self, m: &Message) -> Request {
         Request::json(
             Service::Slack,
             "POST",
@@ -64,7 +64,7 @@ mod tests {
         assert!(s.check().is_ok());
         let mut m = msg();
         m.title = "<!channel> R&D".into();
-        let j = json(&s.request(&m));
+        let j = json(&s.request(&m).unwrap());
         assert!(
             j["text"]
                 .as_str()

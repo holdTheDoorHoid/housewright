@@ -41,7 +41,7 @@ impl Channel for Webhook {
         Ok(c.warning.into_iter().collect())
     }
 
-    fn request(&self, m: &Message) -> Request {
+    fn build(&self, m: &Message) -> Request {
         let (title, message) = m.clipped();
         let r = Request::json(
             Service::Webhook,
@@ -78,7 +78,7 @@ mod tests {
         assert!(w.check().unwrap().is_empty());
         let mut m = msg();
         m.kind = MessageKind::FollowUp;
-        let r = w.request(&m);
+        let r = w.request(&m).unwrap();
         assert_eq!(r.url, "https://n8n.example.org/webhook/abc");
         assert_eq!(header(&r, "authorization"), Some("Bearer s3cret-token"));
         assert_eq!(
@@ -95,7 +95,7 @@ mod tests {
             token: None,
         };
         assert_eq!(lan.check().unwrap(), vec![PLAIN_HTTP_WARNING.to_string()]);
-        assert!(header(&lan.request(&m), "authorization").is_none());
+        assert!(header(&lan.request(&m).unwrap(), "authorization").is_none());
         assert!(
             Webhook {
                 url: "http://example.org/hook".into(),

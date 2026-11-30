@@ -241,7 +241,7 @@
           <strong>{c.label}</strong> <span class="muted small">{c.service_name}</span>
           {#if c.no_details}<span class="pill">No details</span>{/if}
         </p>
-        {#if c.person_name}<p class="muted small">{c.person_name}’s reminders.</p>{/if}
+        {#if c.person_name}<p class="muted small">{c.person_name}’s reminders. Set up by {c.set_up_by}.</p>{/if}
         <p class="small" class:attention={!!c.status?.problem || !c.sender_known}>{line(c)}</p>
         <p class="muted small">
           {#if c.this_device_sends}Sent from this device. Keep it on and online.

@@ -21,13 +21,13 @@ impl Channel for Gotify {
 
     fn check(&self) -> Result<Vec<String>, String> {
         need(&self.server, "server address")?;
-        let c = check_url(&self.server, true)?;
+        let c = check_server(&self.server)?;
         plain_token(&self.token, "app token", 8, 128)?;
         Ok(c.warning.into_iter().collect())
     }
 
-    fn request(&self, m: &Message) -> Request {
-        let base = check_url(&self.server, true)
+    fn build(&self, m: &Message) -> Request {
+        let base = check_server(&self.server)
             .map(|c| join(&c.url, "/message"))
             .unwrap_or_default();
         let (title, message) = m.clipped();
@@ -53,7 +53,7 @@ mod tests {
             token: "AbCdEf123456".into(),
         };
         assert!(g.check().unwrap().is_empty());
-        let r = g.request(&msg());
+        let r = g.request(&msg()).unwrap();
         assert_eq!(r.url, "https://push.example.org/gotify/message");
         assert_eq!(header(&r, "x-gotify-key"), Some("AbCdEf123456"));
         assert!(!r.url.contains("AbCdEf"));

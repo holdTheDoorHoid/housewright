@@ -446,7 +446,9 @@ pub async fn notify_loop(s: Shared, every: std::time::Duration) {
                 match g.api().notify_prepare() {
                     Ok(r) => r,
                     Err(e) => {
-                        eprintln!("housewright-bridge: reminders to other apps: {}", e.message);
+                        // The kind of error only: a message could name a
+                        // record.
+                        eprintln!("housewright-bridge: reminders to other apps: {}", e.code);
                         return false;
                     }
                 }
@@ -464,8 +466,20 @@ pub async fn notify_loop(s: Shared, every: std::time::Duration) {
                     results.len()
                 );
             }
+            for e in &round.errors {
+                eprintln!("housewright-bridge: reminders to other apps: one channel skipped ({e})");
+            }
             let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
-            g.api().notify_finish(round, results).unwrap_or(false)
+            match g.api().notify_finish(round, results) {
+                Ok(changed) => changed,
+                Err(e) => {
+                    eprintln!(
+                        "housewright-bridge: reminders to other apps: could not record what was sent ({})",
+                        e.code
+                    );
+                    false
+                }
+            }
         })
         .await
         .unwrap_or(false);

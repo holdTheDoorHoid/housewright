@@ -1013,6 +1013,19 @@ impl Store {
         )?)
     }
 
+    /// Who wrote a field's current value (the member of the winning
+    /// operation), if it was ever written. Sync checks that each operation's
+    /// author is the member of the device that sent it.
+    pub fn field_author(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<MemberId>> {
+        let key = clock_of(&self.conn, kind.as_str(), id, field)?;
+        Ok(key.and_then(|k| k.split('|').nth(1).and_then(|m| m.parse().ok())))
+    }
+
     /// Every op, in merge order.
     pub fn ops(&self) -> Result<Vec<Op>> {
         self.ops_where("", [])
