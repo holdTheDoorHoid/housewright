@@ -89,6 +89,7 @@ fn home() -> Home {
             guidance: None,
             contractor: None,
             cost_category: None,
+            unit: None,
         })
         .unwrap();
     Home {

@@ -834,6 +834,7 @@ mod tests {
             guidance: None,
             contractor: None,
             cost_category: None,
+            unit: None,
         }
     }
 

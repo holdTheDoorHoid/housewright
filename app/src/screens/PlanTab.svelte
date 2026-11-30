@@ -11,6 +11,18 @@
   let plan = $state<StartingPlan | null>(null);
   let error = $state<string | null>(null);
   let view = $state<'on' | 'suggested'>('on');
+  // Filter by unit (D-326), offered only when some task is on a unit.
+  let unitFilter = $state('');
+  const units = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const t of plan?.switched_on ?? []) if (t.card.unit_id && t.card.unit_name) seen.set(t.card.unit_id, t.card.unit_name);
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  });
+  const shown = $derived(
+    (plan?.switched_on ?? []).filter((t) =>
+      !unitFilter ? true : unitFilter === 'shared' ? !t.card.unit_id : t.card.unit_id === unitFilter,
+    ),
+  );
 
   $effect(() => {
     void app.tick;
@@ -50,13 +62,23 @@
       {#if plan.switched_on.length === 0}
         <p class="muted">Nothing is switched on yet. Look at what is suggested, or add a thing on the House tab.</p>
       {:else}
+        {#if units.length}
+          <p class="small">
+            <label for="plan-unit">Unit</label>
+            <select id="plan-unit" bind:value={unitFilter} data-testid="plan-unit">
+              <option value="">Every unit</option>
+              {#each units as u (u.id)}<option value={u.id}>{u.name}</option>{/each}
+              <option value="shared">Shared or whole building</option>
+            </select>
+          </p>
+        {/if}
         <ul class="list card" data-testid="plan-on">
-          {#each plan.switched_on as t (t.card.id)}
+          {#each shown as t (t.card.id)}
             <li>
               <a href={`#/task/${t.card.id}`}>
                 <span class="title">{t.card.title}</span>
                 <span class="muted small"
-                  >{t.card.schedule_text}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
+                  >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{t.card.schedule_text}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
                     ? ` · ${t.card.owner_name}`
                     : ''}</span
                 >

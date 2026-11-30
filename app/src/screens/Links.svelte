@@ -22,6 +22,8 @@
   let extraPhone = $state('');
   let note = $state('');
   let days = $state(365);
+  // Lasts while the tenant lives there (D-328).
+  let untilMoveOut = $state(false);
   let made = $state<LinkInfo | null>(null);
   let checking = $state(false);
   // Why reports are not all coming in, when they are not (review Q1).
@@ -74,7 +76,8 @@
         areas,
         emergency: list,
         note: note || undefined,
-        days,
+        days: untilMoveOut ? undefined : days,
+        until_move_out: untilMoveOut || undefined,
       });
       making = false;
       tick++;
@@ -198,12 +201,24 @@
         </fieldset>
         <label for="l-note">A line for your tenant (optional)</label>
         <input id="l-note" bind:value={note} placeholder="We answer within a day." maxlength="500" />
-        <label for="l-days">Works for</label>
-        <select id="l-days" bind:value={days}>
-          <option value={90}>3 months</option>
-          <option value={180}>6 months</option>
-          <option value={365}>1 year</option>
-        </select>
+        <label class="check inline">
+          <input type="checkbox" bind:checked={untilMoveOut} data-testid="until-move-out" />
+          Works until they move out
+        </label>
+        {#if untilMoveOut}
+          <p class="small muted">
+            Your devices renew it each year while you use Housewright. It stops by itself on the day of a move-out
+            inspection for {unitId ? 'this unit' : 'this property'}, or whenever you press Stop. Anyone who has the
+            link can use it until then, so stop it if it gets out.
+          </p>
+        {:else}
+          <label for="l-days">Works for</label>
+          <select id="l-days" bind:value={days}>
+            <option value={90}>3 months</option>
+            <option value={180}>6 months</option>
+            <option value={365}>1 year</option>
+          </select>
+        {/if}
         <p class="row">
           <button class="primary" type="submit" disabled={!opts.sync_ready}>Make the link</button>
           <button class="quiet" type="button" onclick={() => (making = false)}>Cancel</button>
@@ -221,7 +236,13 @@
           <strong>{l.label}</strong>
           <p class="small muted">
             {l.kind === 'job' ? `Job: ${l.task_title ?? ''}` : 'Report link'} · {l.property_name}{l.unit_name ? `, ${l.unit_name}` : ''}
-            · {l.active ? `works until ${shortDate(l.expires.slice(0, 10))}` : l.revoked_at ? 'stopped' : 'expired'}
+            · {l.active
+              ? l.until_move_out
+                ? 'works until move-out'
+                : `works until ${shortDate(l.expires.slice(0, 10))}`
+              : l.revoked_at
+                ? 'stopped'
+                : 'expired'}
             · {l.reports} {l.reports === 1 ? 'report' : 'reports'}
           </p>
           {#if l.needs_remaking && !l.revoked_at}

@@ -87,6 +87,9 @@
         <ul class="small">
           {#each p.by_category as [c, v] (c)}<li>{catLabel[c]}: {money(v, report.currency)}</li>{/each}
         </ul>
+        {#if p.by_unit?.length}
+          <p class="small muted" data-testid="cost-units">By unit: {p.by_unit.map(([n, v]) => `${n} ${money(v, report?.currency)}`).join(', ')}</p>
+        {/if}
         {#if p.by_contractor.length}
           <p class="small muted">Contractors: {p.by_contractor.map(([n, v]) => `${n} ${money(v, report?.currency)}`).join(', ')}</p>
         {/if}

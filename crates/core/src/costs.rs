@@ -207,6 +207,9 @@ pub struct LedgerLine {
     pub year: i16,
     pub property: PropertyId,
     pub property_name: String,
+    /// The unit the job was for (D-326), by name; none for a shared room
+    /// or a house.
+    pub unit: Option<String>,
     pub task: String,
     pub thing: Option<String>,
     pub category: CostCategory,
@@ -291,6 +294,14 @@ pub fn ledger(store: &Store) -> Result<Vec<LedgerLine>> {
                 .get(&task.property)
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| "A home".into()),
+            unit: props.get(&task.property).and_then(|p| {
+                crate::landlord::unit_of(
+                    p,
+                    task,
+                    task.item.and_then(|i| items.get(&i)).and_then(|i| i.room),
+                )
+                .map(|u| u.name.clone())
+            }),
             task: task.title.clone(),
             thing: task
                 .item
@@ -316,8 +327,15 @@ pub struct PropertyYear {
     pub by_category: Vec<(CostCategory, i64)>,
     /// Contractor spend, largest first ("Not a contractor" for the rest).
     pub by_contractor: Vec<(String, i64)>,
+    /// Spend per unit, in unit name order, then "Shared or whole
+    /// building" for the rest (D-326). Empty for a property with no units.
+    #[serde(default)]
+    pub by_unit: Vec<(String, i64)>,
     pub jobs: usize,
 }
+
+/// What a property's costs outside any unit are called in the report.
+pub const SHARED_COSTS: &str = "Shared or whole building";
 
 /// A year's costs per property, per category and per contractor.
 pub fn year_report(
@@ -336,6 +354,7 @@ pub fn year_report(
             total: 0,
             by_category: CostCategory::ALL.iter().map(|c| (*c, 0)).collect(),
             by_contractor: vec![],
+            by_unit: vec![],
             jobs: 0,
         });
         e.total += l.split.total;
@@ -349,11 +368,25 @@ pub fn year_report(
                 None => e.by_contractor.push((name.clone(), l.split.total)),
             }
         }
+        let unit = l.unit.clone().unwrap_or_else(|| SHARED_COSTS.to_string());
+        match e.by_unit.iter_mut().find(|(n, _)| *n == unit) {
+            Some(x) => x.1 += l.split.total,
+            None => e.by_unit.push((unit, l.split.total)),
+        }
     }
     let mut v: Vec<PropertyYear> = map.into_values().collect();
     for p in &mut v {
         p.by_contractor
             .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        // Only a property whose costs name a unit gets the breakdown.
+        if p.by_unit.iter().all(|(n, _)| n == SHARED_COSTS) {
+            p.by_unit.clear();
+        }
+        p.by_unit.sort_by(|a, b| {
+            (a.0 == SHARED_COSTS)
+                .cmp(&(b.0 == SHARED_COSTS))
+                .then(a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
     }
     v.sort_by(|a, b| {
         a.property_name
@@ -382,7 +415,7 @@ pub fn year_csv(
     currency: &str,
 ) -> String {
     let mut out = String::from(
-        "Date,Property,Category,Task,Thing,Contractor,Parts,Labour,Contractor charges,Other,Total,Currency,Recorded via link\r\n",
+        "Date,Property,Unit,Category,Task,Thing,Contractor,Parts,Labour,Contractor charges,Other,Total,Currency,Recorded via link\r\n",
     );
     for l in lines
         .iter()
@@ -391,6 +424,7 @@ pub fn year_csv(
         let cells = [
             l.date.to_string(),
             l.property_name.clone(),
+            l.unit.clone().unwrap_or_default(),
             l.category.label().to_string(),
             l.task.clone(),
             l.thing.clone().unwrap_or_default(),

@@ -111,12 +111,16 @@ pub struct SnoozeArgs {
 #[derive(Deserialize)]
 pub struct ReviewArgs {
     pub id: String,
-    /// `change_interval`, `reassign`, `not_applicable`, `pause` or `resume`.
+    /// `change_interval`, `reassign`, `set_unit`, `not_applicable`, `pause`
+    /// or `resume`.
     pub action: String,
     #[serde(default)]
     pub every: Option<String>,
     #[serde(default)]
     pub member: Option<String>,
+    /// For `set_unit`: a unit id, or none for "from its room" (D-326).
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +228,9 @@ pub struct StatusOut {
 pub struct Card {
     /// Which property, when the household has several (Phase 12).
     pub property_name: Option<String>,
+    /// Which unit (apartment), when the property has units (D-326).
+    pub unit_id: Option<String>,
+    pub unit_name: Option<String>,
     pub id: String,
     pub title: String,
     pub item_id: Option<String>,
@@ -330,6 +337,18 @@ pub struct TaskDetail {
     pub needs: Vec<housewright_core::supplies::NeedLine>,
     /// Snoozed until the next hardware-store trip (D-174).
     pub waiting_for_store: bool,
+    /// The property's units, to put the task on one (D-326); empty for a
+    /// property without units.
+    pub units: Vec<UnitChoice>,
+    /// The unit chosen for this task itself, when one was (otherwise the
+    /// card's unit comes from its room or thing).
+    pub unit_set: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UnitChoice {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

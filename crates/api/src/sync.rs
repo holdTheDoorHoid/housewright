@@ -198,6 +198,9 @@ struct SyncStepOut {
     done: bool,
     report: SyncReport,
     status: SyncStatusOut,
+    /// Problem reports and job updates this step brought in from links:
+    /// the app then re-plans reminders, so the alert (D-327) goes out.
+    new_reports: usize,
 }
 
 #[derive(Serialize)]
@@ -439,8 +442,9 @@ impl Api {
                     None => c.sync_step(&mut self.store, self.blobs.as_mut()),
                 };
                 let done = matches!(&report, Ok(r) if !r.unfinished);
+                let mut new_reports = 0;
                 if done && background.is_none() {
-                    let _ = self.links_check();
+                    new_reports = self.links_check().new_reports;
                     self.hosting_after_sync();
                 }
                 let status = self.sync_status()?;
@@ -449,6 +453,7 @@ impl Api {
                         done,
                         report,
                         status,
+                        new_reports,
                     }),
                     Err(e) => Err(e.into()),
                 }

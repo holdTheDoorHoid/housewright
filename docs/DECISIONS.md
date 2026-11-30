@@ -3342,6 +3342,89 @@ whether the plan is right). The app's "When would suit you?" offers Skip
 this time too (not for life safety). A test reminder's buttons record
 nothing. Tapping the notification itself still opens the task.
 
+## Landlord basics (2026-11-29)
+
+From the feature review's small-landlord persona: "A unit on every report,
+task and cost; instant alert on a new report; tenant links that don't
+expire under a tenant; a handyman who sees only their jobs; a per-unit
+smoke/CO log." What Phase 12 already had: units with their rooms (D-185),
+report links and inspections per unit, job links per task (D-184), costs
+per property and category (D-183). What follows closes the gaps. Rental
+tools stay hidden until there is a rental (D-313); everything here sits
+under them or appears only where a property has units.
+
+**D-326 A unit on every task, report and cost (Proposed).** Refines D-185.
+A task's unit is its own `unit` when set, otherwise the unit whose rooms
+include the task's room or its thing's room, otherwise none (a shared room
+or a house). `task.unit` is set when a task is made from a unit's report,
+and a member can set it on the task's page (Unit: "From its room" or one
+unit); it is left out of files when absent, so older files and devices read
+them as before (like `member.helper`, D-321; an older device that edits such
+a task drops it, and the task falls back to its room). Cards name the unit
+first ("2B · Kitchen · Smoke alarm"); Plan and Problem reports offer a unit
+filter (every unit, one unit, shared or whole building) only when something
+is on a unit; a job update names the unit of its task. The year's costs
+show spend per unit, then "Shared or whole building", and the CSV gains a
+Unit column after Property. No storage schema or export version change:
+the field is optional.
+
+**D-327 An alert for every new problem report (Proposed).** Refines D-181.
+A new report or job update is a notice (D-140) in the reminder plan of every
+owner and member: told once per device (the moment is remembered on the
+device, like a recall's, D-161), about ten seconds after this device
+plans it, outside the person's quiet hours, or at once if the sender said
+it is an emergency (Q-79). Only reports still "New" and received in the
+last 48 hours are told, so a phone that joins or returns after a while
+does not ring for old ones; opening a report on any device ends its alert;
+more than three at once are one notice ("4 new problem reports"). The words
+are the household's own, never the sender's (D-181): "New report from 2B"
+(the unit, else the property), "They said it is an emergency. Tap to read
+it."; "Job done, says Rivera Plumbing". Tapping opens the report. When the
+work after a sync brings reports in, `sync_step` says how many and the app
+re-plans its reminders. Limits: Android's background sync never fetches
+reports (D-316), so the alert comes when the app is next open on a phone,
+or at the next background sync after another device brought the report in
+(it then arrives as an ordinary synced record). Instant alerts with the app
+closed would need server push (D-18's paid extra), not built.
+
+**D-328 Tenant links that last until move-out (Proposed; changes D-182's
+expiry, the owner should confirm, Q-80).** A report link can be made to
+"work until they move out". Household devices renew it for a year at each
+check once it is within 60 days of its end (the existing Extend: the server
+still caps each record at 400 days and keeps every quota, D-189), and it
+stops by itself (D-191's stop) once a move-out inspection of the same
+property and unit, dated after the day the link was made, has come; "Stop
+this link" works as before. Job links never do this. Trade-off: a leaked
+link of this kind no longer runs out on its own while the household uses
+the app; it lasts until someone stops it or records the move-out. The
+conservative parts: opt-in per link, only report links, renewal needs a
+household device (no device for 60 days and it runs out, closed rather
+than open), the server's limits unchanged, and the screen says it plainly
+when the link is made. `share_link.until_move_out`, left out when false.
+
+**D-329 The smoke and CO alarm log (Proposed).** More › Rentals › "Smoke
+and CO alarm log": for one property, every alarm or one unit's own, every
+life-safety task done on a thing made from the smoke-alarm or co-alarm
+template (tests, batteries, replacements), newest first: date, the alarm
+and its room, the unit, what was done, pass or fail when recorded, and who
+(the member; a contractor with "confirmed by" when it came through their
+job link). Read from completions, never edited; a voided one is left out.
+A thing marked private is shown as "Smoke alarm" or "CO alarm", not by its
+name. Print (the browser's) and a CSV with formula-safe cells. It says
+plainly when there are no alarms recorded, or no tests yet. A PDF like the
+inspection's can follow if people print it often.
+
+**D-330 One contractor, all their open jobs (Proposed).** Refines D-184
+without changing what a link shows. A contractor's page lists their open
+jobs that have a working job link (not stopped, not run out, not done
+since the link was made) and offers "Copy all their job links": one message
+with each job's title and its own link. Each link still shows only its
+own task; nothing new reaches the server. The message is plain text in
+whatever the household sends it with, so a task on a thing marked private
+is "A job" there. Not built: one link listing several jobs (a new kind of
+manifest and a new tenant page release, D-216), and per-property roles
+(D-187).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -3710,3 +3793,16 @@ the owner can decide or do. The fix notes and the reasons are in
   app is closed, so the server can tell roughly when that phone is on and
   online. Should background sync have its own switch on each phone (for
   example under Sync, on by default or off by default)?
+- **Q-79** New problem reports in quiet hours (D-327). As built, a report
+  the tenant marked as an emergency is told at once, even at night; any
+  other waits for the end of the person's quiet hours. Keep that, or hold
+  emergencies too (the tenant's page already tells them to call 911 and the
+  numbers you chose first)?
+- **Q-80** Tenant links that last until move-out (D-328) change D-182's
+  rule that every link runs out within a year unless someone presses
+  Extend: such a link is renewed by the household's devices and ends at
+  the move-out inspection or a Stop. Keep it as an opt-in per link, make it
+  the default for unit links, or drop it?
+- **Q-81** One link per contractor listing all their jobs (D-330), instead
+  of one message with a link per job. It needs a new page release for
+  hosting (D-216). Worth building?

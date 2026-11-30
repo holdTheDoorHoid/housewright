@@ -39,6 +39,7 @@ export type Route =
   | { name: 'reports' }
   | { name: 'report'; id: string }
   | { name: 'inspections' }
+  | { name: 'alarm-log' }
   | { name: 'inspection'; id: string };
 
 export function parse(hash: string): Route {
@@ -124,6 +125,8 @@ export function parse(hash: string): Route {
       return parts[1] ? { name: 'report', id: parts[1] } : { name: 'reports' };
     case 'inspections':
       return { name: 'inspections' };
+    case 'alarm-log':
+      return { name: 'alarm-log' };
     case 'inspection':
       return parts[1] ? { name: 'inspection', id: parts[1] } : { name: 'inspections' };
     case 'plans':
@@ -191,5 +194,8 @@ export function noticeHash(open: string): string {
   if (kind === 'item' && id) return `#/thing/${id}`;
   if (kind === 'contractor' && id) return `#/contractor/${id}`;
   if (kind === 'recall') return '#/recalls';
+  // A new problem report or job update (D-327).
+  if (kind === 'report' && id) return `#/report/${id}`;
+  if (kind === 'reports') return '#/reports';
   return '#/';
 }

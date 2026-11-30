@@ -195,7 +195,7 @@ fn ts(ms: Option<u64>) -> Option<Timestamp> {
     ms.and_then(|m| Timestamp::from_millisecond(m as i64).ok())
 }
 
-fn cut(s: &str, n: usize) -> String {
+pub(crate) fn cut(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
