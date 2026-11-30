@@ -408,6 +408,9 @@ pub struct NotifyRound {
     checked: Vec<String>,
 }
 
+/// An item of a round and what happened to it.
+type Sent = (Outgoing, Result<(), Failure>);
+
 /// This device's own record for one channel it sends (in `meta`: never
 /// synced, never exported).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -729,8 +732,7 @@ impl Api {
         round: NotifyRound,
         results: Vec<Result<(), Failure>>,
     ) -> Result<bool, ApiError> {
-        let mut by_channel: BTreeMap<String, Vec<(Outgoing, Result<(), Failure>)>> =
-            BTreeMap::new();
+        let mut by_channel: BTreeMap<String, Vec<Sent>> = BTreeMap::new();
         for (o, r) in round.items.into_iter().zip(
             results
                 .into_iter()

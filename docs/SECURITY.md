@@ -993,6 +993,82 @@ add-on network), per-route scopes for the token, per-address rate limiting
 of requests (only the write budgets above), and rotating the token from Home
 Assistant (delete `api-token` and restart).
 
+### Reminders to other apps (D-341 to D-349)
+
+*What leaves, and to whom.* A person can have their reminders also sent to
+ntfy, Gotify, Telegram, Discord, Slack, Matrix, Pushover or a JSON webhook.
+Only one device sends a channel: the household's Home Assistant bridge
+(D-342). It makes outbound HTTPS requests from the machine it runs on to the
+service the person chose, about once per reminder; nothing else in
+Housewright contacts these services, and the sync server is not involved
+beyond carrying the (encrypted) channel record. With details on, a message
+holds what the phone's notification holds: a job's title, the thing, its
+room (and the property when there are several), why it matters, how long it
+takes. That service, and whoever else can read the channel or topic, then
+has it; the setup says so (D-345). With "No details" a message is a fixed
+sentence that names nothing. Jobs on things marked private and notices
+about them are always sent in the fixed words (D-346). New tenant reports
+and recall matches are never sent (D-344).
+
+*Where the secrets live* (D-343). Bot tokens, webhook links, access tokens,
+user keys and ntfy topics are typed on a phone and sealed there, at once,
+to the sender: HPKE base mode, DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 /
+ChaCha20-Poly1305 (the suite of the key envelopes), to the bridge's X25519
+key from the verified roster, with `info` binding the household, the
+bridge's id and key and the channel's id, and `aad` the channel's id
+(`crates/crypto/src/note.rs`). The phone stores nothing in the clear (the
+serialised copy it seals is wiped; the form's own copies are ordinary
+memory until freed); the synced record, every
+other device, the sync server, exports and backups hold only the
+ciphertext, flagged sensitive. Only the bridge opens it, each time it
+sends, and never stores it opened. A note is not signed: whoever
+wrote the record (a household device, whose batch is signed and checked as
+usual) chose its contents. So a household member could point someone's
+channel at a service of their own; the app lets only the person and owners
+change a channel, but, as with D-98, a device that holds the household key
+is not stopped by the app's rules. A bridge set up again cannot open older
+notes and says so. Tests: `note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
+`crates/bridge/tests/notify.rs` checks that the phone's export holds none
+of the secrets.
+
+*Never logged.* A request's debug form shows only the service; settings'
+debug form shows nothing; a failure is one of a few fixed sentences, never
+the client's error text (which can repeat an address) or the service's
+answer; the bridge's log line says only how many messages did not go.
+Telegram's API carries the bot token in the request's path
+(`/bot<token>/sendMessage`); it is never logged, but a proxy between the
+bridge and Telegram that logs paths would see it (as it would for any
+Telegram bot). Gotify's token goes in the `X-Gotify-Key` header, not
+`?token=`, so a Gotify server's access log does not keep it.
+
+*Outbound requests* (D-347). https only; plain http only for self-hosted
+ntfy, Gotify, Matrix and webhooks on a private address or a home-network
+name, with a warning; the check is made again just before each request.
+Telegram, Pushover, Discord (`/api/webhooks/` on discord.com and its
+variants) and Slack (`hooks.slack.com`) are fixed hosts. Ten seconds per
+request in all, no redirects followed (a 3xx is a failure), at most 16 KB
+of an answer read, then dropped. Retries: three tries, a minute apart, only
+for failures that may pass (no answer, 429, 5xx). At most 12 messages per
+channel in 24 hours, and a reminder more than six hours late is dropped,
+so a confused plan or a long outage cannot flood a chat. Titles cannot
+inject markup or mentions (plain text on Telegram, mentions off on Discord,
+escaping on Slack). Because the webhook may point at a private address, a
+household member can make the bridge send a fixed-shape JSON `POST` to a
+device on the bridge's network; the body is only reminder text, and nothing
+of the answer is kept or shown. Tests: `crates/notify` (request shape for
+each service; a local HTTP server for ntfy, Gotify, Matrix, the webhook and
+stand-ins for Telegram and Pushover; refusals, redirects, plain http to a
+public address, an unreachable address whose path never appears in the
+words).
+
+*Once, quietly, and only from one device* (D-342, D-344). Tests in
+`crates/bridge/tests/notify.rs`: the phone sends nothing for a channel whose
+sender is the bridge; the bridge sends nothing planned before it took the
+channel on; each reminder goes once, also across a restart; at most 12 a
+day; quiet hours hold a reminder until they end; "No details" and private
+things name nothing; a refused token is not retried and is reported; a
+failure that may pass is retried; a paused channel sends nothing.
+
 ### Phase 9: recall downloads and private contractor fields (D-136, D-141)
 
 **Recall checks send nothing about the household.** When someone turns on
@@ -2484,6 +2560,12 @@ own dependencies are unpinned.
 
 ### Known weaknesses and open questions
 
+- **Reminders to other apps disclose what they say** to the chosen
+  service (D-345). The tokens are opened only in the bridge's memory
+  while it sends; on every other device and the server they are
+  sealed to the bridge. Any household device could rewrite a channel to
+  send someone's reminders elsewhere (D-343). Telegram's token is in the
+  request path.
 - **Hosting: the operator knows who pays for which encrypted household**
   (one opaque reference joins them; D-213), and sees the household's size
   and activity as any sync server does.

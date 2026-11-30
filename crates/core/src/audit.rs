@@ -48,6 +48,7 @@ fn noun(kind: EntityKind) -> &'static str {
         EntityKind::LinkReport => "report from a link",
         EntityKind::LinkReply => "reply to a report",
         EntityKind::Fact => "home fact",
+        EntityKind::NotifyChannel => "app for reminders",
         k => k.as_str(),
     }
 }

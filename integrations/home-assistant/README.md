@@ -174,6 +174,18 @@ sentences ("what is on my maintenance list", "check off ... on the
 maintenance list"). No custom intents yet (D-125); not checked with a
 voice pipeline.
 
+## Reminders to other apps
+
+The bridge is also the device that sends Housewright reminders to ntfy,
+Gotify, Telegram, Discord, Slack, Matrix, Pushover or a JSON webhook, for
+anyone who sets that up in the app (Settings › Reminders › Also send to…,
+D-341 to D-349). It needs nothing from Home Assistant for this: the
+settings arrive through sync, sealed so that only the bridge can read the
+tokens, and the bridge checks every minute while it runs. Its log says only
+how many messages did not go; the app shows why. The bridge can do this on
+any always-on computer, with or without Home Assistant
+(`housewright-bridge join`, then `housewright-bridge serve`).
+
 ## Development
 
 See [docs/DEVELOPING.md](../../docs/DEVELOPING.md#home-assistant-integration).
