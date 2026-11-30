@@ -3,12 +3,12 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import TaskDetail from './TaskDetail.svelte';
-import { useBackend, type TaskDetail as TD, type WasDue } from '../lib/api';
+import { useBackend, type TaskDetail as TD, type WasDue, type CompletionInfo } from '../lib/api';
 import { FakeBackend } from '../lib/api/fake';
 import { app } from '../lib/state.svelte';
 import { card } from '../lib/test-data';
 
-function completion(id: string, was_due: WasDue | null = null) {
+function completion(id: string, was_due: WasDue | null = null): CompletionInfo {
   return {
     id,
     task_id: 't1',
