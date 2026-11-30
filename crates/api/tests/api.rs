@@ -607,6 +607,96 @@ fn notification_buttons_and_their_one_tap_moves() {
 }
 
 #[test]
+fn how_thorough_rescales_only_what_follows_the_recommendation() {
+    // D-325.
+    let (mut a, _) = setup();
+    let tasks_of = |a: &mut Api, item: &Value| -> Vec<Value> {
+        call(a, "item", json!({"id": item["item_id"]}))["tasks"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let text = |ts: &[Value]| -> Vec<String> {
+        ts.iter()
+            .map(|t| format!("{}: {}", t["title"], t["schedule_text"]))
+            .collect()
+    };
+    let smoke = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    let filter = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "hvac-air-filter"}),
+    );
+    let dish = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "dishwasher"}),
+    );
+    let before_smoke = text(&tasks_of(&mut a, &smoke));
+    let before_filter = text(&tasks_of(&mut a, &filter));
+    // One dishwasher task becomes the person's own.
+    let own = tasks_of(&mut a, &dish)
+        .into_iter()
+        .find(|t| t["schedule_text"].as_str().unwrap_or("").contains("month"))
+        .expect("a monthly dishwasher task")["id"]
+        .clone();
+    call(
+        &mut a,
+        "review",
+        json!({"id": own, "action": "change_interval", "every": "7 weeks"}),
+    );
+    let out = call(&mut a, "set_intensity", json!({"level": "relaxed"}));
+    assert_eq!(out["level"], "relaxed");
+    assert!(out["changed"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        out["kept"].as_u64().unwrap() >= 1,
+        "the hand-set one is kept: {out}"
+    );
+    // Life safety: unchanged. The filter: stretched. The hand-set one: kept.
+    assert_eq!(text(&tasks_of(&mut a, &smoke)), before_smoke);
+    assert_ne!(text(&tasks_of(&mut a, &filter)), before_filter);
+    let own_now = call(&mut a, "task", json!({"id": own}));
+    assert!(
+        own_now["card"]["schedule_text"]
+            .as_str()
+            .unwrap()
+            .contains("7 weeks"),
+        "{own_now}"
+    );
+    // A thing added while relaxed is relaxed too.
+    let dryer = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "clothes-dryer"}),
+    );
+    let dryer_relaxed = text(&tasks_of(&mut a, &dryer));
+    // Back to standard: the recommendation again, the hand-set one kept.
+    call(&mut a, "set_intensity", json!({"level": "standard"}));
+    assert_eq!(text(&tasks_of(&mut a, &filter)), before_filter);
+    assert_ne!(
+        text(&tasks_of(&mut a, &dryer)),
+        dryer_relaxed,
+        "{dryer_relaxed:?}"
+    );
+    let own_now = call(&mut a, "task", json!({"id": own}));
+    assert!(
+        own_now["card"]["schedule_text"]
+            .as_str()
+            .unwrap()
+            .contains("7 weeks")
+    );
+    assert_eq!(call(&mut a, "intensity", Value::Null)["level"], "standard");
+    assert!(
+        a.call("set_intensity", json!({"level": "extreme"}))
+            .is_err()
+    );
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

@@ -1001,6 +1001,8 @@ export interface Commands {
   starting_plan: [None, StartingPlan];
   all_suggested: [None, SuggestedGroup[]];
   answer_suggestion: [{ key: string; answer: SuggestionAnswer }, { switched_on: Card[] }];
+  intensity: [None, IntensityOut];
+  set_intensity: [{ level: Intensity }, IntensityOut];
   attachments: [{ about_kind: AboutKind; about_id: string }, AttachmentInfo[]];
   delete_attachment: [{ id: string }, { freed: number }];
   update_item: [
@@ -1967,6 +1969,8 @@ export const COMMANDS: Command[] = [
   'starting_plan',
   'all_suggested',
   'answer_suggestion',
+  'intensity',
+  'set_intensity',
   'history_import_preview',
   'history_import',
   'search',
@@ -2234,4 +2238,14 @@ export interface PushSubscriptionKeys {
   endpoint: string;
   p256dh: string;
   auth: string;
+}
+
+/** How thorough the plan is (D-325). */
+export type Intensity = 'relaxed' | 'standard' | 'thorough';
+export interface IntensityOut {
+  level: Intensity;
+  /** Tasks whose interval changed. */
+  changed: number;
+  /** Tasks left alone because the person set the interval. */
+  kept: number;
 }
