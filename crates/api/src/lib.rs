@@ -314,6 +314,26 @@ fn add_days(d: Date, n: i64) -> Date {
     d.checked_add(Span::new().days(n)).unwrap_or(d)
 }
 
+/// Where the current round of a task started (D-351): the last Done when
+/// there is one before the due date, otherwise one interval before the due
+/// date for "every N" schedules.
+fn round_start(
+    schedule: &Schedule,
+    last_done: Option<jiff::civil::Date>,
+    due: Option<jiff::civil::Date>,
+) -> Option<jiff::civil::Date> {
+    let due = due?;
+    if let Some(d) = last_done.filter(|d| *d < due) {
+        return Some(d);
+    }
+    match schedule {
+        Schedule::Fixed { every, .. } | Schedule::Floating { every } => {
+            every.add_times(due, -1).filter(|d| *d < due)
+        }
+        _ => None,
+    }
+}
+
 impl Api {
     /// With attachments kept in memory (tests, and the web's fallback).
     pub fn new(store: Store) -> Result<Self, ApiError> {
@@ -743,6 +763,7 @@ impl Api {
             earliest: s.eval.window.map(|w| w.earliest),
             overdue_after: s.eval.window.map(|w| w.overdue_after),
             last_done: s.eval.last_done,
+            since: round_start(&t.schedule, s.eval.last_done, s.eval.window.map(|w| w.due)),
             snooze_count: s.eval.snooze_count,
             needs_review: s.eval.needs_review,
             minutes: t.minutes,
@@ -1001,6 +1022,16 @@ impl Api {
             unit_set: t.unit.clone(),
             asks_was_due: housewright_core::learn::asks(&t.schedule, t.priority),
             interval_suggestion: self.interval_suggestion(&t)?,
+            turns: t
+                .rotation
+                .iter()
+                .map(|m| TurnOut {
+                    id: m.to_string(),
+                    name: self.store.member_name(*m),
+                })
+                .collect(),
+            next_turn: housewright_core::turns::after(&t.rotation, t.owner)
+                .map(|m| self.store.member_name(m)),
         })
     }
 
@@ -1172,6 +1203,29 @@ impl Api {
                 )?;
                 let _: Member = self.store.fetch(&m.to_string())?;
                 t.owner = m;
+            }
+            "set_turns" => {
+                // D-350: two or more people take turns; none to stop.
+                let mut list: Vec<MemberId> = Vec::new();
+                for id in a.members.unwrap_or_default() {
+                    let m: MemberId = parse_id(&id, "member")?;
+                    let p: Member = self.store.fetch(&m.to_string())?;
+                    if !p.kind.is_person() {
+                        return Err(ApiError::invalid("only people take turns".to_string()));
+                    }
+                    if !list.contains(&m) {
+                        list.push(m);
+                    }
+                }
+                if list.len() == 1 {
+                    return Err(ApiError::invalid(
+                        "choose two or more people to take turns".to_string(),
+                    ));
+                }
+                if !list.is_empty() && !list.contains(&t.owner) {
+                    t.owner = list[0];
+                }
+                t.rotation = list;
             }
             "set_unit" => {
                 // D-326: put a task on one unit, or back to "from its room".

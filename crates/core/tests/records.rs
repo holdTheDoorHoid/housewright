@@ -66,6 +66,7 @@ fn home() -> Home {
     let task = TaskId::new();
     store
         .put(&Task {
+            rotation: Vec::new(),
             id: task,
             property,
             item: Some(item),

@@ -787,6 +787,98 @@ fn was_it_due_suggests_an_interval_after_two_answers_that_agree() {
 }
 
 #[test]
+fn turns_pass_to_the_next_person_after_done() {
+    // D-350.
+    use housewright_core::ids::MemberId;
+    use housewright_core::model::{Member, MemberKind, Role};
+    let (mut a, _) = setup();
+    let filter = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "hvac-air-filter"}),
+    );
+    let task = call(&mut a, "item", json!({"id": filter["item_id"]}))["tasks"][0]["id"].clone();
+    let alex = a.store_mut().author().unwrap();
+    let person = |a: &mut Api, name: &str| -> MemberId {
+        let id = MemberId::new();
+        a.store_mut()
+            .put(&Member {
+                id,
+                name: name.into(),
+                role: Role::Member,
+                kind: MemberKind::Person,
+                contact: None,
+                reminders: None,
+                helper: false,
+            })
+            .unwrap();
+        id
+    };
+    let ben = person(&mut a, "Ben");
+    let cam = person(&mut a, "Cam");
+    let owner = |a: &mut Api| call(a, "task", json!({"id": task}))["card"]["owner_name"].clone();
+    // One person is not taking turns.
+    assert!(
+        a.call(
+            "review",
+            json!({"id": task, "action": "set_turns", "members": [ben.to_string()]})
+        )
+        .is_err()
+    );
+    // Ben, Alex, Cam: Alex owns it now and stays owner (on the list).
+    let d = call(
+        &mut a,
+        "review",
+        json!({"id": task, "action": "set_turns",
+               "members": [ben.to_string(), alex.to_string(), cam.to_string()]}),
+    );
+    assert_eq!(d["owner_name"], "Alex", "{d}");
+    let t = call(&mut a, "task", json!({"id": task}));
+    assert_eq!(t["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(t["next_turn"], "Cam");
+    // The bar's start (D-351): one interval before the due date at first,
+    // then the last Done.
+    let c = call(&mut a, "task", json!({"id": task}))["card"].clone();
+    assert!(
+        c["since"].is_string() && c["since"].as_str() < c["due"].as_str(),
+        "{c}"
+    );
+    // Alex does it: Cam's turn.
+    let first = call(&mut a, "complete", json!({"id": task}));
+    assert_eq!(owner(&mut a), "Cam");
+    let c = call(&mut a, "task", json!({"id": task}))["card"].clone();
+    assert_eq!(c["since"], c["last_done"], "{c}");
+    // Alex does Cam's turn too: it counts from Alex again, Cam still owes it.
+    let second = call(&mut a, "complete", json!({"id": task}));
+    assert_eq!(owner(&mut a), "Cam");
+    // Undo the second: still Cam (counted from the first). Undo the first:
+    // back to Alex.
+    call(
+        &mut a,
+        "void_completion",
+        json!({"id": second["completion_id"]}),
+    );
+    assert_eq!(owner(&mut a), "Cam");
+    call(
+        &mut a,
+        "void_completion",
+        json!({"id": first["completion_id"]}),
+    );
+    assert_eq!(owner(&mut a), "Alex");
+    // Stop taking turns: the owner stays as is.
+    call(
+        &mut a,
+        "review",
+        json!({"id": task, "action": "set_turns", "members": []}),
+    );
+    call(&mut a, "complete", json!({"id": task}));
+    assert_eq!(owner(&mut a), "Alex");
+    let t = call(&mut a, "task", json!({"id": task}));
+    assert!(t["turns"].as_array().unwrap().is_empty());
+    assert!(t["next_turn"].is_null());
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

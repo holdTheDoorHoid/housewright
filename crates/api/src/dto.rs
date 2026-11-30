@@ -111,8 +111,8 @@ pub struct SnoozeArgs {
 #[derive(Deserialize)]
 pub struct ReviewArgs {
     pub id: String,
-    /// `change_interval`, `reassign`, `set_unit`, `not_applicable`, `pause`
-    /// or `resume`.
+    /// `change_interval`, `reassign`, `set_turns`, `set_unit`,
+    /// `not_applicable`, `pause` or `resume`.
     pub action: String,
     #[serde(default)]
     pub every: Option<String>,
@@ -121,6 +121,10 @@ pub struct ReviewArgs {
     /// For `set_unit`: a unit id, or none for "from its room" (D-326).
     #[serde(default)]
     pub unit: Option<String>,
+    /// For `set_turns`: the people who take turns, in order; empty to stop
+    /// taking turns (D-350).
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +248,10 @@ pub struct Card {
     pub earliest: Option<Date>,
     pub overdue_after: Option<Date>,
     pub last_done: Option<Date>,
+    /// Where this round started, for the "getting due" bar (D-351): the
+    /// last time it was done, or one interval before it is due. `None` when
+    /// there is no due date or no sensible start (seasonal, usage).
+    pub since: Option<Date>,
     pub snooze_count: u32,
     pub needs_review: bool,
     pub minutes: Option<u32>,
@@ -343,6 +351,10 @@ pub struct TaskDetail {
     pub asks_was_due: bool,
     /// "Every 4 months instead?" when two answers in a row agree (D-340).
     pub interval_suggestion: Option<crate::learn::IntervalSuggestionOut>,
+    /// The people who take turns, in order (D-350); empty when nobody does.
+    pub turns: Vec<TurnOut>,
+    /// Whose turn comes after the owner's ("then Sam").
+    pub next_turn: Option<String>,
     /// The property's units, to put the task on one (D-326); empty for a
     /// property without units.
     pub units: Vec<UnitChoice>,
@@ -938,4 +950,10 @@ pub struct LabelReadOut {
     /// Set when AI label reading (hosting) read it: how sure it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_confidence: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TurnOut {
+    pub id: String,
+    pub name: String,
 }

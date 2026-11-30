@@ -318,6 +318,7 @@ impl TemplateTask {
         start: Date,
     ) -> Task {
         Task {
+            rotation: Vec::new(),
             id: TaskId::new(),
             property,
             item,
