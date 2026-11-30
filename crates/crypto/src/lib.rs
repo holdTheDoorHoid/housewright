@@ -19,6 +19,7 @@ pub mod encoding;
 pub mod keys;
 pub mod library;
 pub mod link;
+pub mod note;
 pub mod page;
 pub mod pairing;
 pub mod primitives;

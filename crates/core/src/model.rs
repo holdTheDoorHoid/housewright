@@ -124,10 +124,12 @@ pub enum EntityKind {
     LinkReply,
     /// A move-in or move-out inspection (Phase 12).
     Inspection,
+    /// Reminders to another app (D-343). Edited in place; removable.
+    NotifyChannel,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 33] = [
+    pub const ALL: [EntityKind; 34] = [
         EntityKind::Household,
         EntityKind::Member,
         EntityKind::Property,
@@ -161,6 +163,7 @@ impl EntityKind {
         EntityKind::LinkReport,
         EntityKind::LinkReply,
         EntityKind::Inspection,
+        EntityKind::NotifyChannel,
     ];
 
     /// The floor plan kinds (Phase 8, schema 6).
@@ -228,6 +231,7 @@ impl EntityKind {
             EntityKind::LinkReport => "link_report",
             EntityKind::LinkReply => "link_reply",
             EntityKind::Inspection => "inspection",
+            EntityKind::NotifyChannel => "notify_channel",
         }
     }
 

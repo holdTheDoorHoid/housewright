@@ -39,7 +39,8 @@ fn co1_migration_brings_back_tombstoned_household_member_and_property() {
             "UPDATE household SET deleted = 1;
              UPDATE member SET deleted = 1;
              INSERT INTO property (id, deleted) VALUES ('only-a-tombstone', 1);
-             DELETE FROM schema_migrations WHERE version = 11;",
+             DELETE FROM schema_migrations WHERE version >= 11;
+             DROP TABLE notify_channel;",
         )
         .unwrap();
     }

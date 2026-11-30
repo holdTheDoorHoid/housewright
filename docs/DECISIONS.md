@@ -3475,6 +3475,175 @@ keeps it. Anyone who can mark a job done can answer; only the owner and
 members can change the interval. Commands `was_due` and `decide_interval`.
 (Numbered D-340 so that the landlord-basics branch can use D-326 onward.)
 
+## Reminders to other apps (2026-11-30)
+
+**D-341 Reminders can also go to another app (Proposed).** A person can
+have their Housewright reminders also sent to a push or chat service they
+already use: ntfy (ntfy.sh or self-hosted, with an optional access token),
+Gotify, Telegram (a bot token and a chat id), Discord (a channel webhook),
+Slack (an incoming webhook), Matrix (homeserver, access token, room id),
+Pushover (user key and app token), or a generic JSON webhook for anything
+else (n8n, Node-RED, IFTTT-style services, a script). E-mail is left to
+hosting. Each service is one Rust module behind one trait (`Channel` in
+`crates/notify`) that checks its settings and builds the request; nothing
+there decides when. Requests go through `ureq`, the client sync already
+uses, so no new dependency or licence (only `url`, already in the tree).
+The phone's own notifications stay as they are: this is in addition.
+
+**D-342 One always-on device sends: the bridge (Proposed).** The sync
+server cannot send (it cannot read tasks, D-14), and phones are poor
+senders: their reminders fire as operating-system alarms while the app is
+closed, with no Housewright code running; Android's background step
+(D-316) runs about hourly and could be an hour late; iOS has nothing
+comparable; the web and desktop apps only run while open. So each channel
+names one sender, chosen explicitly when it is set up: a household device
+acting as a Home Assistant member, that is the bridge (`crates/bridge`,
+D-122), which is always on and already reads the plan. It checks every
+minute. No other device sends that channel, and none can: the details are
+sealed to the sender alone (D-343). The bridge does not need Home
+Assistant: `housewright-bridge join` and `serve` run on any always-on
+computer (added in the app as "Home Assistant"). When the sender is
+changed, the new one sends nothing planned before the change; the old one
+stops when it next syncs, so in that minute or two the same reminder could,
+rarely, go out twice. Without a bridge the settings say what is needed;
+without sync they say to turn it on first. Every Home Assistant device in
+the household is offered as a sender, including a bridge too old to send
+(a named follow-up in SECURITY.md). Phones as senders are Q-82.
+
+**D-343 A channel is a synced record; the sender decides whether it may
+be sent (Proposed; tightened after the security review of PR #49).** New
+record kind `notify_channel` (storage schema 12, export version 12): whose
+reminders (a person), the service, the person's own name for it, "no
+details", paused, the sender's device id and when it was chosen, and the
+details (tokens, webhook link, topic, chat, and a per-channel secret for
+message ids, D-347), sealed with HPKE to the sender's key-agreement key
+from the household roster and flagged sensitive (D-41). The sealing device
+signs the note and is named in it; the note is bound to the household, the
+channel's id, its person and its service, so changing any of them on the
+record makes it unopenable. Sync lets any household member change any
+record's fields, so the app's rule (a person sets up their own channels,
+an owner anyone's) is not enough: the sender itself sends a channel only
+if the note's signer is a device in the household's latest roster that
+belongs to the channel's person or is an owner's. Three fields sit
+outside the signed note, `sealed`, "no details" and "paused": the sender
+believes each only if its current value was written by the channel's
+person or by a member with an owner's device (sync records and checks who
+wrote every change), and otherwise reads it the safe way: details refused,
+"no details" on, paused. That also stops anyone writing back an older,
+validly signed set of details. So a member cannot point
+someone else's channel at their own webhook or make one in their name, a
+channel stops by itself when the devices of the person who set it up are
+removed (set it up again from another device), and an owner can still set
+one up for a person with no device of their own. The app shows who set
+each channel up ("Set up by Ana (Ana's phone)"). Every other device, the
+sync server, exports and backups hold only ciphertext, so the binder and
+exports never show a token. Editing the name, detail level or pause keeps
+the sealed details; choosing another sender, or a bridge set up again,
+needs them entered again. Tokens are never logged, never shown again after
+saving, and never part of an error: the bridge logs only how many messages
+did not go and the kind of any error. Telegram's API puts the bot token in
+the request's address (`/bot<token>/sendMessage`); that address is never
+logged or shown.
+
+**D-344 The same reminders, at the same moments, once (Proposed).** The
+sender does not plan anything of its own: each minute it asks the same
+reminder plan the phones use (D-59, D-140, D-311, D-314), for the
+channel's person, starting from where it last looked, and sends what has
+come due since; it keeps a record on its own database (not synced, not
+exported) of what it has handled, written before each send, so a restart
+or a crash never repeats a message (a crash in the middle loses that one
+instead). So one reminder when a job is due, at most one follow-up, one on
+a day it was moved to, warranty and licence notices, the weekly list and a
+helper's list; the plan's limits hold. The plan never places a reminder in
+quiet hours; one the sender reaches late (it was off) is held while the
+person's quiet hours last, judged in the time zone of the job's own
+property, and goes when they end. A reminder more than six hours late is
+not sent: it is still on the phones and in the weekly list. At most 12
+messages per channel in any 24 hours (P5), counting only messages that
+really went; the rest are left to the phones. A failure that may pass (no
+answer, "slow down", a server error) is tried again a minute later, three
+tries in all; any other is not retried and does not count against the 12.
+While a channel is paused, or cannot be sent (its details do not open or
+are not allowed, D-343), the sender keeps moving past what comes due, so
+unpausing or fixing it never lets old reminders out in a burst. One
+channel that fails does not stop the others. Not sent to channels, because
+each device tells them once by itself: new tenant reports (D-327) and
+recall matches (D-153) (Q-83). "Home Assistant sends my reminders" (D-317)
+applies here too: that person's channels then carry notices only.
+
+**D-345 A plain warning and "No details" (Proposed).** Follows D-312's
+live-feed precedent. Setting up a channel says who will read what is sent
+("Telegram", "Discord, and everyone in that channel", "anyone who knows the
+topic name"), that it includes the names of jobs, things and rooms, and
+that it cannot be taken back. Each channel offers "No details": then every
+message is "A Housewright job is due. Open Housewright to see it." (or
+"still waiting", or "Housewright has a notice for you"), with no title,
+thing or place. The lock-screen setting (D-296) is this phone's own and
+does not change what a channel sends; on a phone where it is on, a new
+channel starts with "No details" chosen, and the form says why.
+
+**D-346 Things marked private are never named to a channel (Proposed).**
+A reminder about a job on a thing marked private, or a notice about such a
+thing, goes out in the "No details" words even when details are on; in the
+weekly list such a job is "A job you marked private".
+
+**D-347 Outbound requests (Proposed; tightened after the security
+review).** https only. Plain http only for the services whose server people
+run themselves (ntfy, Gotify, Matrix, the webhook), and only to a private
+address (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA; not link-local
+169.254/16 or fe80::/10, where cloud metadata services live) or a
+home-network name (`localhost`, `.local`, `.lan`, `.home.arpa`,
+`.internal`), with a warning that the token and reminders then cross the
+home network unprotected; such a request never goes through a proxy set in
+the environment (`HTTP_PROXY`, which the HTTP client would otherwise use). A
+server address (ntfy, Gotify, Matrix) has no `?` part. Telegram, Pushover,
+Discord and Slack go only to their own hosts. Settings that do not check
+out never become a request (no fallback to ntfy.sh with someone's token).
+Each request gets 10 seconds in all; no redirect is ever followed (it
+counts as a failure); at most 16 KB of an answer is read and dropped, and a
+failure is described only by its class ("did not answer", "refused the
+message: check the bot token", "could not take the message just then",
+"moved"), never a status code or a connection error, so the bridge cannot
+be used to probe what answers on its network. Titles cannot change how a
+message shows: Telegram gets plain text, Discord's and Matrix's mentions
+are switched off, Slack's `<`, `>` and `&` are escaped. Every message
+carries an id (32 hex characters) that is the same for a repeat but is
+keyed with the channel's own sealed secret, so it says nothing about which
+job a "No details" message is about; Matrix's transaction id is that id,
+so a retry the homeserver already took is not posted twice. The webhook
+sends `POST` with `Content-Type: application/json`, an optional token as
+`Authorization: Bearer`, and the body (version 1)
+`{"source": "housewright", "version": 1, "kind", "title", "message", "at",
+"key"}`, where `kind` is `due`, `follow_up`, `rescheduled`, `notice` or
+`test`, `at` is when it was planned (RFC 3339) and `key` is that id.
+
+**D-348 "Send a test", and how a channel is doing (Proposed).** The app
+cannot reach the bridge directly, so "Send a test" is a request that syncs:
+the bridge answers each request once, when it first sees it, within a
+minute or two, even in quiet hours (the phone's clock is not trusted to say
+how old it is), at most one test a minute per channel, and writes the
+result back ("Sent. Look for it in Telegram." or the class of what went
+wrong). The sender writes a channel's status (its only field) only when
+something changes: a problem starts or ends, a test is answered, or "last
+sent" is more than 12 hours old; so a working channel adds about two synced
+changes a day. The app shows a status only when it names the current
+sender and the sender's own member wrote it (sync checks every change's
+author against the device that sent it), so another device cannot fake
+"working".
+
+**D-349 Settings › Reminders › Also send to… (Proposed).** Lists the
+channels (one's own; an owner sees everyone's) with their status line
+("Working. Last sent …", the problem, "Waiting for Home Assistant to pick
+this up", "Paused"), who sends them ("Sent by Home Assistant, not by this
+device. It must be on and online…"), the last test, and Send a test, Change
+and Remove. Adding one asks for the service, a name, what to send (details
+or "No details"), the sender (only when there is more than one), and the
+service's details, each with a line saying where to find them (BotFather and
+the chat id; Discord's Integrations › Webhooks; Slack's Incoming Webhooks;
+Element's access token and room id; Pushover's user key and app; ntfy's
+topic; Gotify's app token; the webhook's body). Token fields are hidden as
+they are typed and never filled in again.
+
 ## Taking turns (2026-11-30)
 
 **D-350 Taking turns on a recurring job (Proposed).** From the feature
@@ -3882,3 +4051,18 @@ the owner can decide or do. The fix notes and the reasons are in
 - **Q-81** One link per contractor listing all their jobs (D-330), instead
   of one message with a link per job. It needs a new page release for
   hosting (D-216). Worth building?
+- **Q-82** Reminders to other apps are sent only by an always-on device,
+  today the Home Assistant bridge (D-342). For households without one,
+  should a phone be able to send them too (Android only, from its hourly
+  background step, so up to an hour late, and the phone would hold the
+  tokens)? Or should the bridge be offered on its own, under a plainer name
+  than "Home Assistant", for any always-on computer?
+- **Q-83** New tenant reports (D-327) and recall matches (D-153) are not
+  sent to other apps, because each device tells them once by itself
+  (D-344). A landlord may want a new report in Telegram at once. Add them
+  (the bridge would keep its own "told" list), or keep them in the app?
+- **Q-84** Found while building D-346: a phone's own task reminder names
+  the thing and the job even when the thing is marked private (only notices
+  hide it, D-140), and it shows on the lock screen unless D-296's setting is
+  on. Should the phone's own reminders follow the channel rule ("A job you
+  marked private")?

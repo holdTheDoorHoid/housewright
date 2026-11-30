@@ -78,6 +78,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (9, migration_9),
     (10, migration_10),
     (11, migration_11),
+    (12, migration_12),
 ];
 
 fn migration_1(conn: &Connection) -> rusqlite::Result<()> {
@@ -228,6 +229,11 @@ fn migration_11(conn: &Connection) -> rusqlite::Result<()> {
         ))?;
     }
     Ok(())
+}
+
+/// Reminders to other apps (D-343).
+fn migration_12(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&entity_table(EntityKind::NotifyChannel))
 }
 
 /// How far an operation's clock may be ahead of the reference time (the
@@ -1005,6 +1011,19 @@ impl Store {
             params![kind.as_str(), id],
             |r| r.get(0),
         )?)
+    }
+
+    /// Who wrote a field's current value (the member of the winning
+    /// operation), if it was ever written. Sync checks that each operation's
+    /// author is the member of the device that sent it.
+    pub fn field_author(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<MemberId>> {
+        let key = clock_of(&self.conn, kind.as_str(), id, field)?;
+        Ok(key.and_then(|k| k.split('|').nth(1).and_then(|m| m.parse().ok())))
     }
 
     /// Every op, in merge order.

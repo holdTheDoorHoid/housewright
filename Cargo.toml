@@ -12,6 +12,7 @@ members = [
     "crates/server",
     "crates/sync",
     "crates/bridge",
+    "crates/notify",
     "web",
     "web-binder",
     "tools/climate-build",
@@ -35,6 +36,7 @@ housewright-media = { path = "crates/media" }
 housewright-binder = { path = "crates/binder", default-features = false }
 housewright-crypto = { path = "crates/crypto" }
 housewright-sync = { path = "crates/sync" }
+housewright-notify = { path = "crates/notify" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

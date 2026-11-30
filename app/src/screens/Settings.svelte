@@ -11,6 +11,7 @@
   import { when, shortDate } from '../lib/format';
   import type { LibraryStatus } from '../lib/api';
   import { checkLibrary } from '../lib/library';
+  import AlsoSendTo from './AlsoSendTo.svelte';
 
   // The appliance library (D-147, D-148).
   let lib = $state<LibraryStatus | null>(null);
@@ -337,6 +338,8 @@
     {/if}
     <button class="primary" type="submit">Save reminder times</button>
   </form>
+
+  <AlsoSendTo />
 
   <h2>Calendar</h2>
   <p class="muted small">
