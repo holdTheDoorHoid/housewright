@@ -2119,6 +2119,34 @@ fn sticker_links_respect_units_tenants_changes_and_removal() {
     assert_eq!(t["card"]["room_name"], "Kitchen", "{t}");
     assert_eq!(t["card"]["unit_name"], "2B");
 
+    // N3-L1: the thing is moved out of 2B's rooms before a report about it
+    // is made a task: the report no longer names it, the task is not on it.
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "Smoke smell", "thing": hint}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let boiler_room: housewright_core::model::Item = a.store().fetch(&boiler).unwrap();
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.room = boiler_room.room;
+    a.store_mut().put(&it).unwrap();
+    let smell = call(&mut a, "reports", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["text"] == "Smoke smell")
+        .unwrap()
+        .clone();
+    assert!(smell["item_id"].is_null(), "{smell}");
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": smell["id"], "owner_id": owner}),
+    );
+    let t = call(&mut a, "task", json!({"id": d["task_id"]}));
+    assert!(t["card"]["item_id"].is_null(), "{t}");
+
     // M4: taken off the link, the page no longer lists it.
     let out = call(
         &mut a,
@@ -2240,8 +2268,12 @@ fn sticker_pages_follow_the_server_and_wait_for_sync() {
     assert_eq!(st, 201);
     call(&mut a, "links_check", Value::Null);
     let rep = call(&mut a, "reports", json!({}))[0].clone();
-    assert_eq!(rep["item_id"], unknown.to_string().as_str(), "{rep}");
-    assert!(rep["item_name"].is_null());
+    // Kept on the record, shown only once the thing is here and fits the
+    // link (review N3-L1).
+    assert!(rep["item_id"].is_null(), "{rep}");
+    let rec: housewright_core::landlord::LinkReport =
+        a.store().fetch(rep["id"].as_str().unwrap()).unwrap();
+    assert_eq!(rec.item, Some(unknown));
     // Once it is gone from the link, the next sync brings the page up to date.
     let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
     l.shares.things.retain(|i| *i != unknown);
@@ -2290,5 +2322,21 @@ fn sticker_pages_follow_the_server_and_wait_for_sync() {
             .iter()
             .any(|n| n.contains("water heater"))
     );
+
+    // N3-L2: a thing that never arrives does not freeze the link: a thing
+    // marked private still leaves the page, the missing one stays listed.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    l.shares.things.push(unknown);
+    a.store_mut().put(&l).unwrap();
+    let mut it: housewright_core::model::Item = a.store().fetch(&furnace).unwrap();
+    it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert!(
+        names(&mut tenant).is_empty(),
+        "the private furnace left the page"
+    );
+    let la: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    assert_eq!(la.shares.things, vec![unknown]);
     let _ = std::fs::remove_dir_all(dir);
 }

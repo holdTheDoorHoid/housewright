@@ -3613,9 +3613,16 @@ this device yet, so a device that has not caught up never sends an older
 list. A thing confirmed removed (its record deleted), or on this device
 and now marked private, at another property or outside the link's unit, is
 taken off the link. A report whose sticker names a thing not yet on this
-device keeps that thing, and names it once the record arrives. One read
-of the page per sticker link per sync; the page's per-link limit (D-189)
-is far above that.
+device keeps that thing, and names it once the record arrives. While a thing is not on
+this device (or its record does not read), lists are not compared, but a
+thing that must leave the page (marked private, moved) still does: the
+page is sent again without it, the missing one kept on the link (second
+review N3-L2). One read of the page per sticker link per sync; it counts
+against the page's per-link limit and the per-address link limits
+(D-189), both far above that for a household's few sticker links. A
+report's thing is shown, and used for "Make it a task", only while it
+still fits the report's link (its property and unit, not marked private;
+N3-L1).
 
 **D-361 Taking a thing off a link (Proposed; M4).** "Take off this link"
 on the sticker screen removes a thing from the link's page

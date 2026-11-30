@@ -1773,6 +1773,26 @@ impl Api {
         })
     }
 
+    /// The thing a report from a sticker is about, checked now against its
+    /// link (review N3-L1): only while the thing is on this device, at the
+    /// link's property, in the link's unit if it has one, and not marked
+    /// private. Otherwise the report names no thing (the name of a private
+    /// thing stays hidden, D-354).
+    fn report_thing(
+        &self,
+        r: &LinkReport,
+        l: Option<&ShareLink>,
+    ) -> Result<Option<Item>, ApiError> {
+        let (Some(id), Some(l)) = (r.item, l) else {
+            return Ok(None);
+        };
+        let Some(i) = self.store.get::<Item>(&id.to_string())? else {
+            return Ok(None);
+        };
+        let rooms = self.sticker_rooms(l)?;
+        Ok(sticker_eligible(&i, l, &rooms).then_some(i))
+    }
+
     /// For a unit's link, the rooms that are that unit's own (D-359): a
     /// sticker on that link may only be for a thing in one of them, so a
     /// unit's page never lists other units' or shared things, and a report
@@ -1979,20 +1999,36 @@ impl Api {
                 continue;
             };
             let mut keep = Vec::new();
+            // A thing not on this device yet, or whose record does not read.
+            let mut missing = false;
             for id in &l.shares.things {
                 match self.store.raw(EntityKind::Item, &id.to_string()) {
                     Ok(Some(r)) if r.deleted => continue,
                     Ok(Some(_)) => {}
-                    // Not on this device yet: wait until it is.
-                    _ => continue 'links,
+                    _ => {
+                        missing = true;
+                        keep.push(*id);
+                        continue;
+                    }
                 }
                 match self.store.get::<Item>(&id.to_string()) {
                     Ok(Some(i)) if sticker_eligible(&i, &l, &rooms) => keep.push(*id),
                     Ok(Some(_)) => {}
-                    _ => continue 'links,
+                    _ => {
+                        missing = true;
+                        keep.push(*id);
+                    }
                 }
             }
             let dropped = keep.len() != l.shares.things.len();
+            // While a thing is missing here, this device does not compare
+            // lists (it would send an older one), but a thing that must
+            // leave the page (marked private, moved) still does: the page
+            // is sent again without it, the missing one kept on the link
+            // and back on the page at the next sync (review N3-L2, D-354).
+            if missing && !dropped {
+                continue 'links;
+            }
             l.shares.things = keep;
             let (Ok(secret), Some(Ok(sk))) = (
                 LinkSecret::from_token(&l.secret.value),
@@ -2544,6 +2580,7 @@ impl Api {
         r: &LinkReport,
         links: &BTreeMap<ShareLinkId, ShareLink>,
     ) -> Result<ReportRow, ApiError> {
+        let thing = self.report_thing(r, links.get(&r.link))?;
         let p: Option<Property> = self.store.get(&r.property.to_string())?;
         // A tenant's report carries its link's unit; a contractor's update
         // is about a task, which may be on a unit (D-326).
@@ -2586,11 +2623,8 @@ impl Api {
             status: r.status,
             status_label: r.status.label().into(),
             task_id: r.task.map(|t| t.to_string()),
-            item_id: r.item.map(|i| i.to_string()),
-            item_name: match r.item {
-                Some(i) => self.store.get::<Item>(&i.to_string())?.map(|i| i.name),
-                None => None,
-            },
+            item_id: thing.as_ref().map(|i| i.id.to_string()),
+            item_name: thing.map(|i| i.name),
         })
     }
 
@@ -2757,11 +2791,12 @@ impl Api {
                     .fetch::<Item>(&parse_id::<ItemId>(&x, "thing")?.to_string())?
                     .id,
             ),
-            // The thing the sticker named, if it is still there (D-352).
-            None => match r.item {
-                Some(i) => self.store.get::<Item>(&i.to_string())?.map(|i| i.id),
-                None => None,
-            },
+            // The thing the sticker named, if it still fits the link now
+            // (D-352, review N3-L1).
+            None => {
+                let l: Option<ShareLink> = self.store.get(&r.link.to_string())?;
+                self.report_thing(&r, l.as_ref())?.map(|i| i.id)
+            }
         };
         let room = match blank(a.room_id) {
             Some(x) => Some(

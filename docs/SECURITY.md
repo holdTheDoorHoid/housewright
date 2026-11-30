@@ -1393,7 +1393,9 @@ are never filed under the wrong unit. After each finished sync a household
 device compares the thing list the server actually serves with its records and
 re-sends it whenever they differ (a rename, a place marked private; D-360); a
 device that has not received every thing on a link yet leaves that link alone,
-so a device that is behind never sends an older list,
+so a device that is behind never sends an older list, though a thing that must
+leave the page (marked private) still does; these reads of the page use the
+same per-link and per-address limits as a tenant's (D-189),
 and a thing can be taken off a link (D-361). An incoming hint names a thing on
 the report only if that thing may still have a sticker (D-362).
 
