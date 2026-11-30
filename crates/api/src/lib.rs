@@ -17,6 +17,7 @@ mod dto;
 mod history;
 mod hosting;
 mod insurance;
+mod intensity;
 mod inventory;
 mod landlord;
 pub mod library;
@@ -97,6 +98,8 @@ pub const COMMANDS: &[&str] = &[
     "starting_plan",
     "all_suggested",
     "answer_suggestion",
+    "intensity",
+    "set_intensity",
     "history_import_preview",
     "history_import",
     "search",
@@ -460,7 +463,9 @@ impl Api {
             "templates" => ok(self.templates()?),
             "add_from_template" => {
                 let a: AddFromTemplateArgs = args(a)?;
-                ok(self.add_from_template(a)?)
+                let out = self.add_from_template(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
             "start_small" => {
                 let a: StartSmallArgs = args(a)?;
@@ -504,14 +509,19 @@ impl Api {
             "profile" => ok(self.profile()?),
             "onboard" => {
                 let a: OnboardArgs = args(a)?;
-                ok(self.onboard(a)?)
+                let out = self.onboard(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
             "starting_plan" => ok(self.starting_plan_out(0, None)?),
             "all_suggested" => ok(self.all_suggested()?),
             "answer_suggestion" => {
                 let a: AnswerArgs = args(a)?;
-                ok(self.answer_suggestion(a)?)
+                let out = self.answer_suggestion(a)?;
+                self.apply_intensity_if_set()?;
+                ok(out)
             }
+            "intensity" | "set_intensity" => self.intensity_call(cmd, a),
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.

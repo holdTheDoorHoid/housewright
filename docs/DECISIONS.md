@@ -3354,6 +3354,24 @@ is in rem, so the whole interface scales; the minimum tap size grows with
 it (never under 48px). Checked on a 375px-wide phone at Largest: nothing
 scrolls sideways and the four tabs fit.
 
+## How thorough (2026-11-29)
+
+**D-325 One choice for how thorough the plan is (Proposed).** From the
+feature review (the best-liked setting in Tody, and the persona panel's "the
+defaults are too much for me"). Settings, under Your home, has *How
+thorough*: Relaxed, Standard (the default) or Thorough. Relaxed makes the time
+between routine jobs 1.5 times as long, Thorough 0.75 times; intervals stay in
+whole units of at least one, and years become months (a yearly job becomes
+every 18 months when relaxed). Only "every N" schedules change: seasonal,
+weekday-of-the-month and usage-based schedules follow the season or the meter.
+Life-safety jobs never change (P9). A job whose interval the person set
+themselves is never touched: a job is rescaled only while its interval equals
+the recommendation (generic, or the manufacturer's when it follows the maker,
+D-150) at some level. Things added later get the household's level. The
+choice is stored on the household, so it syncs; changing it says how many jobs
+changed and how many were kept because the person set them. Commands
+`intensity` and `set_intensity` (writers only).
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

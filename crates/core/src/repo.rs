@@ -48,6 +48,7 @@ impl Store {
             units: None,
             limited_see_opinions: false,
             shopping_days: None,
+            intensity: None,
         };
         self.set_author(owner.id)?;
         self.set_meta("household_id", &household.id.to_string())?;
