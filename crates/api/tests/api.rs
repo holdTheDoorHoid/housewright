@@ -697,6 +697,96 @@ fn how_thorough_rescales_only_what_follows_the_recommendation() {
 }
 
 #[test]
+fn was_it_due_suggests_an_interval_after_two_answers_that_agree() {
+    // D-340.
+    let (mut a, _) = setup();
+    let filter = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "hvac-air-filter"}),
+    );
+    let task = call(&mut a, "item", json!({"id": filter["item_id"]}))["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| !t["schedule_text"].as_str().unwrap_or("").contains("eason"))
+        .expect("an every-N filter task")["id"]
+        .clone();
+    let detail = call(&mut a, "task", json!({"id": task}));
+    assert_eq!(detail["asks_was_due"], true);
+    let before = detail["interval"].as_str().unwrap().to_string();
+    let done = |a: &mut Api, answer: &str| -> Value {
+        let c = call(a, "complete", json!({"id": task}));
+        call(
+            a,
+            "was_due",
+            json!({"completion_id": c["completion_id"], "answer": answer}),
+        )
+    };
+    // One answer is not enough; mixed answers are not enough.
+    assert!(done(&mut a, "could_wait")["interval_suggestion"].is_null());
+    assert!(done(&mut a, "about_right")["interval_suggestion"].is_null());
+    // Two in a row that agree.
+    done(&mut a, "could_wait");
+    let d = done(&mut a, "could_wait");
+    let s = &d["interval_suggestion"];
+    assert_eq!(s["longer"], true, "{d}");
+    assert_eq!(s["now"].as_str().unwrap(), before);
+    let longer = s["every"].as_str().unwrap().to_string();
+    assert_ne!(longer, before);
+    assert_eq!(
+        d["completions"][0]["was_due"], "could_wait",
+        "newest first: {d}"
+    );
+    // Keep: the suggestion goes away and the interval stays.
+    let d = call(
+        &mut a,
+        "decide_interval",
+        json!({"task_id": task, "accept": false}),
+    );
+    assert!(d["interval_suggestion"].is_null());
+    assert_eq!(d["interval"].as_str().unwrap(), before);
+    // It comes back only after two new answers; accepting changes it.
+    assert!(done(&mut a, "could_wait")["interval_suggestion"].is_null());
+    done(&mut a, "could_wait");
+    let d = call(
+        &mut a,
+        "decide_interval",
+        json!({"task_id": task, "accept": true}),
+    );
+    assert_eq!(d["interval"].as_str().unwrap(), longer);
+    assert!(d["interval_suggestion"].is_null());
+    // Accepted means the person's own: "How thorough" leaves it alone (D-325).
+    let out = call(&mut a, "set_intensity", json!({"level": "thorough"}));
+    assert!(out["kept"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(
+        call(&mut a, "task", json!({"id": task}))["interval"]
+            .as_str()
+            .unwrap(),
+        longer
+    );
+    // Never asked for life safety.
+    let smoke = call(
+        &mut a,
+        "add_from_template",
+        json!({"template": "smoke-alarm"}),
+    );
+    let st = call(&mut a, "item", json!({"id": smoke["item_id"]}))["tasks"][0]["id"].clone();
+    assert_eq!(
+        call(&mut a, "task", json!({"id": st}))["asks_was_due"],
+        false
+    );
+    let c = call(&mut a, "complete", json!({"id": st}));
+    assert!(
+        a.call(
+            "was_due",
+            json!({"completion_id": c["completion_id"], "answer": "could_wait"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn export_then_import_into_a_fresh_database() {
     let (mut a, _) = setup();
     call(

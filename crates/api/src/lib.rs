@@ -20,6 +20,7 @@ mod insurance;
 mod intensity;
 mod inventory;
 mod landlord;
+mod learn;
 pub mod library;
 mod plan;
 mod recalls;
@@ -100,6 +101,8 @@ pub const COMMANDS: &[&str] = &[
     "answer_suggestion",
     "intensity",
     "set_intensity",
+    "was_due",
+    "decide_interval",
     "history_import_preview",
     "history_import",
     "search",
@@ -522,6 +525,7 @@ impl Api {
                 ok(out)
             }
             "intensity" | "set_intensity" => self.intensity_call(cmd, a),
+            "was_due" | "decide_interval" => self.learn_call(cmd, a),
             "history_import_preview" | "history_import" => self.history_call(cmd, a),
             "search" => {
                 // D-320: every word must appear; private values never.
@@ -967,6 +971,8 @@ impl Api {
             completion_fields: t.completion_fields.clone(),
             needs: self.need_lines(&t, true),
             waiting_for_store: self.store_trip_waiting(&t).is_some(),
+            asks_was_due: housewright_core::learn::asks(&t.schedule, t.priority),
+            interval_suggestion: self.interval_suggestion(&t)?,
         })
     }
 
@@ -1028,6 +1034,7 @@ impl Api {
                     None => None,
                 },
                 category: housewright_core::costs::effective_category(c, t, &details),
+                was_due: details.iter().rev().find_map(|d| d.was_due),
             });
         }
         out.sort_by_key(|a| std::cmp::Reverse(a.at));

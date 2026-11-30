@@ -3360,6 +3360,26 @@ choice is stored on the household, so it syncs; changing it says how many jobs
 changed and how many were kept because the person set them. Commands
 `intensity` and `set_intensity` (writers only).
 
+## Learn the interval (2026-11-29)
+
+**D-340 "Was it due?" tunes the interval, openly (Proposed).** From the
+feature review (HA Maintenance Supporter and Donetick learn intervals; fits
+P12's "learn openly"). After Done, the newest record on a task's page asks
+"Was it due?" with three one-tap answers: Could have waited, About right,
+Should have been sooner. It is optional and never part of Done (P1). When
+the last two answers agree, the task page suggests one step (1.25 times
+longer or 0.8 times shorter, always at least one whole unit; years in
+months unless whole) and the person chooses "Change to every N" or "Keep".
+Nothing changes by itself. After either choice, only new answers count, so a
+kept interval is not offered again until two more answers agree. Only "every
+N" schedules are asked; life-safety jobs never are (P9), and seasonal or
+usage jobs follow the season or the meter. The answer is stored on an
+after-Done detail (append-only, the latest wins), so completions are never
+edited. An accepted interval is the person's own, so "How thorough" (D-325)
+keeps it. Anyone who can mark a job done can answer; only the owner and
+members can change the interval. Commands `was_due` and `decide_interval`.
+(Numbered D-340 so that the landlord-basics branch can use D-326 onward.)
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
