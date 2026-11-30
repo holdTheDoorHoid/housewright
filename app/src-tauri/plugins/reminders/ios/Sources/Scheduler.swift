@@ -23,17 +23,26 @@ enum Scheduler {
     static let refreshTask = "app.housewright.refresh"
 
     /// Done records the completion in the background, without opening the
-    /// app (P1). Reschedule opens the app at the choices (P6, P7).
+    /// app (P1); so do the one-tap moves (D-323). Reschedule… opens the app
+    /// at the choices (P6, P7).
     static func registerCategories() {
         let done = UNNotificationAction(identifier: ActionId.done, title: "Done", options: [])
         let reschedule = UNNotificationAction(
-            identifier: ActionId.reschedule, title: "Reschedule", options: [.foreground])
+            identifier: ActionId.reschedule, title: "Reschedule…", options: [.foreground])
+        // One-tap moves (D-323), recorded in the background like Done.
+        let tomorrow = UNNotificationAction(identifier: ActionId.tomorrow, title: "Tomorrow", options: [])
+        let saturday = UNNotificationAction(identifier: ActionId.saturday, title: "Saturday", options: [])
+        let skip = UNNotificationAction(identifier: ActionId.skip, title: "Skip this time", options: [])
+        // Life safety: no one-tap skip.
         let task = UNNotificationCategory(
-            identifier: Plan.taskCategory, actions: [done, reschedule], intentIdentifiers: [],
-            options: [])
+            identifier: Plan.taskCategory, actions: [done, tomorrow, reschedule],
+            intentIdentifiers: [], options: [])
+        let flexible = UNNotificationCategory(
+            identifier: Plan.flexibleCategory, actions: [done, saturday, skip],
+            intentIdentifiers: [], options: [])
         let notice = UNNotificationCategory(
             identifier: Plan.noticeCategory, actions: [], intentIdentifiers: [], options: [])
-        center.setNotificationCategories([task, notice])
+        center.setNotificationCategories([task, flexible, notice])
     }
 
     static func allowed(_ s: UNAuthorizationStatus) -> Bool {

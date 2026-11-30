@@ -3326,6 +3326,22 @@ drywall went up). It prints in every binder edition's facts section and is
 found by search. Structured fields (year, permit, contractor as their own
 columns) and an "At a glance" row can follow if people use it.
 
+## Notification buttons (2026-11-29)
+
+**D-323 Better notification buttons (Proposed).** From the feature review
+(the ADHD persona: "snooze with a time straight from the notification";
+the Home Assistant one: "skip a cycle"). A task's notification shows one
+of two button sets, chosen by the core so Android and iOS agree: most
+tasks get **Done · Saturday · Skip this time**; life-safety tasks get
+**Done · Tomorrow · Reschedule…**, with no one-tap skip for what protects
+lives. Saturday is the coming Saturday (on a weekend day, the next one), a
+fixed label because iOS needs fixed labels. Skip moves the task to its next
+regular date. Every move is recorded in the background like Done, without
+opening the app, and counts as a move (P7: after a few, the app asks
+whether the plan is right). The app's "When would suit you?" offers Skip
+this time too (not for life safety). A test reminder's buttons record
+nothing. Tapping the notification itself still opens the task.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

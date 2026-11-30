@@ -931,6 +931,8 @@ type None = Record<string, never> | undefined;
 
 /** Every command: [arguments, result]. */
 export interface Commands {
+  /** A one-tap move (D-323): tomorrow, saturday or skip (not for life safety). */
+  quick_move: [{ id: string; how: 'tomorrow' | 'saturday' | 'skip' }, { until: DateStr; card: Card }];
   history_import_preview: [{ csv: string }, HistoryPreview];
   history_import: [{ csv: string }, { completions: number; notes: number; already: number; skipped: number }];
   search: [{ q: string }, SearchHit[]];
@@ -1940,6 +1942,7 @@ export const COMMANDS: Command[] = [
   'void_completion',
   'snooze_options',
   'snooze',
+  'quick_move',
   'review',
   'set_active',
   'items',

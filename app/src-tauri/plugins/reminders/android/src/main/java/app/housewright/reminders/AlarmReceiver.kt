@@ -62,6 +62,20 @@ class AlarmReceiver : BroadcastReceiver() {
             ctx, nid * 2 + 1, launch(ctx, "reschedule", taskId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        // A one-tap move, recorded without opening the app (D-323).
+        fun move(how: String, code: Int) = PendingIntent.getBroadcast(
+            ctx, code,
+            Intent(ctx, ActionReceiver::class.java)
+                .setAction(ActionReceiver.ACTION_MOVE)
+                .putExtra("taskId", taskId)
+                .putExtra("how", how)
+                .putExtra("test", test)
+                .putExtra("notificationId", nid),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // Life safety: Done · Tomorrow · Reschedule… (no one-tap skip).
+        // Everything else: Done · Saturday · Skip this time.
+        val safety = intent.getStringExtra("buttons") != "flexible"
         val open = PendingIntent.getActivity(
             ctx, nid * 2, launch(ctx, "open", taskId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -75,7 +89,15 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentIntent(open)
             .setAutoCancel(true)
             .addAction(0, "Done", done)
-            .addAction(0, "Reschedule", reschedule)
+            .also {
+                if (safety) {
+                    it.addAction(0, "Tomorrow", move("tomorrow", nid * 4 + 2))
+                    it.addAction(0, "Reschedule…", reschedule)
+                } else {
+                    it.addAction(0, "Saturday", move("saturday", nid * 4 + 2))
+                    it.addAction(0, "Skip this time", move("skip", nid * 4 + 3))
+                }
+            }
             .also { hideOnLockScreen(ctx, it, publicTitle, publicBody) }
             .build()
 

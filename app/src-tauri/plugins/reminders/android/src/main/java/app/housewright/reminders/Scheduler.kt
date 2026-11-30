@@ -45,6 +45,8 @@ object Scheduler {
             .putExtra("kind", r.optString("kind"))
             .putExtra("test", r.optBoolean("test", false))
             .putExtra("open", r.optString("open", ""))
+            // Which buttons: the core decides (D-323).
+            .putExtra("buttons", r.optString("buttons", "life_safety"))
             // Set when this device hides reminder details on the lock
             // screen (the core decides; absent means show in full).
             .putExtra("publicTitle", r.optJSONObject("public")?.optString("title").orEmpty())

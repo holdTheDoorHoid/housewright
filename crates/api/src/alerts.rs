@@ -221,6 +221,7 @@ impl Api {
                     NoticeTarget::Item(i) => format!("item/{i}"),
                     NoticeTarget::Contractor(c) => format!("contractor/{c}"),
                 }),
+                buttons: None,
             });
         }
         // Product recalls that name this person's things exactly (D-153).
@@ -249,6 +250,7 @@ impl Api {
                 title: d.title,
                 body: d.body,
                 open: Some("today".into()),
+                buttons: None,
             });
         }
         // A helper (D-314) also hears, once a week, about other people's
@@ -299,6 +301,7 @@ impl Api {
                     title: format!("Still waiting at {place}"),
                     body: format!("Past their reminders: {list}. A call or a hand might help."),
                     open: Some("today".into()),
+                    buttons: None,
                 });
             }
         }

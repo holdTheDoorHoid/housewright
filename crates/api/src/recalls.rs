@@ -804,6 +804,7 @@ impl Api {
                 title,
                 body,
                 open: Some(format!("recall/{item_id}")),
+                buttons: None,
             });
         }
         if changed {

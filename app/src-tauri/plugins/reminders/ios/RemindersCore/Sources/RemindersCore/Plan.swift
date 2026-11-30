@@ -23,11 +23,14 @@ public struct PlannedReminder: Equatable {
     /// text on the lock screen alone per app, so it is shown everywhere.
     public let publicTitle: String?
     public let publicBody: String?
+    /// Which buttons (D-323), as the core decides: "flexible" or
+    /// "life_safety". Absent (an older core): the life-safety set.
+    public let buttons: String?
 
     public init(
         taskId: String, kind: String, atMs: Int64, title: String, body: String,
         open: String? = nil, test: Bool = false,
-        publicTitle: String? = nil, publicBody: String? = nil
+        publicTitle: String? = nil, publicBody: String? = nil, buttons: String? = nil
     ) {
         self.taskId = taskId
         self.kind = kind
@@ -38,6 +41,7 @@ public struct PlannedReminder: Equatable {
         self.test = test
         self.publicTitle = publicTitle
         self.publicBody = publicBody
+        self.buttons = buttons
     }
 
     /// From the core's JSON object; nil when the task or the time is missing.
@@ -56,7 +60,8 @@ public struct PlannedReminder: Equatable {
             open: (open?.isEmpty ?? true) ? nil : open,
             test: json["test"] as? Bool ?? false,
             publicTitle: plain?["title"] as? String,
-            publicBody: plain?["body"] as? String
+            publicBody: plain?["body"] as? String,
+            buttons: json["buttons"] as? String
         )
     }
 
@@ -100,7 +105,10 @@ public enum Plan {
 
     public static let planPrefix = "plan."
     public static let testPrefix = "test."
+    /// Life safety: Done · Tomorrow · Reschedule… (D-323).
     public static let taskCategory = "hw.task"
+    /// Everything else: Done · Saturday · Skip this time.
+    public static let flexibleCategory = "hw.task.flexible"
     public static let noticeCategory = "hw.notice"
 
     /// The core's plan from its JSON array; entries it cannot read are skipped.
@@ -136,13 +144,16 @@ public enum Plan {
     }
 
     public static func category(for r: PlannedReminder) -> String {
-        r.isNotice ? noticeCategory : taskCategory
+        if r.isNotice { return noticeCategory }
+        return r.buttons == "flexible" ? flexibleCategory : taskCategory
     }
 }
 
 /// What the person did with a notification, in Housewright's terms.
 public enum NotificationAction: Equatable {
     case tap, done, reschedule, dismiss, other
+    /// A one-tap move (D-323): "tomorrow", "saturday" or "skip".
+    case move(String)
 }
 
 public enum Outcome: Equatable {
@@ -150,6 +161,8 @@ public enum Outcome: Equatable {
     case recordDone(taskId: String)
     /// Done on a test reminder: only checks that the buttons work.
     case testDone(taskId: String)
+    /// Record a one-tap move through the core, without opening the app.
+    case recordMove(taskId: String, how: String)
     /// Open the app at something (`action` as `pending` reports it).
     case openApp(action: String, id: String)
     case nothing
@@ -158,6 +171,19 @@ public enum Outcome: Equatable {
 public enum ActionId {
     public static let done = "hw.done"
     public static let reschedule = "hw.reschedule"
+    public static let tomorrow = "hw.move.tomorrow"
+    public static let saturday = "hw.move.saturday"
+    public static let skip = "hw.move.skip"
+
+    /// The move a button stands for, or nil.
+    public static func move(_ identifier: String) -> String? {
+        switch identifier {
+        case tomorrow: return "tomorrow"
+        case saturday: return "saturday"
+        case skip: return "skip"
+        default: return nil
+        }
+    }
 }
 
 /// The same choices as Android's AlarmReceiver and ActionReceiver.
@@ -169,6 +195,9 @@ public func outcome(_ action: NotificationAction, userInfo: [AnyHashable: Any]) 
     switch action {
     case .done:
         return test ? .testDone(taskId: id) : .recordDone(taskId: id)
+    case .move(let how):
+        // A test reminder records nothing, whichever button.
+        return test ? .testDone(taskId: id) : .recordMove(taskId: id, how: how)
     case .reschedule:
         // P6 and P7 want a choice of moment, so this opens the app.
         return .openApp(action: "reschedule", id: id)

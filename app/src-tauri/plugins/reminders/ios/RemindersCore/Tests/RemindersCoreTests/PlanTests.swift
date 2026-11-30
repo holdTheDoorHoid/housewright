@@ -108,6 +108,22 @@ final class PlanTests: XCTestCase {
         XCTAssertEqual(outcome(.done, userInfo: [:]), .nothing)
     }
 
+    /// D-323: the core chooses the buttons; moves are recorded like Done.
+    func testButtonSetsAndOneTapMoves() throws {
+        let flex = try XCTUnwrap(PlannedReminder(json: ["task_id": "t1", "at_ms": 1, "kind": "due", "buttons": "flexible"]))
+        let safety = try XCTUnwrap(PlannedReminder(json: ["task_id": "t2", "at_ms": 1, "kind": "due", "buttons": "life_safety"]))
+        let older = try XCTUnwrap(PlannedReminder(json: ["task_id": "t3", "at_ms": 1, "kind": "due"]))
+        XCTAssertEqual(Plan.category(for: flex), Plan.flexibleCategory)
+        XCTAssertEqual(Plan.category(for: safety), Plan.taskCategory)
+        XCTAssertEqual(Plan.category(for: older), Plan.taskCategory, "no one-tap skip unless the core says so")
+        XCTAssertEqual(ActionId.move(ActionId.skip), "skip")
+        XCTAssertEqual(ActionId.move(ActionId.done), nil)
+        XCTAssertEqual(outcome(.move("saturday"), userInfo: flex.userInfo), .recordMove(taskId: "t1", how: "saturday"))
+        var test = flex
+        test.test = true
+        XCTAssertEqual(outcome(.move("skip"), userInfo: test.userInfo), .testDone(taskId: "t1"))
+    }
+
     func testStickerLinks() {
         let id = "01a21fbc-5607-72ea-b419-dc88b45dcfbf"
         XCTAssertEqual(Links.itemId(fromSticker: URL(string: "housewright://item/\(id)")!), id)
