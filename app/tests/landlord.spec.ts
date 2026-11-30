@@ -185,8 +185,8 @@ test('two properties, the switcher, the portfolio and a tax-year CSV per propert
   await expect(page.getByTestId('cost-report')).toContainText('not tax advice');
   await page.screenshot({ path: `${SHOTS}costs-by-property.png`, fullPage: true });
   const csv = (await fileFrom(page, 'costs-csv')).toString();
-  expect(csv.split('\r\n')[0]).toContain('Date,Property,Category');
-  expect(csv).toContain('40 Elm Avenue,Repairs');
+  expect(csv.split('\r\n')[0]).toContain('Date,Property,Unit,Category');
+  expect(csv).toContain('40 Elm Avenue,,Repairs');
   expect(csv).toContain('120.00');
   writeFileSync(`${SHOTS}costs-tax-year.csv`, csv);
   expect(errors).toEqual([]);
