@@ -140,11 +140,6 @@ pub struct ShareLink {
     /// needs a confirmation. Left out of files when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stickers: bool,
-    /// A digest of the sticker things this link's page last received
-    /// (D-360): any difference (a rename, a room, a place marked private)
-    /// sends the manifest again. Left out of files when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub things_digest: Option<String>,
 }
 entity!(ShareLink, ShareLink);
 

@@ -121,6 +121,8 @@ describe('report a problem stickers', () => {
     const preview = await screen.findByTestId('report-sticker-preview');
     await fireEvent.click(preview.querySelectorAll('input[type=checkbox]')[0]);
     const make = screen.getByTestId('make-report-sheet-pdf') as HTMLButtonElement;
+    // The water heater was just ticked and is not on the link yet, so
+    // printing would add it: that needs the confirmation.
     expect(make.disabled).toBe(true);
     await fireEvent.click(screen.getByTestId('confirm-shared'));
     expect(make.disabled).toBe(false);
@@ -133,7 +135,25 @@ describe('report a problem stickers', () => {
     });
   });
 
-  it('takes a thing off the link (M4)', async () => {
+  it("prints things already on a tenant's link without asking again", async () => {
+    const tenants = { ...link, id: 't1', label: 'Tenants at 12 Oak Street', stickers: false };
+    useBackend(
+      new FakeBackend({
+        label_sheet: () => ({ presets, stickers: [{ ...sticker('a', 'Water heater', false), code: 'HW-AAAAA' }] }),
+        share_links: () => [tenants],
+        report_stickers: () => ({ link: tenants, presets, stickers: [sticker('a', 'Water heater', true)], private_left_out: 0 }),
+      }),
+    );
+    render(Labels);
+    await screen.findByTestId('sticker-preview');
+    await fireEvent.click(screen.getByTestId('mode-report'));
+    const select = (await screen.findByLabelText('Which report link?')) as HTMLSelectElement;
+    await fireEvent.change(select, { target: { value: 't1' } });
+    await screen.findByTestId('report-sticker-preview');
+    expect((screen.getByTestId('make-report-sheet-pdf') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+    it('takes a thing off the link (M4)', async () => {
     const fake = new FakeBackend({
       label_sheet: () => ({ presets, stickers: [{ ...sticker('a', 'Water heater', false), code: 'HW-AAAAA' }] }),
       share_links: () => [link],

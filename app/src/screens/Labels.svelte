@@ -159,6 +159,9 @@
   }
 
   const needsConfirm = $derived(!!currentLink && !currentLink.stickers);
+  // Only adding things to a tenant's link needs the confirmation; printing
+  // things already on it does not (review nit).
+  const adding = $derived(reportChosen.some((id) => !reportStickers.find((s) => s.item_id === id)?.on_link));
 
   async function makeReport() {
     if (!layout || !linkId) return;
@@ -341,7 +344,7 @@
         </ul>
         <p class="small muted">These codes hold a whole web address, so they are denser: the 1½ inch squares scan most easily.</p>
         <p class="actions">
-          <button class="primary" onclick={makeReport} disabled={busy || reportChosen.length === 0 || !layout || (needsConfirm && !confirmShared)} data-testid="make-report-sheet-pdf">
+          <button class="primary" onclick={makeReport} disabled={busy || reportChosen.length === 0 || !layout || (needsConfirm && adding && !confirmShared)} data-testid="make-report-sheet-pdf">
             {busy ? 'Making the sheet…' : 'Make the sticker sheet (PDF)'}
           </button>
         </p>

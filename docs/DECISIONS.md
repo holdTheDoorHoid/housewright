@@ -3524,9 +3524,9 @@ sensitive (D-41, D-192, D-193) can be put on a link's stickers; trying is
 refused by name ("is marked private, so it cannot have a sticker anyone
 can scan"), and the sticker screen counts private things without naming
 them. A thing marked private, moved to another property or removed after
-printing is left out of every manifest this device sends, and at the next
-check (`links_check`, after each sync) the manifest is sent again, so the
-page stops listing it (D-360); its sticker then opens the plain form. The page lists the sticker things' names to anyone
+printing is left out of every manifest this device sends, and after the
+next finished sync the manifest is sent again, so the page stops listing
+it (D-360); its sticker then opens the plain form. The page lists the sticker things' names to anyone
 holding the link or any sticker for it: the screen says so.
 
 **D-355 Which link, and when it stops (Proposed).** The sticker screen asks
@@ -3599,15 +3599,23 @@ unit's page never lists other units' or shared things, and a report from
 a sticker is never filed under the wrong unit (the unit flows into the
 task and the alarm log, D-326, D-329).
 
-**D-360 The page is kept in step with the records (Proposed; M3, L4).**
-Refines D-354. Each sticker link keeps a digest of the thing list its page
-last received (`share_link.things_digest`, synced, left out when absent);
-at every check, when the list the page would get differs in any way (a
-rename, a room, a place marked private, a thing marked private), the
-manifest is sent again with the same expiry. A thing that is on this
-device and is now marked private, at another property or outside the
-link's unit is taken off the link; one not on this device (not synced yet,
-or removed) is only left out of the page, never taken off.
+**D-360 The page is kept in step with the records (Proposed; M3, L4;
+second review N-L1, N-L2, N-L3).** Refines D-354. After a sync that
+finished with nothing held back or unreadable (never on a link check
+alone), each household device reads the manifest the server actually
+serves for each sticker link and compares its thing list with the one the
+records give; when they differ in any way (a rename, a room, a place or a
+thing marked private, a thing added on another device), the manifest is
+sent again with the same expiry. Comparing with the server, not with a
+stored note, means a page left behind by two devices updating the link at
+once is put right. A link is skipped while any of its things is not on
+this device yet, so a device that has not caught up never sends an older
+list. A thing confirmed removed (its record deleted), or on this device
+and now marked private, at another property or outside the link's unit, is
+taken off the link. A report whose sticker names a thing not yet on this
+device keeps that thing, and names it once the record arrives. One read
+of the page per sticker link per sync; the page's per-link limit (D-189)
+is far above that.
 
 **D-361 Taking a thing off a link (Proposed; M4).** "Take off this link"
 on the sticker screen removes a thing from the link's page
@@ -3620,14 +3628,21 @@ stays there until taken off.
 is set only when that thing is still on this device and may still have a
 sticker, and the links are read again after renewals and sticker changes
 before what arrived is matched; a task title never names a thing marked
-private. L2: a task made from a sticker's report is in the thing's own
-room, unless the person chooses another. L3 (not changed): two devices
-that change one link at once (stickers on one, Extend on another) keep
-the later record; the page still gets a valid manifest, and the next check
-sends the thing list again if it differs (D-360). N2 (not changed): a long
-sync server address makes the code denser; the sheet already refuses
-labels too small for a readable code, and the screen recommends the 1½
-inch squares.
+private. L2: a task made from a report about a thing (from its sticker,
+or chosen by the person) is in the thing's own room, unless the person
+chooses another room; a title says "Look at the …" only when it names the
+thing. L3: records merge field by field, so an Extend on one device never
+undoes stickers added on another, and the page is put right at the next
+sync (D-360). But when two devices change one link's thing list at the
+same moment (adding on one, taking off on another), the later change
+wins: things added in that race are not on the link and must be added
+again (the sticker screen shows them as not on it). A merge that keeps
+both would need a record of removals; not built. N2 and N-L4: a "Report a
+problem" sticker whose printed code squares would be smaller than 0.4 mm
+(a long sync server address on small labels) is refused with "these
+labels are too small for a phone to read the code reliably: choose bigger
+labels, such as the 1½ inch squares"; the household's own short codes
+keep the grid check alone.
 
 ## Open questions for the owner
 

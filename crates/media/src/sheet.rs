@@ -35,6 +35,11 @@ pub struct Layout {
 
 const IN: f32 = 25.4;
 
+/// The smallest printed QR square, in millimetres, the sheet accepts
+/// for a "Report a problem" sticker (review N-L4): it holds a whole web
+/// address, so it needs roughly 2 cm of code.
+pub const MIN_MODULE_MM: f32 = 0.4;
+
 /// Built-in grids: (key, description, layout).
 pub fn presets() -> Vec<(&'static str, &'static str, Layout)> {
     vec![
@@ -318,6 +323,17 @@ fn draw_sticker(
         (x + (w - qr_size) / 2.0, top - pad)
     };
     let module = qr_size / m.size as f32;
+    // A phone reads a printed code reliably only when each square is big
+    // enough (review N-L4). A "Report a problem" sticker (a web address,
+    // scanned by anyone's camera, D-352) on too small a label is refused,
+    // not printed unreadably; the household's own stickers keep the grid
+    // check alone.
+    let web = s.url.starts_with("https://") || s.url.starts_with("http://");
+    if web && module * IN / 72.0 < MIN_MODULE_MM {
+        return Err(MediaError::Invalid(
+            "these labels are too small for a phone to read the code reliably: choose bigger labels, such as the 1½ inch squares".to_string(),
+        ));
+    }
     c.set_fill_gray(0.0);
     for yy in 0..m.size {
         for xx in 0..m.size {
@@ -433,6 +449,27 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         assert_eq!(qr::decode_photo(&png.into_inner()).unwrap(), vec![url]);
+    }
+
+    /// Review N-L4: a long link on a small label is refused with a plain
+    /// message rather than printed too small to scan.
+    #[test]
+    fn a_long_link_on_a_small_label_is_refused() {
+        let s = vec![Sticker {
+            url: format!(
+                "https://sync.example-household.net/l/#{}.{}",
+                "A".repeat(64),
+                "b".repeat(12)
+            ),
+            code: "Report a problem".into(),
+            name: "Water heater".into(),
+        }];
+        let small = centred(215.9, 279.4, 8, 12, 16.0, 16.0, 5.0, 5.0);
+        small.validate().unwrap();
+        let e = pdf(&small, &s).unwrap_err().to_string();
+        assert!(e.contains("too small"), "{e}");
+        // The household's own short code still prints on the same labels.
+        assert!(pdf(&small, &stickers(2)).is_ok());
     }
 
     #[test]

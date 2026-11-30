@@ -1982,6 +1982,8 @@ fn report_a_problem_stickers_from_sheet_to_task() {
         .unwrap()
         .clone();
     assert!(beeping["item_id"].is_null(), "{beeping}");
+    // The page is tidied only after a finished sync (review N-L3).
+    call(&mut a, "sync_now", Value::Null);
     let (_, manifest) = Tenant::open(&plain_url);
     assert_eq!(
         manifest["things"].as_array().unwrap().len(),
@@ -2078,7 +2080,7 @@ fn sticker_links_respect_units_tenants_changes_and_removal() {
     let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
     it.name = "Kitchen smoke detector".into();
     a.store_mut().put(&it).unwrap();
-    call(&mut a, "links_check", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
     let (_, m) = tenant.manifest();
     let m: Value = serde_json::from_slice(&m).unwrap();
     assert_eq!(m["things"][0]["name"], "Kitchen smoke detector");
@@ -2088,12 +2090,12 @@ fn sticker_links_respect_units_tenants_changes_and_removal() {
         "behind the panel".to_string(),
     ));
     a.store_mut().put(&it).unwrap();
-    call(&mut a, "links_check", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
     let (v1, m) = tenant.manifest();
     let m: Value = serde_json::from_slice(&m).unwrap();
     assert!(m["things"][0].get("area").is_none(), "{m}");
     // Nothing changed: nothing is sent again.
-    call(&mut a, "links_check", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
     assert_eq!(tenant.manifest().0, v1);
 
     // L2: a report from the sticker that picked another room still makes
@@ -2159,6 +2161,134 @@ fn sticker_links_respect_units_tenants_changes_and_removal() {
             .unwrap()
             .iter()
             .any(|s| s["item_id"] == boiler.as_str() && s["on_link"] == true)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review of PR #50, second round. N-L3: the page is tidied only after a
+/// finished sync, and not while a thing on the link is missing from this
+/// device; a report's thing missing here is kept. N-L2: a thing confirmed
+/// removed leaves the link. N-L1: when another device's update left the
+/// server with an older list, the next sync sends it again.
+#[test]
+fn sticker_pages_follow_the_server_and_wait_for_sync() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let heater = add_thing(&mut a, "water-heater", "Basement")["item_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let furnace = add_thing(&mut a, "furnace", "Basement")["item_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Basement"], "stickers": true}),
+    );
+    let lid = link["id"].as_str().unwrap().to_string();
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [heater]}),
+    );
+    let (mut tenant, _) = Tenant::open(link["url"].as_str().unwrap());
+    let names = |t: &mut Tenant| -> Vec<String> {
+        let (_, m) = t.manifest();
+        let m: Value = serde_json::from_slice(&m).unwrap();
+        m["things"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| x["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // A rename: a link check on its own (no sync) does not tidy.
+    let mut it: housewright_core::model::Item = a.store().fetch(&heater).unwrap();
+    it.name = "Basement water heater".into();
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    assert_ne!(names(&mut tenant), ["Basement water heater"]);
+    // A thing on the link that this device has not received yet: the
+    // page is left alone until it has.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    let unknown: housewright_core::ids::ItemId = housewright_core::ids::ItemId::new();
+    l.shares.things.push(unknown);
+    a.store_mut().put(&l).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert_ne!(names(&mut tenant), ["Basement water heater"]);
+    // A report from that thing's sticker keeps its thing, to name it once
+    // the record arrives.
+    let secret = housewright_crypto::link::LinkSecret::from_token(&l.secret.value).unwrap();
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "Noise", "thing": secret.thing_hint(&unknown.to_string())}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let rep = call(&mut a, "reports", json!({}))[0].clone();
+    assert_eq!(rep["item_id"], unknown.to_string().as_str(), "{rep}");
+    assert!(rep["item_name"].is_null());
+    // Once it is gone from the link, the next sync brings the page up to date.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    l.shares.things.retain(|i| *i != unknown);
+    a.store_mut().put(&l).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(names(&mut tenant), ["Basement water heater"]);
+
+    // N-L1: another device that had not seen the sticker extends the link,
+    // so the server serves its list (without the furnace); this device's
+    // record still has the furnace, and its next sync sends it again.
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [furnace]}),
+    );
+    assert_eq!(names(&mut tenant).len(), 2);
+    let mut b = pair(&mut a, "Ben");
+    call(&mut b, "sync_now", Value::Null);
+    let mut lb: housewright_core::landlord::ShareLink = b.store().fetch(&lid).unwrap();
+    lb.shares.things.retain(|i| i.to_string() != furnace);
+    b.store_mut().put(&lb).unwrap();
+    call(&mut b, "extend_link", json!({"id": lid, "days": 365}));
+    assert_eq!(
+        names(&mut tenant).len(),
+        1,
+        "the race left the server behind"
+    );
+    // Ben's record change never reaches Ana in this test: she only sees
+    // that the server's page differs from her records.
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(
+        names(&mut tenant).len(),
+        2,
+        "the page matches the records after a sync"
+    );
+
+    // N-L2: a thing confirmed removed leaves the link at the next sync.
+    a.store_mut()
+        .delete(housewright_core::model::EntityKind::Item, &heater)
+        .unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    let la: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    assert!(!la.shares.things.iter().any(|i| i.to_string() == heater));
+    assert!(
+        !names(&mut tenant)
+            .iter()
+            .any(|n| n.contains("water heater"))
     );
     let _ = std::fs::remove_dir_all(dir);
 }

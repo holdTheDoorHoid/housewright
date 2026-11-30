@@ -342,7 +342,8 @@ impl Api {
         if let Some(c) = self.sync.as_mut()
             && SyncClient::is_set_up(&self.store).unwrap_or(false)
         {
-            let _ = c.sync(&mut self.store, self.blobs.as_mut());
+            let synced = c.sync(&mut self.store, self.blobs.as_mut());
+            self.links_caught_up = synced.as_ref().is_ok_and(caught_up);
             // Report and job links (Phase 12): what arrived, replies to send.
             let _ = self.links_check();
             // Hosting (Phase 11): the plan, shared reminders, the page check.
@@ -402,6 +403,7 @@ impl Api {
                 let c = self.sync.as_mut().ok_or_else(unavailable)?;
                 let report = c.sync(&mut self.store, self.blobs.as_mut());
                 if report.is_ok() {
+                    self.links_caught_up = report.as_ref().is_ok_and(caught_up);
                     let _ = self.links_check();
                     self.hosting_after_sync();
                 }
@@ -444,6 +446,7 @@ impl Api {
                 let done = matches!(&report, Ok(r) if !r.unfinished);
                 let mut new_reports = 0;
                 if done && background.is_none() {
+                    self.links_caught_up = report.as_ref().is_ok_and(caught_up);
                     new_reports = self.links_check().new_reports;
                     self.hosting_after_sync();
                 }
@@ -687,4 +690,10 @@ impl Drop for WipedVec {
             unsafe { std::ptr::write_volatile(b, 0) };
         }
     }
+}
+
+/// Whether a finished sync left this device caught up with the household
+/// (review N-L3): nothing left unfinished, held back or unreadable.
+fn caught_up(r: &housewright_sync::SyncReport) -> bool {
+    !r.unfinished && r.held == 0 && r.unreadable == 0
 }
