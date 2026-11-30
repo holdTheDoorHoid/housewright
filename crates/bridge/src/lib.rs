@@ -1221,6 +1221,7 @@ impl Bridge {
         };
         store.put(&safe)?;
         store.put(&Task {
+            rotation: Vec::new(),
             id: TaskId::new(),
             property: property.id,
             item: Some(safe.id),

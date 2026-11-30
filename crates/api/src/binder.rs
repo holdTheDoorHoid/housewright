@@ -336,6 +336,7 @@ impl Api {
         let p = self.focus_property()?;
         let today = self.today_in(&p.time_zone)?;
         let t = Task {
+            rotation: Vec::new(),
             id: TaskId::new(),
             property: p.id,
             item: None,

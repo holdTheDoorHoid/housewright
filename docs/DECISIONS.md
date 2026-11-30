@@ -3475,6 +3475,37 @@ keeps it. Anyone who can mark a job done can answer; only the owner and
 members can change the interval. Commands `was_due` and `decide_interval`.
 (Numbered D-340 so that the landlord-basics branch can use D-326 onward.)
 
+## Taking turns (2026-11-30)
+
+**D-350 Taking turns on a recurring job (Proposed).** From the feature
+review (Grocy and Donetick rotate chores; fits P8, one named owner at a
+time). On a task's page, "Take turns" lets an owner or member tick two or
+more people; the order they are ticked is the order of turns. After each
+Done the task passes to the person after whoever actually did it (counting
+from the doer, not the owner, so covering someone's turn uses up yours and
+theirs comes next); someone not on the list doing it counts from the
+owner. Undo recomputes from the latest Done that still counts, or, with none
+left, gives it back to whoever did the undone job. Only people take turns
+(not Home Assistant); someone who leaves the household is skipped.
+`task.rotation` is left out of files when empty, so older files and devices
+read them as before (an older device that edits the task drops the list and
+the owner simply stays). The page says "Owner: Alex, then Sam (taking
+turns)". Command: `review` with `set_turns` and `members` (empty to stop).
+
+## A calm "getting due" bar (2026-11-30)
+
+**D-351 Cards can show a bar instead of a date (Proposed).** From the
+feature review (Tody's and Sweepy's calm "getting due" bars; the ADHD
+persona). Settings › Text and contrast › "On the cards, show": Due dates
+(default) or A calm bar, per device like text size (D-324). The bar fills
+from the start of the round (the last Done, or one interval before the due
+date; `card.since`) to the due date, with words instead of dates: Not yet,
+Getting due (half way), Nearly due (85%), Ready to do (due or past it, never
+"late" or red, P10). Life-safety jobs always keep their date (P9), and so do
+jobs with no sensible bar (seasonal or usage schedules, moved, paused). A
+job's page shows the bar and the date together. Screen readers hear the
+words and "about 60% of the way".
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

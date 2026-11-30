@@ -48,6 +48,21 @@ export function dueText(c: Card, today: DateStr = todayStr()): string {
   return `Was due ${shortDate(c.due, today)}`;
 }
 
+/** The "getting due" bar (D-351): how far this round has come, in calm
+ * words. `null` where a bar would not say anything true (no due date, no
+ * start, paused, moved, done) and for life-safety jobs, which always keep
+ * their date (P9). */
+export function dueBar(c: Card, today: DateStr = todayStr()): { fraction: number; words: string } | null {
+  if (!c.due || !c.since || c.priority === 'life_safety') return null;
+  if (!['scheduled', 'due_soon', 'due', 'overdue'].includes(c.state)) return null;
+  const total = daysBetween(c.since, c.due);
+  if (total <= 0) return null;
+  const fraction = Math.min(1, Math.max(0, daysBetween(c.since, today) / total));
+  const left = daysBetween(today, c.due);
+  const words = left <= 0 ? 'Ready to do' : fraction >= 0.85 ? 'Nearly due' : fraction >= 0.5 ? 'Getting due' : 'Not yet';
+  return { fraction, words };
+}
+
 /** "Hallway · Smoke alarm" */
 export function placeText(c: {
   item_name: string | null;
