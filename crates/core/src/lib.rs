@@ -19,6 +19,7 @@ pub mod fields;
 pub mod history_import;
 pub mod hlc;
 pub mod ids;
+pub mod intensity;
 pub mod inventory;
 pub mod labels;
 pub mod landlord;

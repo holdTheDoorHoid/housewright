@@ -1,6 +1,7 @@
 <script lang="ts">
   import { call, currentBackend, type Weekday } from '../lib/api';
-  import { app, toast } from '../lib/state.svelte';
+  import { app, toast, refresh } from '../lib/state.svelte';
+  import type { Intensity } from '../lib/api';
   import { errorText } from '../lib/actions';
   import { reminders, resync, type Permission } from '../lib/reminders';
   import { saveFile } from '../lib/files';
@@ -185,6 +186,39 @@
     }
   }
 
+  // How thorough (D-325).
+  const LEVELS: { key: Intensity; label: string; hint: string }[] = [
+    { key: 'relaxed', label: 'Relaxed', hint: 'More time between routine jobs' },
+    { key: 'standard', label: 'Standard', hint: 'What the guides recommend' },
+    { key: 'thorough', label: 'Thorough', hint: 'Routine jobs come round sooner' },
+  ];
+  let level = $state<Intensity>('standard');
+  let levelBusy = $state(false);
+  $effect(() => {
+    call('intensity').then(
+      (r) => (level = r?.level ?? 'standard'),
+      () => {},
+    );
+  });
+  async function setLevel(next: Intensity) {
+    if (next === level || levelBusy) return;
+    const was = level;
+    level = next;
+    levelBusy = true;
+    try {
+      const r = await call('set_intensity', { level: next });
+      const changed = r.changed === 1 ? '1 job' : `${r.changed} jobs`;
+      const kept = r.kept ? ` Kept ${r.kept === 1 ? '1 you set' : `${r.kept} you set`} yourself.` : '';
+      toast({ text: r.changed ? `Changed how often for ${changed}.${kept}` : `Nothing needed changing.${kept}` }, 5000);
+      refresh();
+    } catch (err) {
+      level = was;
+      toast({ text: errorText(err) });
+    } finally {
+      levelBusy = false;
+    }
+  }
+
   function toggleDay(d: Weekday) {
     winDays = winDays.includes(d) ? winDays.filter((x) => x !== d) : [...winDays, d];
   }
@@ -298,6 +332,27 @@
     <a class="button" href="#/properties">Add another property</a>
   </p>
 
+  <h3 id="thorough-h">How thorough</h3>
+  <div class="levels" role="radiogroup" aria-labelledby="thorough-h" data-testid="intensity">
+    {#each LEVELS as l (l.key)}
+      <label class="level" class:on={level === l.key}>
+        <input
+          type="radio"
+          name="intensity"
+          value={l.key}
+          checked={level === l.key}
+          disabled={levelBusy}
+          onchange={() => setLevel(l.key)}
+        />
+        <span><strong>{l.label}</strong><span class="muted small">{l.hint}</span></span>
+      </label>
+    {/each}
+  </div>
+  <p class="muted small">
+    Changes how often routine jobs come round. Safety checks like smoke and CO alarms never change, and any
+    job where you set how often yourself is left as you set it.
+  </p>
+
   <h2>Your data</h2>
   <p>
     <a class="button" href="#/import-history" data-testid="import-history-link">Bring in old records</a>
@@ -371,6 +426,40 @@
 </section>
 
 <style>
+  .levels {
+    display: grid;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+  }
+  .level {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    min-height: var(--tap);
+    margin: 0;
+    font-weight: 450;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--control-line);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .level input {
+    width: 1.3rem;
+    min-height: 1.3rem;
+    height: 1.3rem;
+    flex: none;
+    margin: 0;
+    padding: 0;
+  }
+  .level.on {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .level > span {
+    display: flex;
+    flex-direction: column;
+  }
+
   .check {
     display: flex;
     gap: 0.6rem;

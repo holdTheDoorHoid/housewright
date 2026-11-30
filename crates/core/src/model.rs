@@ -337,6 +337,9 @@ pub struct Household {
     /// (D-173; `None` is [`crate::supplies::DEFAULT_SHOPPING_DAYS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shopping_days: Option<u32>,
+    /// How thorough the plan is (D-325); absent means standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<crate::intensity::Intensity>,
 }
 entity!(Household, Household);
 
