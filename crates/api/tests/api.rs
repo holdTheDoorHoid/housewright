@@ -600,7 +600,7 @@ fn notification_buttons_and_their_one_tap_moves() {
     );
     let until = m["until"].as_str().unwrap().to_string();
     assert!(
-        until > due && until > "2026-11-28".to_string(),
+        until > due && until.as_str() > "2026-11-28",
         "{due} -> {until}"
     );
     assert_eq!(m["card"]["state"], "snoozed");
