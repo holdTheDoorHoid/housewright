@@ -711,3 +711,18 @@ fn set_thumb_to_html(path: &std::path::Path, id: &Value, hash: &str) {
     )
     .unwrap();
 }
+
+#[test]
+fn renovations_and_permits_have_their_own_group() {
+    // D-322.
+    let mut a = setup();
+    call(
+        &mut a,
+        "save_fact",
+        json!({"group": "renovations", "label": "Roof replaced", "value": "2019 · permit B-2019-0412 · Ruiz Roofing"}),
+    );
+    let f = call(&mut a, "facts", Value::Null);
+    let text = f.to_string();
+    assert!(text.contains("Renovations and permits"), "{text}");
+    assert!(text.contains("B-2019-0412"));
+}

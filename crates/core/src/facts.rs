@@ -18,6 +18,9 @@ pub const GROUPS: &[(&str, &str, bool)] = &[
     ("finishes", "Finishes", false),
     ("access", "Access", true),
     ("utilities", "Utilities and accounts", true),
+    // D-322: what was done to the house, when, under which permit, by whom
+    // (the feature review's inspector: the largest trust item for a buyer).
+    ("renovations", "Renovations and permits", false),
     ("other", "Other", false),
 ];
 
