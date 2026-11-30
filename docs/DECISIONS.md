@@ -3417,8 +3417,8 @@ or at the next background sync after another device brought the report in
 (it then arrives as an ordinary synced record). Instant alerts with the app
 closed would need server push (D-18's paid extra), not built.
 
-**D-328 Tenant links that last until move-out (Proposed; changes D-182's
-expiry, the owner should confirm, Q-80).** A report link can be made to
+**D-328 Tenant links that last until move-out (Owner, 2026-11-30; changes
+D-182's expiry; answers Q-80: keep it opt-in per link, not the default).** A report link can be made to
 "work until they move out". Household devices renew it for a year at each
 check once it is within 60 days of its end (the existing Extend: the server
 still caps each record at 400 days and keeps every quota, D-189), and it
@@ -3848,11 +3848,6 @@ the owner can decide or do. The fix notes and the reasons are in
   other waits for the end of the person's quiet hours. Keep that, or hold
   emergencies too (the tenant's page already tells them to call 911 and the
   numbers you chose first)?
-- **Q-80** Tenant links that last until move-out (D-328) change D-182's
-  rule that every link runs out within a year unless someone presses
-  Extend: such a link is renewed by the household's devices and ends at
-  the move-out inspection or a Stop. Keep it as an opt-in per link, make it
-  the default for unit links, or drop it?
 - **Q-81** One link per contractor listing all their jobs (D-330), instead
   of one message with a link per job. It needs a new page release for
   hosting (D-216). Worth building?
