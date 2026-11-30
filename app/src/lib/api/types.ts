@@ -148,6 +148,8 @@ export interface CompletionInfo {
   /** "via Rivera Plumbing's link" (Phase 12). */
   via_link: string | null;
   category: CostCategory;
+  /** "Was it due?" (D-340), when answered. */
+  was_due: WasDue | null;
 }
 
 export type CostCategory = 'maintenance' | 'repair' | 'improvement';
@@ -194,6 +196,10 @@ export interface TaskDetail {
   needs: NeedLine[];
   /** Waiting for the next hardware-store trip (D-174). */
   waiting_for_store: boolean;
+  /** Whether "was it due?" is asked after Done (D-340). */
+  asks_was_due: boolean;
+  /** "Every 4 months instead?" when two answers in a row agree (D-340). */
+  interval_suggestion: IntervalSuggestion | null;
 }
 
 // -- tools and supplies (D-166 to D-178) ---------------------------------------
@@ -1003,6 +1009,8 @@ export interface Commands {
   answer_suggestion: [{ key: string; answer: SuggestionAnswer }, { switched_on: Card[] }];
   intensity: [None, IntensityOut];
   set_intensity: [{ level: Intensity }, IntensityOut];
+  was_due: [{ completion_id: string; answer: WasDue }, TaskDetail];
+  decide_interval: [{ task_id: string; accept: boolean }, TaskDetail];
   attachments: [{ about_kind: AboutKind; about_id: string }, AttachmentInfo[]];
   delete_attachment: [{ id: string }, { freed: number }];
   update_item: [
@@ -1971,6 +1979,8 @@ export const COMMANDS: Command[] = [
   'answer_suggestion',
   'intensity',
   'set_intensity',
+  'was_due',
+  'decide_interval',
   'history_import_preview',
   'history_import',
   'search',
@@ -2248,4 +2258,15 @@ export interface IntensityOut {
   changed: number;
   /** Tasks left alone because the person set the interval. */
   kept: number;
+}
+
+/** "Was it due?" after Done (D-340). */
+export type WasDue = 'could_wait' | 'about_right' | 'overdue';
+export interface IntervalSuggestion {
+  /** "4 months". */
+  every: string;
+  /** "3 months". */
+  now: string;
+  longer: boolean;
+  answers: number;
 }

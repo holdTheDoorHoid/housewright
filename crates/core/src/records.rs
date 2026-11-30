@@ -348,6 +348,8 @@ impl Store {
             contractor: None,
             contractor_cleared: false,
             category: None,
+            was_due: None,
+            interval_reviewed: false,
         };
         self.append(&d)?;
         Ok(d)
@@ -374,6 +376,8 @@ impl Store {
             contractor: None,
             contractor_cleared: false,
             category: Some(category),
+            was_due: None,
+            interval_reviewed: false,
         };
         self.append(&d)?;
         Ok(d)
@@ -404,9 +408,73 @@ impl Store {
             contractor,
             contractor_cleared: contractor.is_none(),
             category: None,
+            was_due: None,
+            interval_reviewed: false,
         };
         self.append(&d)?;
         Ok(d)
+    }
+
+    /// "Was it due?" after Done (D-340). Append-only; the latest wins.
+    pub fn set_was_due(
+        &mut self,
+        completion: CompletionId,
+        answer: crate::learn::WasDue,
+    ) -> Result<CompletionDetail> {
+        self.add_learn_detail(completion, Some(answer), false)
+    }
+
+    /// The person accepted or kept a suggested interval: answers up to and
+    /// including this completion stop counting (D-340).
+    pub fn mark_interval_reviewed(&mut self, completion: CompletionId) -> Result<CompletionDetail> {
+        self.add_learn_detail(completion, None, true)
+    }
+
+    fn add_learn_detail(
+        &mut self,
+        completion: CompletionId,
+        was_due: Option<crate::learn::WasDue>,
+        interval_reviewed: bool,
+    ) -> Result<CompletionDetail> {
+        let c: Completion = self.fetch(&completion.to_string())?;
+        if c.voids.is_some() {
+            return Err(Error::Invalid("that record cancels another".into()));
+        }
+        let d = CompletionDetail {
+            id: CompletionDetailId::new(),
+            completion,
+            by: self.author()?,
+            at: self.now(),
+            costs: None,
+            values: Default::default(),
+            contractor: None,
+            contractor_cleared: false,
+            category: None,
+            was_due,
+            interval_reviewed,
+        };
+        self.append(&d)?;
+        Ok(d)
+    }
+
+    /// A task's "was it due?" answers since the person last decided on a
+    /// suggestion (oldest first), and the completion they belong to.
+    pub fn was_due_answers(
+        &self,
+        task: TaskId,
+    ) -> Result<Vec<(CompletionId, crate::learn::WasDue)>> {
+        let mut out = Vec::new();
+        for c in self.effective_completions(task)? {
+            let details = self.completion_details(c.id)?;
+            if details.iter().any(|d| d.interval_reviewed) {
+                out.clear();
+                continue;
+            }
+            if let Some(a) = details.iter().rev().find_map(|d| d.was_due) {
+                out.push((c.id, a));
+            }
+        }
+        Ok(out)
     }
 
     pub fn completion_details(&self, completion: CompletionId) -> Result<Vec<CompletionDetail>> {
