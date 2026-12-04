@@ -8,9 +8,11 @@
 //!   it and the recovery identity, at epoch 0.
 //! * Version n+1 names the hash of version n, and must be signed by a
 //!   device that version n lists as an owner (or the recovery identity).
-//! * Entries never change once added. A removed device moves to `removed`,
-//!   with the highest batch number its remover had seen from it; removing
-//!   anyone forces a new epoch.
+//! * Entries never change once added, except that an owner may mark a
+//!   member's device as the household's Home Assistant bridge
+//!   ([`RosterEntry::bridge`], D-364). A removed device moves to
+//!   `removed`, with the highest batch number its remover had seen from
+//!   it; removing anyone forces a new epoch.
 //! * Every client checks every step ([`verify_next`]); the server checks
 //!   too, but nobody relies on it.
 //!
@@ -78,6 +80,44 @@ pub struct RosterEntry {
     /// The device's name, sealed (see [`seal_label`]).
     #[serde(with = "b64_vec")]
     pub label: Vec<u8>,
+    /// An owner says this device is the household's Home Assistant bridge
+    /// (D-364): set when an owner pairs one, or later by an owner's device
+    /// for one paired before. Only a member's device can be one. Left out
+    /// when false, so older devices and servers read the roster as before;
+    /// they also drop it when they write the next version, so a device is
+    /// a bridge when *any* version of the chain marks it
+    /// ([`bridge_in_chain`]), and the mark is not part of an entry's
+    /// identity when versions are compared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge: bool,
+}
+
+impl RosterEntry {
+    /// The same entry, the bridge mark aside (an older device drops it).
+    pub fn same_as(&self, other: &RosterEntry) -> bool {
+        self.device == other.device
+            && self.member == other.member
+            && self.role == other.role
+            && self.added_in == other.added_in
+            && self.label == other.label
+    }
+}
+
+impl RemovedEntry {
+    fn same_as(&self, other: &RemovedEntry) -> bool {
+        self.entry.same_as(&other.entry)
+            && self.removed_in == other.removed_in
+            && self.last_seq == other.last_seq
+            && self.last_hash == other.last_hash
+    }
+}
+
+/// Whether any version of a verified chain marks `id` as the household's
+/// Home Assistant bridge (D-364). Every version is signed by an owner (or
+/// the recovery identity), so the mark is the owners' word, never a
+/// member's.
+pub fn bridge_in_chain(bodies: &[RosterBody], id: DeviceId) -> bool {
+    bodies.iter().any(|b| b.find(id).is_some_and(|e| e.bridge))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +278,9 @@ fn check_devices(b: &RosterBody) -> Result<()> {
             return Err(bad("devices not sorted or repeated"));
         }
         last = Some(e.device.id);
+        if e.bridge && e.role != DeviceRole::Member {
+            return Err(bad("only a member's device can be a bridge"));
+        }
     }
     // Removed devices are sorted too, with no device twice: a second,
     // different record for the same device would make every later version
@@ -339,7 +382,10 @@ pub fn verify_next(
         .map(|r| (r.entry.device.id, r))
         .collect();
     for r in &prev.removed {
-        if n.find_removed(r.entry.device.id) != Some(r) {
+        if !n
+            .find_removed(r.entry.device.id)
+            .is_some_and(|x| x.same_as(r))
+        {
             return Err(bad("a removal was undone or changed"));
         }
     }
@@ -348,7 +394,11 @@ pub fn verify_next(
         if old.contains_key(&r.entry.device.id) {
             continue;
         }
-        if prev.find(r.entry.device.id) != Some(&r.entry) || r.removed_in != n.version {
+        if !prev
+            .find(r.entry.device.id)
+            .is_some_and(|e| e.same_as(&r.entry))
+            || r.removed_in != n.version
+        {
             return Err(bad("removed a device that was not there"));
         }
         newly_removed += 1;
@@ -362,7 +412,9 @@ pub fn verify_next(
         let kept = n.find(e.device.id);
         let gone = n.find_removed(e.device.id).is_some();
         match (kept, gone) {
-            (Some(k), false) if k == e => {}
+            // The bridge mark may be added by an owner (D-364), or dropped
+            // by an older device that does not know it.
+            (Some(k), false) if k.same_as(e) => {}
             (None, true) => {}
             _ => return Err(bad("an existing device was changed")),
         }
@@ -479,6 +531,7 @@ mod tests {
             role,
             added_in: v,
             label: vec![0; 4],
+            bridge: false,
         }
     }
 
@@ -558,6 +611,80 @@ mod tests {
         b4.sort();
         let s4 = SignedRoster::sign(&b4, &owner).unwrap();
         assert!(verify_next(&s3, &b3, &s4).is_err());
+    }
+
+    #[test]
+    fn an_owner_marks_the_bridge_and_an_older_device_may_drop_the_mark() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let ha = DeviceSecret::generate().unwrap();
+        let phone = DeviceSecret::generate().unwrap();
+        let space = SpaceId::random().unwrap();
+        let (g, gb) = genesis(&owner, &rec, space);
+        // Paired before the roster could say so: not marked.
+        let mut b2 = gb.successor(&g, 2);
+        b2.devices.push(entry(&ha, DeviceRole::Member, 2));
+        b2.devices.push(entry(&phone, DeviceRole::Member, 2));
+        b2.sort();
+        let s2 = SignedRoster::sign(&b2, &owner).unwrap();
+        verify_next(&g, &gb, &s2).unwrap();
+        // An owner marks it later.
+        let mut b3 = b2.successor(&s2, 3);
+        b3.devices
+            .iter_mut()
+            .find(|e| e.device.id == ha.id())
+            .unwrap()
+            .bridge = true;
+        let s3 = SignedRoster::sign(&b3, &owner).unwrap();
+        verify_next(&s2, &b2, &s3).unwrap();
+        // The mark is left out of the JSON when false.
+        assert!(
+            !String::from_utf8(s2.body.clone())
+                .unwrap()
+                .contains("bridge")
+        );
+        assert!(
+            String::from_utf8(s3.body.clone())
+                .unwrap()
+                .contains("\"bridge\":true")
+        );
+        // A member cannot sign the mark onto their own phone.
+        let mut b3m = b2.successor(&s2, 3);
+        b3m.devices
+            .iter_mut()
+            .find(|e| e.device.id == phone.id())
+            .unwrap()
+            .bridge = true;
+        assert!(verify_next(&s2, &b2, &SignedRoster::sign(&b3m, &phone).unwrap()).is_err());
+        // Only a member's device can be one.
+        let mut b3o = b2.successor(&s2, 3);
+        b3o.devices
+            .iter_mut()
+            .find(|e| e.device.id == owner.id())
+            .unwrap()
+            .bridge = true;
+        assert!(verify_next(&s2, &b2, &SignedRoster::sign(&b3o, &owner).unwrap()).is_err());
+        // An older device writes the next version without the mark, and
+        // removes the bridge without it: both still verify, and the chain
+        // still says it was the bridge.
+        let mut b4 = b3.successor(&s3, 4);
+        for e in b4.devices.iter_mut() {
+            e.bridge = false;
+        }
+        let s4 = SignedRoster::sign(&b4, &owner).unwrap();
+        verify_next(&s3, &b3, &s4).unwrap();
+        let bodies = verify_chain(&[g.clone(), s2.clone(), s3.clone(), s4.clone()]).unwrap();
+        assert!(bridge_in_chain(&bodies, ha.id()));
+        assert!(!bridge_in_chain(&bodies, phone.id()));
+        assert!(!bridge_in_chain(&bodies[..2], ha.id()));
+        // Anything else about an entry still may not change.
+        let mut b4x = b3.successor(&s3, 4);
+        b4x.devices
+            .iter_mut()
+            .find(|e| e.device.id == ha.id())
+            .unwrap()
+            .member = "m2".into();
+        assert!(verify_next(&s3, &b3, &SignedRoster::sign(&b4x, &owner).unwrap()).is_err());
     }
 
     #[test]

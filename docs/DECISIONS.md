@@ -3924,6 +3924,34 @@ keep the grid check alone.
    that edits the bridge's member record drops the field; the bridge
    writes it again within a minute.
 
+**D-364 Which device is the bridge is the owners' word, in the roster
+(Proposed; review of PR #51, Medium).** Refines D-342, D-343 and D-363.
+Until now a device was offered as a sender because its member record said
+Home Assistant and (D-363) listed it in `can_send`, and it had a name; a
+member writes all three about themselves, so a member could make their own
+phone look like the bridge, be chosen, and receive someone's sealed
+details (a Matrix access token is the whole account). Now the signed roster
+says it: an entry may carry `bridge: true`, set by the owner's device when
+it pairs Home Assistant (the invitation says so), so it is signed by an
+owner like everything else in the roster. Only a member's device can be
+marked. The app offers, and the core seals details to, only a marked
+device; `can_send` then only tells a bridge that can send from an older
+one (D-363). Older devices and servers ignore the field and accept versions
+that carry it; an older device that writes the next version drops it, so a
+device counts as the bridge when any version of the chain marks it, and
+versions are compared with the mark set aside. Households paired before:
+the next owner's device to sync marks, in one new roster version, each
+member's device whose member record says Home Assistant *and* whose kind
+was written by a member with an owner's device (the owner who paired it;
+pairing writes it). A member who set their own record to Home Assistant
+wrote the kind themselves, so their phone is never marked. Nothing is
+asked of the owner. Until an owner's device has synced once, a bridge
+paired before is not offered for new channels, but it goes on sending the
+ones it has: the bridge does not check its own mark, which would protect
+nothing (a disguised phone runs whatever code its owner likes) and would
+stop working channels. Channels already sealed to a disguised phone are
+not found or undone.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

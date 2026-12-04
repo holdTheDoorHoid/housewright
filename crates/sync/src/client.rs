@@ -453,6 +453,7 @@ impl SyncClient {
                     role: DeviceRole::Owner,
                     added_in: 1,
                     label: seal_label(&chain, space, me.id, device_name)?,
+                    bridge: false,
                 },
                 RosterEntry {
                     device: rec.public(),
@@ -460,6 +461,7 @@ impl SyncClient {
                     role: DeviceRole::Recovery,
                     added_in: 1,
                     label: seal_label(&chain, space, rec.id(), "Recovery key")?,
+                    bridge: false,
                 },
             ],
             removed: vec![],
@@ -2219,6 +2221,54 @@ impl SyncClient {
         ))
     }
 
+    /// Mark household devices as the Home Assistant bridge in a new roster
+    /// version (an owner's action, D-364): for a bridge paired before the
+    /// roster could say so. Only members' devices still in the household
+    /// and not yet marked are marked; returns whether a version was sent.
+    pub fn mark_bridges(&mut self, store: &mut Store, devices: &[DeviceId]) -> Result<bool> {
+        for attempt in 0..3 {
+            let mut st = State::load(store)?;
+            if st.config.role != DeviceRole::Owner {
+                return Ok(false);
+            }
+            self.refresh(store, &mut st)?;
+            let latest = st.latest().clone();
+            let todo: Vec<DeviceId> = devices
+                .iter()
+                .copied()
+                .filter(|d| {
+                    latest
+                        .find(*d)
+                        .is_some_and(|e| e.role == DeviceRole::Member)
+                        && !housewright_crypto::roster::bridge_in_chain(&st.bodies, *d)
+                })
+                .collect();
+            if todo.is_empty() {
+                return Ok(false);
+            }
+            let chain = st.chain.clone();
+            let mut next = latest.successor(st.rosters.last().expect("non-empty"), now_ms(store));
+            for e in next.devices.iter_mut() {
+                if todo.contains(&e.device.id) {
+                    e.bridge = true;
+                }
+            }
+            match self.publish_roster(store, &mut st, next, &chain, None, None, None) {
+                Ok(()) => {
+                    st.save(store)?;
+                    return Ok(true);
+                }
+                Err(SyncError::Server { code, .. }) if code == "conflict" && attempt < 2 => {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(SyncError::Invalid(
+            "The household kept changing; try again in a moment.".into(),
+        ))
+    }
+
     /// Sign and send a new roster version with envelopes for `chain` to
     /// every device that needs them; on success, append it locally.
     #[allow(clippy::too_many_arguments)]
@@ -2311,6 +2361,7 @@ impl SyncClient {
             role: DeviceRole::Recovery,
             added_in: next.version,
             label: seal_label(&new_chain, latest.space, rec.id(), "Recovery key")?,
+            bridge: false,
         });
         next.epoch += 1;
         next.sort();
@@ -2428,6 +2479,7 @@ impl SyncClient {
             role: DeviceRole::Owner,
             added_in: next.version,
             label: seal_label(&chain, view.space, me.id, device_name)?,
+            bridge: false,
         });
         next.sort();
         self.publish_roster(store, &mut rec_state, next, &chain, None, None, None)?;
