@@ -47,6 +47,15 @@ pub const LAST_SENT_EVERY_MS: i64 = 12 * 60 * 60 * 1000;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// A channel whose "paused" was last set off by someone who may not
+/// change it: the sender keeps it paused, and says so (D-343, D-363).
+pub const PAUSED_UNTRUSTED: &str = "Treated as paused: it was last changed from a device that may not change this person's channel. Open it and save it again to resume.";
+/// The same for "No details" set off: it is sent without details.
+pub const DETAILS_UNTRUSTED: &str = "Sent without details: they were switched on from a device that may not change this person's channel. Open it and save it again to send details.";
+/// What the app says about a bridge too old to send (D-363).
+pub const BRIDGE_TOO_OLD: &str =
+    "Update the Home Assistant bridge to send reminders to other apps.";
+
 /// What [`Api::person_plan`] is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanFor {
@@ -118,8 +127,12 @@ pub struct NotifyOverview {
     /// Sync is set up here (channels need it: the sender is another
     /// device).
     pub sync_on: bool,
-    /// Devices that can send: the household's always-on bridges.
+    /// Devices that can send: the household's always-on bridges that say
+    /// they can (D-363).
     pub senders: Vec<SenderOut>,
+    /// Bridges that do not say so (too old to send): not offered, and the
+    /// app says why ([`BRIDGE_TOO_OLD`]).
+    pub old_senders: Vec<SenderOut>,
     pub channels: Vec<ChannelOut>,
     /// The words to show when this phone hides reminder details on its
     /// lock screen (D-296 applies to this phone only).
@@ -246,26 +259,103 @@ impl Api {
     }
 
     /// Devices that may send: household devices acting as a Home
-    /// Assistant member (the always-on bridge, D-342).
-    fn senders(&self) -> Result<Vec<SenderOut>, ApiError> {
+    /// Assistant member (the always-on bridge, D-342) that say they can
+    /// send (D-363: the bridge's own member lists the device in
+    /// `can_send`, and wrote that itself). Then the bridges that do not.
+    fn senders_and_old(&self) -> Result<(Vec<SenderOut>, Vec<SenderOut>), ApiError> {
         let devices = housewright_sync::notes::known_devices(&self.store)?;
-        let mut out = Vec::new();
+        let (mut can, mut old) = (Vec::new(), Vec::new());
         for d in devices {
-            let bridge = d
+            let Some(m) = d
                 .member
                 .parse::<MemberId>()
                 .ok()
                 .and_then(|m| self.store.get::<Member>(&m.to_string()).ok().flatten())
-                .is_some_and(|m| m.kind == MemberKind::HomeAssistant);
-            if bridge {
-                out.push(SenderOut {
-                    id: d.id,
-                    name: d.name,
-                    this_device: d.this_device,
-                });
+                .filter(|m| m.kind == MemberKind::HomeAssistant)
+            else {
+                continue;
+            };
+            let said_so = m.can_send.contains(&d.id)
+                && self
+                    .store
+                    .field_author(EntityKind::Member, &m.id.to_string(), "can_send")?
+                    == Some(m.id);
+            let out = SenderOut {
+                id: d.id,
+                name: d.name,
+                this_device: d.this_device,
+            };
+            if said_so {
+                can.push(out);
+            } else {
+                old.push(out);
             }
         }
-        Ok(out)
+        Ok((can, old))
+    }
+
+    /// On a bridge: say, on its own member record, that this device can
+    /// send reminders to other apps (D-363), so the app offers it. Writes
+    /// (and syncs) only when it is not said yet. Returns whether it wrote.
+    pub fn notify_advertise(&mut self) -> Result<bool, ApiError> {
+        let Some(me) = housewright_sync::notes::this_device(&self.store)? else {
+            return Ok(false);
+        };
+        let author = self.store.author()?;
+        let Some(mut m) = self.store.get::<Member>(&author.to_string())? else {
+            return Ok(false);
+        };
+        if m.kind != MemberKind::HomeAssistant {
+            return Ok(false);
+        }
+        let by_me = self
+            .store
+            .field_author(EntityKind::Member, &m.id.to_string(), "can_send")?
+            == Some(m.id);
+        if m.can_send.contains(&me) && by_me {
+            return Ok(false);
+        }
+        // Only this member's own devices still in the household.
+        let mine: std::collections::BTreeSet<String> =
+            housewright_sync::notes::known_devices(&self.store)?
+                .into_iter()
+                .filter(|d| d.member == m.id.to_string())
+                .map(|d| d.id)
+                .collect();
+        m.can_send.retain(|d| mine.contains(d) && *d != me);
+        m.can_send.push(me);
+        self.store.put_rewriting(&m, &["can_send"])?;
+        Ok(true)
+    }
+
+    /// Members with an owner's device in the latest roster.
+    fn owner_members(&self) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        Ok(housewright_sync::notes::known_devices(&self.store)?
+            .into_iter()
+            .filter(|d| d.role == DeviceRole::Owner)
+            .map(|d| d.member)
+            .collect())
+    }
+
+    /// Whether `field` of `c` counts (D-343): its current value was written
+    /// by the channel's person or by a member with an owner's device in the
+    /// latest roster. A field never written has its default, set by
+    /// whoever made the record.
+    fn field_trusted(
+        &self,
+        c: &NotifyChannel,
+        field: &str,
+        owners: &std::collections::BTreeSet<String>,
+    ) -> Result<bool, ApiError> {
+        Ok(
+            match self
+                .store
+                .field_author(EntityKind::NotifyChannel, &c.id.to_string(), field)?
+            {
+                None => true,
+                Some(m) => m == c.person || owners.contains(&m.to_string()),
+            },
+        )
     }
 
     fn notify_overview(&self) -> Result<NotifyOverview, ApiError> {
@@ -283,9 +373,11 @@ impl Api {
                 .cmp(&b.person_name)
                 .then(a.label.cmp(&b.label))
         });
+        let (senders, old_senders) = self.senders_and_old()?;
         Ok(NotifyOverview {
             sync_on: housewright_sync::notes::this_device(&self.store)?.is_some(),
-            senders: self.senders()?,
+            senders,
+            old_senders,
             channels,
             lock_screen_hidden: self.lock_screen_hidden()?,
         })
@@ -392,7 +484,11 @@ impl Api {
                 "give it a short name (up to 60 characters), like \"Family Discord\"".to_string(),
             ));
         }
-        if !self.senders()?.iter().any(|s| s.id == a.sender) {
+        let (senders, old) = self.senders_and_old()?;
+        if !senders.iter().any(|s| s.id == a.sender) {
+            if old.iter().any(|s| s.id == a.sender) {
+                return Err(ApiError::invalid(BRIDGE_TOO_OLD.to_string()));
+            }
             return Err(ApiError::invalid(
                 "choose a device that sends: the household's Home Assistant bridge".to_string(),
             ));
@@ -451,10 +547,27 @@ impl Api {
             warnings = s.channel().check().map_err(ApiError::invalid)?;
             self.seal_channel(&mut c, s)?;
         }
+        // Saving as the person (or an owner) makes "no details", "paused"
+        // and when the sender was chosen theirs again, even when unchanged
+        // (the sender believes only their writes, D-343, D-363). A start
+        // someone else set is not kept: the sender starts again from now.
+        let owners = self.owner_members()?;
+        let mut rewrite = Vec::new();
+        if a.id.is_some() {
+            for f in ["no_details", "paused"] {
+                if !self.field_trusted(&c, f, &owners)? {
+                    rewrite.push(f);
+                }
+            }
+            if !self.field_trusted(&c, "sender_since", &owners)? {
+                c.sender_since = now;
+                rewrite.push("sender_since");
+            }
+        }
         c.label = label;
         c.no_details = a.no_details;
         c.paused = a.paused;
-        self.store.put(&c)?;
+        self.store.put_rewriting(&c, &rewrite)?;
         Ok(SavedChannel {
             channel: self.channel_out(&c)?,
             warnings,
@@ -488,6 +601,10 @@ pub struct NotifyRound {
     /// Channels that could not be looked at, with the kind of error (for
     /// the sender's log; never a value).
     pub errors: Vec<String>,
+    /// Per channel: a problem that lasts while it is sent (details were
+    /// switched on by someone who may not), kept rather than cleared when
+    /// a message goes.
+    standing: BTreeMap<String, &'static str>,
 }
 
 /// An item of a round and what happened to it.
@@ -566,6 +683,9 @@ struct Ready {
     /// "No details", as trusted (D-343): on unless the person or an owner
     /// set it off.
     no_details: bool,
+    /// [`DETAILS_UNTRUSTED`] when "no details" is on only because whoever
+    /// set it off may not.
+    standing: Option<&'static str>,
     settings: Settings,
     secret: String,
 }
@@ -636,17 +756,24 @@ impl Api {
 
     fn load_state(&self, c: &NotifyChannel, now_ms: i64) -> Result<LocalState, ApiError> {
         let since = c.sender_since.as_millisecond();
+        // `sender_since` sits outside the signed note too. A value someone
+        // else wrote does not start a new record (that would reset the
+        // daily cap and the retries each time it changed), and none moves
+        // the start past now: a start in the future would silence the
+        // channel until then (D-363).
+        let trusted = self.field_trusted(c, "sender_since", &self.owner_members()?)?;
         let st: Option<LocalState> = self
             .store
             .meta(&state_key(&c.id))?
             .and_then(|s| serde_json::from_str(&s).ok());
         Ok(match st {
-            Some(s) if s.since_ms == since => s,
+            Some(s) if s.since_ms == since || !trusted => s,
             // First seen here (or chosen again): nothing planned before
-            // now is sent, and nothing before the choice.
+            // now is sent (and so nothing before the choice, which is no
+            // later than now).
             _ => LocalState {
                 since_ms: since,
-                cursor_ms: now_ms.max(since),
+                cursor_ms: now_ms,
                 ..Default::default()
             },
         })
@@ -693,6 +820,28 @@ impl Api {
         fresh.status = Some(s);
         self.store.put(&fresh)?;
         Ok(true)
+    }
+
+    /// The problem this device last wrote for `c`, if any.
+    fn own_problem(&self, c: &NotifyChannel) -> Result<Option<String>, ApiError> {
+        let me = housewright_sync::notes::this_device(&self.store)?.unwrap_or_default();
+        Ok(c.status
+            .as_ref()
+            .filter(|s| s.device == me)
+            .and_then(|s| s.problem.clone()))
+    }
+
+    /// Clear a problem about who changed the channel once it no longer
+    /// applies.
+    fn clear_trust_problem(&mut self, c: &NotifyChannel) -> Result<bool, ApiError> {
+        let p = self.own_problem(c)?;
+        if !matches!(p.as_deref(), Some(PAUSED_UNTRUSTED | DETAILS_UNTRUSTED)) {
+            return Ok(false);
+        }
+        self.set_status(c, |s| {
+            s.problem = None;
+            s.problem_since = None;
+        })
     }
 
     fn problem(&mut self, c: &NotifyChannel, words: &str) -> Result<bool, ApiError> {
@@ -748,13 +897,7 @@ impl Api {
         let Some(me) = housewright_sync::notes::this_device(&self.store)? else {
             return Ok(vec![]);
         };
-        // Members with an owner's device in the latest roster.
-        let owners: std::collections::BTreeSet<String> =
-            housewright_sync::notes::known_devices(&self.store)?
-                .into_iter()
-                .filter(|d| d.role == DeviceRole::Owner)
-                .map(|d| d.member)
-                .collect();
+        let owners = self.owner_members()?;
         let mut out = Vec::new();
         for c in self.store.list::<NotifyChannel>()? {
             if c.sender != me {
@@ -766,26 +909,23 @@ impl Api {
             // the safe reading: refused, no details, paused (D-343). A
             // field never written has its default, set by whoever made the
             // record (and a record made by anyone else has no note that
-            // opens).
-            let id = c.id.to_string();
-            let trusted = |field: &str| -> Result<bool, ApiError> {
-                Ok(
-                    match self
-                        .store
-                        .field_author(EntityKind::NotifyChannel, &id, field)?
-                    {
-                        None => true,
-                        Some(m) => m == c.person || owners.contains(&m.to_string()),
-                    },
-                )
-            };
-            let paused = c.paused || !trusted("paused")?;
-            let no_details = c.no_details || !trusted("no_details")?;
-            let sealed_ok = trusted("sealed")?;
-            if paused {
+            // opens). Where the app would show something else (not paused,
+            // with details), a problem says so (D-363).
+            let paused_ok = self.field_trusted(&c, "paused", &owners)?;
+            let details_ok = self.field_trusted(&c, "no_details", &owners)?;
+            let sealed_ok = self.field_trusted(&c, "sealed", &owners)?;
+            if c.paused {
                 self.pass_over(&c, now_ms)?;
+                self.clear_trust_problem(&c)?;
                 continue;
             }
+            if !paused_ok {
+                self.pass_over(&c, now_ms)?;
+                self.problem(&c, PAUSED_UNTRUSTED)?;
+                continue;
+            }
+            let standing = (!c.no_details && !details_ok).then_some(DETAILS_UNTRUSTED);
+            let no_details = c.no_details || standing.is_some();
             if !sealed_ok {
                 self.pass_over(&c, now_ms)?;
                 self.problem(
@@ -796,12 +936,28 @@ impl Api {
             }
             match self.open_channel(&c) {
                 Ok((settings, secret)) => match settings.channel().check() {
-                    Ok(_) => out.push(Ready {
-                        channel: c,
-                        no_details,
-                        settings,
-                        secret,
-                    }),
+                    Ok(_) => {
+                        match standing {
+                            // Said once; a failure's words take its place
+                            // until a message goes again.
+                            Some(w) => {
+                                let p = self.own_problem(&c)?;
+                                if p.is_none() || p.as_deref() == Some(PAUSED_UNTRUSTED) {
+                                    self.problem(&c, w)?;
+                                }
+                            }
+                            None => {
+                                self.clear_trust_problem(&c)?;
+                            }
+                        }
+                        out.push(Ready {
+                            channel: c,
+                            no_details,
+                            standing,
+                            settings,
+                            secret,
+                        })
+                    }
                     Err(e) => {
                         self.pass_over(&c, now_ms)?;
                         self.problem(&c, &format!("The details no longer check out: {e}"))?;
@@ -831,14 +987,21 @@ impl Api {
             return Ok(round);
         }
         let facts = self.round_facts()?;
+        // Say this device can send (D-363); a failure here never stops a
+        // round.
+        let _ = self.notify_advertise();
         for ready in self.my_channels(now_ms)? {
             let cid = ready.channel.id.to_string();
+            if let Some(w) = ready.standing {
+                round.standing.insert(cid.clone(), w);
+            }
             if let Err(e) = self.prepare_channel(&ready, &facts, now, &mut round) {
                 round.errors.push(e.code);
                 // The round goes on without it; nothing was marked handled.
                 round.items.retain(|o| o.channel != cid);
                 round.checked.retain(|c| *c != cid);
                 round.held.remove(&cid);
+                round.standing.remove(&cid);
             }
         }
         Ok(round)
@@ -1057,6 +1220,7 @@ impl Api {
             st.sent.retain(|_, t| *t > oldest);
             self.save_state(&c.id, &st)?;
             let now_ms = now.as_millisecond();
+            let standing = round.standing.get(&cid).copied();
             changed |= self.set_status(&c, |s| {
                 if let Some(t) = test {
                     s.test = Some(t);
@@ -1067,8 +1231,19 @@ impl Api {
                         s.problem_since = Some(now);
                     }
                 } else if sent_one {
-                    let cleared = s.problem.take().is_some();
-                    s.problem_since = None;
+                    let cleared = match standing {
+                        Some(w) => {
+                            if s.problem.as_deref() != Some(w) {
+                                s.problem = Some(w.to_string());
+                                s.problem_since = Some(now);
+                            }
+                            false
+                        }
+                        None => {
+                            s.problem_since = None;
+                            s.problem.take().is_some()
+                        }
+                    };
                     if cleared
                         || s.last_sent
                             .is_none_or(|t| now_ms - t.as_millisecond() >= LAST_SENT_EVERY_MS)

@@ -419,6 +419,13 @@ pub struct Member {
     /// same and older app versions ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helper: bool,
+    /// For a Home Assistant member (the bridge, D-342): its devices (ids
+    /// in the roster, hex) that can send reminders to other apps. Written
+    /// by the bridge itself, about itself; the app offers a bridge as a
+    /// sender only when that member wrote it (D-363). Left out of files
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub can_send: Vec<String>,
 }
 entity!(Member, Member);
 

@@ -28,7 +28,7 @@ pub mod webhook;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(feature = "native")]
-pub use native::send;
+pub use native::{Lookup, SystemLookup, address_allowed, send, send_with};
 
 /// How long one request may take in all (connecting, sending, the answer).
 pub const TIMEOUT_SECS: u64 = 10;
@@ -362,6 +362,20 @@ pub fn private_host(host: &url::Host<&str>) -> bool {
     }
 }
 
+/// A link-local address (169.254/16, fe80::/10), typed as one: cloud
+/// metadata services live there, and no server people run does, so it is
+/// refused whatever the scheme.
+fn link_local(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(a) => a.is_link_local(),
+        url::Host::Ipv6(a) => {
+            (a.segments()[0] & 0xffc0) == 0xfe80
+                || a.to_ipv4_mapped().is_some_and(|v| v.is_link_local())
+        }
+        url::Host::Domain(_) => false,
+    }
+}
+
 /// A checked server address, without a trailing slash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
@@ -383,6 +397,12 @@ pub fn check_url(text: &str, plain_for_private: bool) -> Result<Checked, String>
         return Err(bad());
     }
     let host = u.host().ok_or_else(bad)?;
+    if link_local(&host) {
+        return Err(
+            "That address (169.254… or fe80…) is not one a server uses. Use your server's own address."
+                .into(),
+        );
+    }
     match u.scheme() {
         "https" => Ok(Checked {
             url: u.clone(),
@@ -420,6 +440,9 @@ pub fn may_send_to(url: &str) -> bool {
         return false;
     };
     if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    if u.host().is_some_and(|h| link_local(&h)) {
         return false;
     }
     match (u.scheme(), u.host()) {
@@ -537,6 +560,11 @@ mod tests {
         assert!(check_url("http://169.254.169.254/latest", true).is_err());
         assert!(check_url("http://[fe80::1]/", true).is_err());
         assert!(!may_send_to("http://169.254.169.254/"));
+        // Nor over https (D-347, review LOW 2).
+        assert!(check_url("https://169.254.169.254/latest", false).is_err());
+        assert!(check_url("https://[fe80::1]/", true).is_err());
+        assert!(!may_send_to("https://169.254.169.254/"));
+        assert!(!may_send_to("https://[::ffff:169.254.169.254]/"));
         // A server address has no query.
         assert!(check_server("https://ntfy.example.org/?auth=x").is_err());
         assert!(check_server("https://ntfy.example.org/sub").is_ok());

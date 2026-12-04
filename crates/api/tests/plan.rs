@@ -408,6 +408,7 @@ fn limited_members_cannot_change_the_plan() {
         contact: None,
         reminders: None,
         helper: false,
+        can_send: Vec::new(),
     })
     .unwrap();
     s.set_author(m).unwrap();

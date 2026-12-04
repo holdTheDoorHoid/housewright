@@ -228,6 +228,7 @@ fn limited_members_see_only_their_tasks() {
         contact: None,
         reminders: None,
         helper: false,
+        can_send: Vec::new(),
     };
     h.store.put(&kid).unwrap();
     let mut t = h.store.list::<Task>().unwrap().remove(0);

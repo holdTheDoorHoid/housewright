@@ -537,6 +537,14 @@ impl Store {
     /// Create or update an ordinary (last-writer-wins) entity. Emits one op per
     /// changed field; returns how many. Unchanged fields produce no ops.
     pub fn put<E: Entity>(&mut self, entity: &E) -> Result<usize> {
+        self.put_rewriting(entity, &[])
+    }
+
+    /// [`Store::put`], also writing each of `rewrite` again even when its
+    /// value is unchanged, so this device's member becomes its author
+    /// (`Store::field_author`). For a field whose meaning depends on who
+    /// wrote it, set again by someone allowed to (D-343, D-363).
+    pub fn put_rewriting<E: Entity>(&mut self, entity: &E, rewrite: &[&str]) -> Result<usize> {
         if E::KIND.append_only() {
             return Err(Error::Invalid(format!(
                 "{} is append-only; use append()",
@@ -557,12 +565,17 @@ impl Store {
         };
         let mut ops = Vec::new();
         for (k, v) in &new {
-            if old.get(k) != Some(v) {
+            if old.get(k) != Some(v) || rewrite.contains(&k.as_str()) {
                 ops.push(self.make_op(E::KIND, &id, k, v.clone())?);
             }
         }
         for k in old.keys() {
             if !new.contains_key(k) {
+                ops.push(self.make_op(E::KIND, &id, k, Value::Null)?);
+            }
+        }
+        for k in rewrite {
+            if !new.contains_key(*k) && !old.contains_key(*k) {
                 ops.push(self.make_op(E::KIND, &id, k, Value::Null)?);
             }
         }

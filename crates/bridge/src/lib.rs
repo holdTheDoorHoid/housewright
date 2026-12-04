@@ -223,7 +223,15 @@ impl Bridge {
     /// Sync now if sync is set up. Errors land in the status.
     pub fn sync_quietly(&mut self) {
         if self.is_paired() {
+            // This bridge sends reminders to other apps: say so before
+            // syncing, so the app offers it as a sender (D-363).
+            let _ = self.api.notify_advertise();
             self.api.sync_quietly();
+            // Someone else's change to it may have arrived (and won): say
+            // it again, at once.
+            if self.api.notify_advertise().unwrap_or(false) {
+                self.api.sync_quietly();
+            }
         }
     }
 
@@ -1143,7 +1151,12 @@ impl Bridge {
     }
 
     pub fn pair_poll(&mut self) -> Result<Value, ApiError> {
-        self.api.call("sync_join_poll", Value::Null)
+        let v = self.api.call("sync_join_poll", Value::Null)?;
+        if v["state"] == "done" {
+            // Joined: say at once that this bridge can send (D-363).
+            self.sync_quietly();
+        }
+        Ok(v)
     }
 
     pub fn pair_confirm(&mut self, matches: bool) -> Result<Value, ApiError> {
@@ -1193,6 +1206,7 @@ impl Bridge {
             contact: Some(Flagged::sensitive("ben-SECRET-CONTACT@example.com".into())),
             reminders: None,
             helper: false,
+            can_send: Vec::new(),
         };
         store.put(&ben)?;
         // Things the API must never show (D-41).
@@ -1283,6 +1297,7 @@ impl Bridge {
             contact: None,
             reminders: None,
             helper: false,
+            can_send: Vec::new(),
         };
         store.put(&ha)?;
         store.set_author(ha.id)?;

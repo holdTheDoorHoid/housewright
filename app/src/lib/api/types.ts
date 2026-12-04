@@ -2402,6 +2402,8 @@ export interface NotifyChannelOut {
 export interface NotifyOverview {
   sync_on: boolean;
   senders: NotifySender[];
+  /** Bridges too old to send (they do not say they can): not offered (D-363). */
+  old_senders?: NotifySender[];
   channels: NotifyChannelOut[];
   lock_screen_hidden: boolean;
 }
