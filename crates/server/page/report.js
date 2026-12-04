@@ -194,6 +194,10 @@ async function send(link, m, fields) {
     done: !!fields.done,
     reply: rep.r,
   };
+  // Only when the page was opened from a sticker and the sender kept its
+  // thing chosen (D-352): the opaque hint, which only the household can
+  // turn back into the thing.
+  if (fields.thing) submission.thing = fields.thing;
   const wire = await lc.sealSubmission(link, m.pk, rep.reportId, submission);
   if (wire.length > MAX_WIRE) {
     throw Object.assign(new Error('too big'), { user: 'The photos are too large together. Please send fewer.' });
@@ -266,15 +270,34 @@ async function showReplies(link, container) {
   }
 }
 
-function reportForm(link, m, replies) {
+/** The thing a sticker's hint names in the manifest (D-352), or null. */
+function stickerThing(m, hint) {
+  if (!hint || !Array.isArray(m.things)) return null;
+  const t = m.things.find((x) => x && typeof x.h === 'string' && x.h === hint && typeof x.name === 'string');
+  return t ? { h: t.h, name: t.name.slice(0, 120), area: typeof t.area === 'string' ? t.area : null } : null;
+}
+
+function reportForm(link, m, replies, hint) {
   const form = el('form', { novalidate: true });
   form.append(el('h2', { text: 'Tell us what is wrong' }));
+  const thing = stickerThing(m, hint);
+  if (thing) {
+    form.append(
+      radios('about', 'What is it about?', [
+        ['thing', thing.name],
+        ['other', 'Something else'],
+      ], 'thing'),
+    );
+  } else if (hint) {
+    form.append(el('p', { class: 'muted', id: 'sticker-gone', text: 'This sticker is no longer linked to one thing. Tell us below what the problem is and where.' }));
+  }
   const areas = (Array.isArray(m.areas) ? m.areas : []).map(String);
   if (areas.length) {
     form.append(el('label', { for: 'area', text: 'Where is it?' }));
     const sel = el('select', { id: 'area', name: 'area' });
     sel.append(el('option', { value: '', text: 'Choose a room or area' }));
     for (const a of [...areas, 'Other']) sel.append(el('option', { value: a, text: a }));
+    if (thing && thing.area && areas.includes(thing.area)) sel.value = thing.area;
     form.append(sel);
   }
   form.append(el('label', { for: 'text', text: 'What is the problem?' }));
@@ -321,6 +344,7 @@ function reportForm(link, m, replies) {
         contact: form.querySelector('#contact').value.trim(),
         contact_pref: form.querySelector('input[name=pref]:checked')?.value,
         photos: pics.state.photos,
+        thing: thing && form.querySelector('input[name=about]:checked')?.value === 'thing' ? thing.h : null,
       });
       form.replaceChildren(
         el('h2', { text: 'Sent. Thank you.' }),
@@ -328,7 +352,8 @@ function reportForm(link, m, replies) {
         kept ? null : el('p', { class: 'muted', text: 'This browser cannot keep a note of it, so updates will not show here.' }),
       );
       const again = el('button', { type: 'button', class: 'quiet', text: 'Report something else' });
-      again.addEventListener('click', () => start());
+      // Something else: the same form, without the sticker's thing.
+      again.addEventListener('click', () => start(false));
       form.append(again);
       void showReplies(link, replies);
     } catch (e) {
@@ -407,13 +432,25 @@ function jobForm(link, m, replies) {
   return form;
 }
 
-async function start() {
+async function start(useHint = true) {
   let token = location.hash.replace(/^#/, '');
   try {
     token = decodeURIComponent(token);
   } catch {
     /* a stray % in the link: use it as it is */
   }
+  // A "Report a problem" sticker (D-352) adds a dot and an opaque hint
+  // after the link. The hint names nothing by itself: the page only looks
+  // it up in the household's signed manifest.
+  let hint = null;
+  const dot = token.indexOf('.');
+  if (dot >= 0) {
+    const h = token.slice(dot + 1).trim();
+    token = token.slice(0, dot);
+    if (/^[A-Za-z0-9_-]{1,32}$/.test(h)) hint = h;
+  }
+  const fromSticker = hint !== null;
+  if (!useHint) hint = null;
   if (!token) {
     fail('This link is not complete', 'The part after the # is missing. Open the whole link you were given, or scan the code again.');
     return;
@@ -439,7 +476,12 @@ async function start() {
     return;
   }
   if (r.status === 410) {
-    fail('This link is no longer active', 'It has been stopped or has expired. Please contact them another way.');
+    fail(
+      fromSticker ? 'This sticker no longer works' : 'This link is no longer active',
+      fromSticker
+        ? 'Its link has been stopped or has expired. Please contact them another way, and let them know the sticker needs replacing.'
+        : 'It has been stopped or has expired. Please contact them another way.',
+    );
     return;
   }
   if (r.status !== 200 || !r.body?.manifest) {
@@ -478,7 +520,7 @@ async function start() {
   if (m.kind === 'job') {
     main.append(jobView(m), jobForm(link, m, replies));
   } else {
-    main.append(emergencyBox(m), reportForm(link, m, replies));
+    main.append(emergencyBox(m), reportForm(link, m, replies, hint));
   }
   main.append(replies);
   void showReplies(link, replies);

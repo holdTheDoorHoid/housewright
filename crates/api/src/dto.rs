@@ -893,6 +893,10 @@ pub struct SheetPdfArgs {
     pub preset: Option<String>,
     #[serde(default)]
     pub layout: Option<housewright_media::sheet::Layout>,
+    /// A report link: print "Report a problem" stickers for it instead of
+    /// the household's own (D-352).
+    #[serde(default)]
+    pub link_id: Option<String>,
 }
 
 #[derive(Deserialize)]

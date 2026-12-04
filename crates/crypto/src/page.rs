@@ -66,12 +66,21 @@ const SIG_LABEL: &str = "housewright tenant page release v2\n";
 /// accepted (review N5: no rollback to an old signed page).
 ///
 /// Release 2 (2026-11-29): signed link manifests, HWM2 (review CR-2, CR-3).
-pub const PAGE_RELEASE: u64 = 2;
+/// Release 3 (2026-11-30): "Report a problem" stickers (D-352): the page
+/// reads an optional sticker hint after the link (`#<link>.<hint>`) and
+/// offers that thing; links without a hint open exactly as before.
+pub const PAGE_RELEASE: u64 = 3;
+
+/// The oldest page release that understands sticker links (D-352). The
+/// app prints "Report a problem" stickers only for a server whose page is
+/// a genuine release at least this new: an older page cannot open a link
+/// with a hint after it.
+pub const STICKER_PAGE_RELEASE: u64 = 3;
 
 /// The digest of release [`PAGE_RELEASE`]; a test fails when the page
 /// changes without the number moving.
 pub const PAGE_RELEASE_DIGEST: &str =
-    "21224611c1130ca1257d086126df7d69e8551915d4e573767d129ef8712708d1";
+    "d05de796d3e16fece22b30c77d979d61d8e90db8d4b1d5c0f35d25373590e01e";
 
 /// Public Ed25519 keys (hex) whose signed page releases this build
 /// accepts besides its own. Empty until the owner makes the offline

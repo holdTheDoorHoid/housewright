@@ -141,6 +141,23 @@ impl LinkSecret {
         b64(&b)
     }
 
+    /// The opaque sticker hint for one thing (D-352): 12 base64url
+    /// characters that a "Report a problem" sticker adds after the link's
+    /// fragment (`#<fragment>.<hint>`). Derived from the link secret and the
+    /// thing's id, so it means nothing without the link, says nothing about
+    /// the thing, differs from link to link, and needs nothing stored: the
+    /// household recomputes it to find the thing a report is about. The
+    /// page only looks it up in the (encrypted, signed) manifest; it never
+    /// derives it.
+    pub fn thing_hint(&self, thing_id: &str) -> String {
+        let key = self.k("housewright/v1/link/thing-hint");
+        let mac = hmac_sha256(
+            key.as_ref(),
+            &transcript("housewright/v1/link/thing", &[thing_id.as_bytes()]),
+        );
+        b64(&mac[..9])
+    }
+
     /// The secret and the signing key's fingerprint from a link's fragment.
     pub fn from_fragment(fragment: &str) -> Result<(Self, [u8; FINGERPRINT_LEN])> {
         let b = Zeroizing::new(unb64_array::<{ 32 + FINGERPRINT_LEN }>(fragment.trim())?);
@@ -574,6 +591,23 @@ mod tests {
         v.extend_from_slice(sig);
         v.extend_from_slice(json);
         v
+    }
+
+    #[test]
+    fn thing_hints_are_short_opaque_and_per_link() {
+        let a = LinkSecret::generate().unwrap();
+        let b = LinkSecret::generate().unwrap();
+        let id = "6f1c2d3e-0000-4000-8000-000000000001";
+        let h = a.thing_hint(id);
+        assert_eq!(h.len(), 12);
+        assert!(
+            h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert_eq!(h, a.thing_hint(id), "the same every time");
+        assert_ne!(h, b.thing_hint(id), "another link, another hint");
+        assert_ne!(h, a.thing_hint("6f1c2d3e-0000-4000-8000-000000000002"));
+        assert!(!h.contains("6f1c"));
     }
 
     #[test]

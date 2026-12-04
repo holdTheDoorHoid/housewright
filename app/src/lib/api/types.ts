@@ -1262,6 +1262,8 @@ export interface Commands {
       days?: number;
       /** Lasts while the tenant lives there (D-328). */
       until_move_out?: boolean;
+      /** Made for "Report a problem" stickers (D-358). */
+      stickers?: boolean;
     },
     LinkInfo,
   ];
@@ -1306,6 +1308,25 @@ export interface Commands {
   contractor_jobs: [{ id: string }, ContractorJobs];
   /** The smoke and CO alarm log for a property or one unit (D-329). */
   alarm_log: [{ property_id?: string; unit_id?: string }, AlarmLog];
+  /** "Report a problem" stickers for one report link (D-352); offline. */
+  report_stickers: [{ link_id: string }, ReportStickers];
+  /** Put things on a link's stickers and send its page again (D-352). */
+  prepare_report_stickers: [{ link_id: string; item_ids: string[]; confirm_shared?: boolean }, ReportStickers];
+  /** Take things off a link's stickers and send its page again (D-361). */
+  remove_report_stickers: [{ link_id: string; item_ids: string[] }, ReportStickers];
+}
+
+export interface ReportSticker extends Sticker {
+  /** Already offered by the link's page; only these print. */
+  on_link: boolean;
+}
+
+export interface ReportStickers {
+  link: LinkInfo;
+  presets: { key: string; label: string; layout: SheetLayout }[];
+  stickers: ReportSticker[];
+  /** Things marked private, which never get a sticker here (a count only). */
+  private_left_out: number;
 }
 
 export interface ContractorJobs {
@@ -1783,6 +1804,8 @@ export interface LinkInfo {
   open_reports: number;
   /** Lasts until move-out: renewed by the household, ended by a move-out inspection (D-328). */
   until_move_out?: boolean;
+  /** Made for "Report a problem" stickers (D-358). */
+  stickers?: boolean;
   shares: {
     title: string;
     areas?: string[];
@@ -1824,6 +1847,9 @@ export interface ReportRow {
   status: ReportStatus;
   status_label: string;
   task_id: string | null;
+  /** The thing it is about, when sent from a sticker (D-352). */
+  item_id?: string | null;
+  item_name?: string | null;
 }
 
 export interface ReportDetail extends ReportRow {
@@ -1959,7 +1985,7 @@ export interface SearchHit {
 export interface DownloadCommands {
   attachment_file: { id: string; thumb?: boolean };
   full_backup: None;
-  label_sheet_pdf: { item_ids?: string[]; preset?: string; layout?: SheetLayout };
+  label_sheet_pdf: { item_ids?: string[]; preset?: string; layout?: SheetLayout; link_id?: string };
   binder_pdf: BinderPdfArgs;
   /** The Typst source, photos and receipt for one PDF (the web typesets it in a separate module). */
   binder_bundle: BinderPdfArgs;
@@ -2208,6 +2234,9 @@ export const COMMANDS: Command[] = [
   'delete_inspection',
   'contractor_jobs',
   'alarm_log',
+  'report_stickers',
+  'prepare_report_stickers',
+  'remove_report_stickers',
 ];
 
 // -- Housewright hosting (Phase 11) -------------------------------------------

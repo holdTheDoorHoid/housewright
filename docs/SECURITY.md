@@ -1474,6 +1474,44 @@ sender's text, area or name. Like any notice it is in the reminder plan,
 so a household that sends reminders by e-mail with titles (D-214) sends
 "New report from 2B" too.
 
+**"Report a problem" stickers (D-352 to D-357, Proposed).** A report
+sticker is a report link printed as a QR code, with a short opaque hint
+after it naming one thing: `https://<server>/l/#<link>.<hint>`. Everything
+after `#` stays in the browser, so the server sees neither the link nor
+which sticker was scanned. The hint is 12 characters derived from the link
+secret and the thing's id; it holds no name or id, and means nothing
+without the link. What a sticker exposes is exactly what the link exposes,
+plus the list of things the household chose for stickers on that link (by
+the household's own name, with the room when it is one of the link's
+areas), which anyone holding the link or any of its stickers can read in
+the page's manifest. A thing marked private never gets a sticker: adding
+one is refused, it is never put in a manifest, and one marked private
+after printing is taken off the link at the next check (D-354). Stickers
+are physical, so anyone who visits can photograph one: the per-link limits
+(10 reports a day, 300 in all), the per-address rate limits and Stop apply
+unchanged, and the sticker screen says so where they are printed. A
+stopped link stops all its stickers; the page then says "This sticker no
+longer works". What arrives is untrusted as before: the hint is checked
+for shape, used only if it matches one of the link's things on the
+household device, and otherwise ignored. Stickers are got ready only when
+the sync server serves a genuine page release that reads them (release 3
+or newer, `STICKER_PAGE_RELEASE`); an older or unknown page would open them
+as an error.
+Stickers get a link of their own by default (D-358): a sticker on a tenant's
+own link would let anyone who sees it use up that tenant's daily reports, and
+stopping it would stop the tenant's link too, so the screen warns and asks
+before allowing it. On a link for one unit only that unit's own things can have
+a sticker (D-359), so a unit's page never names other units' things and reports
+are never filed under the wrong unit. After each finished sync a household
+device compares the thing list the server actually serves with its records and
+re-sends it whenever they differ (a rename, a place marked private; D-360); a
+device that has not received every thing on a link yet leaves that link alone,
+so a device that is behind never sends an older list, though a thing that must
+leave the page (marked private) still does; these reads of the page use the
+same per-link and per-address limits as a tenant's (D-189),
+and a thing can be taken off a link (D-361). An incoming hint names a thing on
+the report only if that thing may still have a sticker (D-362).
+
 #### Design for a reviewer
 
 Code: `crates/crypto/src/link.rs` (Rust), `crates/server/page/link-crypto.js`
@@ -1508,6 +1546,11 @@ S            = 32 random bytes (the link secret)
                "raw"); sk never leaves the household's encrypted data
 fp           = SHA-256(T("housewright/v1/link/manifest-key", vk))[0..16]
 The link is    https://<server>/l/#<base64url(S ‖ fp)>      (64 characters)
+A sticker is   https://<server>/l/#<base64url(S ‖ fp)>.<hint>     (D-352)
+hint(thing)  = base64url(HMAC-SHA256(k("housewright/v1/link/thing-hint"),
+               T("housewright/v1/link/thing", thing_id))[0..9])  (12 characters;
+               computed only by household devices; the page looks it up in
+               the manifest's `things: [{h, name, area}]`)
 
 link_id      = SHA-256(T("housewright/v1/link/id", S))[0..16]
 k(label)     = HKDF-SHA256(ikm = S, salt = link_id, info = label), 32 bytes
@@ -1544,7 +1587,8 @@ submission (in the sender's browser):
                  link_id, report_id, e_pub, n, ct))
   wire         = "HWS1" ‖ e_pub(65) ‖ n(12) ‖ tag(32) ‖ ct
   JSON         = {v: 1, kind, area, urgency, text, name, contact,
-                  contact_pref, photos: [base64 JPEG], done, reply: base64url(R)}
+                  contact_pref, photos: [base64 JPEG], done, reply: base64url(R),
+                  thing?: hint (only from a sticker, D-352)}
 
 replies (household to sender):
   rk(label)    = HKDF-SHA256(ikm = R, salt = link_id ‖ report_id, info = label)
@@ -1562,7 +1606,9 @@ at most 50 replies), far inside GCM's random-nonce bounds.
 
 **Checks on the page, in order** (`openManifest` in
 `crates/server/page/link-crypto.js`, then `start()` in `report.js`; D-285, CR-2,
-CR-3): the fragment decodes to exactly 48 bytes (a 43-character old link is
+CR-3): anything after the first `.` in the fragment is a sticker hint (D-352),
+kept only if it is 1 to 32 base64url characters and used only to look up a
+thing in the verified manifest; the rest decodes to exactly 48 bytes (a 43-character old link is
 refused: "It was made by an earlier version of the app. Ask for a new one.");
 the wire starts with `HWM2`; it decrypts under `content_key` (this proves only
 that the sender knew the link, which every holder does); `vk` is 65 bytes
@@ -1806,6 +1852,10 @@ been compiled since). On a hosted server the tenant page is release 2
 (`PAGE_RELEASE`, digest `21224611c1130ca1257d086126df7d69e8551915d4e573767d129ef8712708d1`);
 an app built with release 1 will not match a server serving release 2 unless a
 signed release is published (nothing has shipped).
+*Since 2026-11-30 the page is release 3* (D-356, "Report a problem"
+stickers; digest `d05de796d3e16fece22b30c77d979d61d8e90db8d4b1d5c0f35d25373590e01e`):
+the same rule applies between release 2 and 3, so until the release key exists
+(Q-51) the hosted server and the apps ship together.
 *Not tested:* the page in a real browser (`app/tests/landlord.spec.ts` was
 updated and not run; Safari and Firefox untested), the "out of date" and "made
 by an earlier version" page states (only the `isRollback` helper is covered), and the Svelte notices on

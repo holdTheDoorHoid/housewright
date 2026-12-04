@@ -34,6 +34,43 @@ impl SyncClient {
         self.call(store, &server, Some(&st.secret), method, &path, b)
     }
 
+    /// The manifest a link's page receives, exactly as the server serves it
+    /// to anyone holding the link (base64url), or `None` when the server no
+    /// longer has the link. A household device reads it to keep the page in
+    /// step with the household's records (D-360): what the server holds is
+    /// the only truth when two devices updated the link at once.
+    pub fn link_page_manifest(
+        &mut self,
+        server: &str,
+        id: &str,
+        token: &str,
+    ) -> Result<Option<String>> {
+        check_id(id)?;
+        let res = self
+            .transport
+            .send_within(
+                crate::HttpRequest {
+                    method: "GET".into(),
+                    url: format!("{}/v1/l/{id}", server.trim_end_matches('/')),
+                    headers: vec![("hw-link-token".to_string(), token.to_string())],
+                    body: vec![],
+                },
+                // A manifest is at most 2.5 MB sealed (D-190), base64url in JSON.
+                4 * 1024 * 1024,
+                None,
+            )
+            .map_err(SyncError::Offline)?;
+        match res.status {
+            200 => {
+                let v: serde_json::Value = serde_json::from_slice(&res.body)
+                    .map_err(|e| SyncError::Invalid(e.to_string()))?;
+                Ok(v["manifest"].as_str().map(str::to_string))
+            }
+            404 | 410 => Ok(None),
+            _ => Err(SyncError::from_response(&res)),
+        }
+    }
+
     pub fn link_create(&mut self, store: &Store, req: &CreateLink) -> Result<()> {
         check_id(&req.id)?;
         self.link_call(store, "POST", "/v1/s/{space}/links".into(), body(req))?;

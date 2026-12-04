@@ -1790,3 +1790,553 @@ fn the_alarm_log_per_unit_from_completions() {
     assert!(csv.contains(",2B,Kitchen,"));
     assert!(a.call("alarm_log", json!({"unit_id": "nope"})).is_err());
 }
+
+/// "Report a problem" stickers (D-352 to D-357), over a real local server:
+/// the sticker holds the link plus an opaque hint, the page's manifest
+/// lists only the things the household chose (never a private one), a
+/// report sent from the sticker arrives about that thing, and a thing
+/// marked private later leaves the page at the next check.
+#[test]
+fn report_a_problem_stickers_from_sheet_to_task() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let heater = add_thing(&mut a, "water-heater", "Basement");
+    let heater_id = heater["item_id"].as_str().unwrap().to_string();
+    let alarm = add_thing(&mut a, "smoke-alarm", "Hallway");
+    let alarm_id = alarm["item_id"].as_str().unwrap().to_string();
+    let safe = add_thing(&mut a, "water-heater", "Closet");
+    let safe_id = safe["item_id"].as_str().unwrap().to_string();
+    let mut it: housewright_core::model::Item = a.store().fetch(&safe_id).unwrap();
+    it.name = "Gun safe".into();
+    it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
+    a.store_mut().put(&it).unwrap();
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Basement", "Kitchen", "Hallway"], "label": "Stickers", "stickers": true}),
+    );
+    let lid = link["id"].as_str().unwrap().to_string();
+    let plain_url = link["url"].as_str().unwrap().to_string();
+
+    // The sheet lists the property's things, never the private one (only
+    // a count), each with a sticker address: the link, a dot, a hint.
+    let sheet = call(&mut a, "report_stickers", json!({"link_id": lid}));
+    assert_eq!(sheet["private_left_out"], 1);
+    let stickers = sheet["stickers"].as_array().unwrap();
+    assert_eq!(stickers.len(), 2, "{sheet}");
+    assert!(!sheet.to_string().contains("Gun safe"));
+    let heater_sticker = stickers
+        .iter()
+        .find(|s| s["item_id"] == heater_id.as_str())
+        .unwrap();
+    assert_eq!(heater_sticker["on_link"], false);
+    assert_eq!(heater_sticker["code"], "Report a problem");
+    let sticker_url = heater_sticker["url"].as_str().unwrap().to_string();
+    let (base_part, hint) = sticker_url.rsplit_once('.').unwrap();
+    assert_eq!(base_part, plain_url, "the sticker is the link plus a hint");
+    assert_eq!(hint.len(), 12);
+    assert!(!sticker_url.contains(&heater_id) && !sticker_url.to_lowercase().contains("heater"));
+    // Not printable before the link offers the thing; a private thing is
+    // refused outright.
+    assert!(
+        a.call_download(
+            "label_sheet_pdf",
+            json!({"link_id": lid, "item_ids": [heater_id], "preset": "letter-24-square"}),
+        )
+        .is_err()
+    );
+    let e = a
+        .call(
+            "prepare_report_stickers",
+            json!({"link_id": lid, "item_ids": [safe_id]}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("private"), "{}", e.message);
+
+    // Ready: the manifest now lists the two things, by name, with the
+    // room only where it is one of the link's areas.
+    let (before_version, _) = {
+        let (mut t, _) = Tenant::open(&plain_url);
+        t.manifest()
+    };
+    let ready = call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [heater_id, alarm_id]}),
+    );
+    assert!(
+        ready["stickers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["on_link"] == true)
+    );
+    assert_eq!(ready["link"]["expires"], link["expires"], "expiry kept");
+    let (mut tenant, manifest, version) = Tenant::open_versioned(&plain_url);
+    assert!(version > before_version);
+    let things = manifest["things"].as_array().unwrap();
+    assert_eq!(things.len(), 2, "{manifest}");
+    let h = things.iter().find(|t| t["h"] == hint).unwrap();
+    assert_eq!(h["area"], "Basement");
+    assert!(
+        h["name"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("water heater")
+    );
+    let other = things.iter().find(|t| t["h"] != hint).unwrap();
+    assert_eq!(other["area"], "Hallway");
+    assert!(!manifest.to_string().contains("Gun safe"));
+
+    // The PDF prints; a link that is not a report link cannot.
+    let pdf = a
+        .call_download(
+            "label_sheet_pdf",
+            json!({"link_id": lid, "item_ids": [heater_id, alarm_id], "preset": "letter-24-square"}),
+        )
+        .unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&pdf).contains("Report a problem"));
+
+    // A report from the sticker arrives about the water heater, and a
+    // hint that is not on the link (or not a hint at all) is ignored.
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "area": "Basement", "urgency": "soon",
+               "text": "It is leaking.", "thing": hint}),
+    );
+    assert_eq!(st, 201);
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "Odd noise", "thing": "AAAAAAAAAAAA"}),
+    );
+    assert_eq!(st, 201);
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "Another", "thing": "<b>x</b>"}),
+    );
+    assert_eq!(st, 201);
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 3);
+    let reports = call(&mut a, "reports", json!({}));
+    let leak = reports
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["text"] == "It is leaking.")
+        .unwrap();
+    assert_eq!(leak["item_id"], heater_id.as_str());
+    assert!(
+        leak["item_name"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("water heater")
+    );
+    for r in reports
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["text"] != "It is leaking.")
+    {
+        assert!(r["item_id"].is_null(), "{r}");
+    }
+    // Made into a task, it opens on the thing.
+    let owner = call(&mut a, "members", Value::Null)[0]["id"].clone();
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": leak["id"], "owner_id": owner}),
+    );
+    let t = call(&mut a, "task", json!({"id": d["task_id"]}));
+    assert_eq!(t["card"]["item_id"], heater_id.as_str(), "{t}");
+
+    // The smoke alarm is marked private after printing: the next check
+    // takes it off the link and the page stops listing it.
+    let alarm_hint = things.iter().find(|t| t["h"] != hint).unwrap()["h"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut it: housewright_core::model::Item = a.store().fetch(&alarm_id).unwrap();
+    it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
+    a.store_mut().put(&it).unwrap();
+    // L1: a report already sent from its sticker is not filed under it.
+    let (st, _, _) = tenant.send(
+        &manifest,
+        json!({"v": 1, "kind": "report", "text": "Beeping", "thing": alarm_hint}),
+    );
+    assert_eq!(st, 201);
+    assert_eq!(call(&mut a, "links_check", Value::Null)["new_reports"], 1);
+    let beeping = call(&mut a, "reports", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["text"] == "Beeping")
+        .unwrap()
+        .clone();
+    assert!(beeping["item_id"].is_null(), "{beeping}");
+    // The page is tidied only after a finished sync (review N-L3).
+    call(&mut a, "sync_now", Value::Null);
+    let (_, manifest) = Tenant::open(&plain_url);
+    assert_eq!(
+        manifest["things"].as_array().unwrap().len(),
+        1,
+        "{manifest}"
+    );
+    let l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    assert_eq!(l.shares.things.len(), 1);
+
+    // Stopped: the sticker's link is refused like any other.
+    call(&mut a, "revoke_link", json!({"id": lid}));
+    assert!(a.call("report_stickers", json!({"link_id": lid})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A plain report link (no stickers) sends the same manifest as before:
+/// no `things` field at all, so older pages and devices see no change.
+#[test]
+fn a_link_without_stickers_has_no_things_in_its_manifest() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (_t, manifest) = link_setup(&mut a, &url);
+    assert!(manifest.get("things").is_none(), "{manifest}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review of PR #50: M1 (a unit's link offers only that unit's things),
+/// M2 (a tenant's own link needs a confirmation), M3 (any change to what
+/// the page lists is sent again), M4 (a thing can be taken off a link),
+/// L2 (the task takes the thing's own room).
+#[test]
+fn sticker_links_respect_units_tenants_changes_and_removal() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let (pid, b2, _a1) = building(&mut a);
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let items = call(&mut a, "items", Value::Null);
+    let id_of = |room: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["room_name"] == room)
+            .unwrap_or_else(|| panic!("{room}: {items}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (kitchen_alarm, boiler) = (id_of("Kitchen"), id_of("Boiler room"));
+
+    // M1: 2B's sticker link lists only 2B's own things.
+    let l2b = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "unit_id": b2, "stickers": true, "areas": ["Kitchen", "Hallway", "Boiler room"]}),
+    );
+    let lid = l2b["id"].as_str().unwrap().to_string();
+    assert_eq!(l2b["stickers"], true);
+    let sheet = call(&mut a, "report_stickers", json!({"link_id": lid}));
+    let listed: Vec<&str> = sheet["stickers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["item_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed.len(), 2, "{sheet}");
+    assert!(
+        !listed.contains(&boiler.as_str()),
+        "the shared boiler is not 2B's"
+    );
+    let e = a
+        .call(
+            "prepare_report_stickers",
+            json!({"link_id": lid, "item_ids": [boiler]}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("unit"), "{}", e.message);
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [kitchen_alarm]}),
+    );
+    let (mut tenant, m) = Tenant::open(l2b["url"].as_str().unwrap());
+    assert_eq!(m["things"].as_array().unwrap().len(), 1);
+
+    // M3: a rename and a place marked private reach the page at the next
+    // check, though no thing was added or taken off.
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.name = "Kitchen smoke detector".into();
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert_eq!(m["things"][0]["name"], "Kitchen smoke detector");
+    assert_eq!(m["things"][0]["area"], "Kitchen");
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.location_note = Some(housewright_core::model::Flagged::sensitive(
+        "behind the panel".to_string(),
+    ));
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    let (v1, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert!(m["things"][0].get("area").is_none(), "{m}");
+    // Nothing changed: nothing is sent again.
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(tenant.manifest().0, v1);
+
+    // L2: a report from the sticker that picked another room still makes
+    // a task in the thing's own room.
+    let hint = m["things"][0]["h"].as_str().unwrap().to_string();
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "area": "Hallway", "text": "Chirping", "thing": hint}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let rep = call(&mut a, "reports", json!({}))[0].clone();
+    assert_eq!(rep["item_id"], kitchen_alarm.as_str());
+    let owner = call(&mut a, "members", Value::Null)[0]["id"].clone();
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": rep["id"], "owner_id": owner}),
+    );
+    let t = call(&mut a, "task", json!({"id": d["task_id"]}));
+    assert_eq!(t["card"]["room_name"], "Kitchen", "{t}");
+    assert_eq!(t["card"]["unit_name"], "2B");
+
+    // N3-L1: the thing is moved out of 2B's rooms before a report about it
+    // is made a task: the report no longer names it, the task is not on it.
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "Smoke smell", "thing": hint}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let boiler_room: housewright_core::model::Item = a.store().fetch(&boiler).unwrap();
+    let mut it: housewright_core::model::Item = a.store().fetch(&kitchen_alarm).unwrap();
+    it.room = boiler_room.room;
+    a.store_mut().put(&it).unwrap();
+    let smell = call(&mut a, "reports", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["text"] == "Smoke smell")
+        .unwrap()
+        .clone();
+    assert!(smell["item_id"].is_null(), "{smell}");
+    let d = call(
+        &mut a,
+        "report_to_task",
+        json!({"id": smell["id"], "owner_id": owner}),
+    );
+    let t = call(&mut a, "task", json!({"id": d["task_id"]}));
+    assert!(t["card"]["item_id"].is_null(), "{t}");
+
+    // M4: taken off the link, the page no longer lists it.
+    let out = call(
+        &mut a,
+        "remove_report_stickers",
+        json!({"link_id": lid, "item_ids": [kitchen_alarm]}),
+    );
+    assert!(
+        out["stickers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["on_link"] == false)
+    );
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    assert!(m.get("things").is_none(), "{m}");
+
+    // M2: a tenant's own link (not made for stickers) needs a confirmation.
+    let tenants = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Boiler room"]}),
+    );
+    assert_eq!(tenants["stickers"], false);
+    let e = a
+        .call(
+            "prepare_report_stickers",
+            json!({"link_id": tenants["id"], "item_ids": [boiler]}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "confirm_shared");
+    let ok = call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": tenants["id"], "item_ids": [boiler], "confirm_shared": true}),
+    );
+    assert!(
+        ok["stickers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["item_id"] == boiler.as_str() && s["on_link"] == true)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review of PR #50, second round. N-L3: the page is tidied only after a
+/// finished sync, and not while a thing on the link is missing from this
+/// device; a report's thing missing here is kept. N-L2: a thing confirmed
+/// removed leaves the link. N-L1: when another device's update left the
+/// server with an older list, the next sync sends it again.
+#[test]
+fn sticker_pages_follow_the_server_and_wait_for_sync() {
+    let (url, dir) = server();
+    let mut a = api();
+    init(&mut a);
+    let heater = add_thing(&mut a, "water-heater", "Basement")["item_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let furnace = add_thing(&mut a, "furnace", "Basement")["item_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's laptop"}),
+    );
+    let pid = call(&mut a, "status", Value::Null)["property"]["id"].clone();
+    let link = call(
+        &mut a,
+        "create_report_link",
+        json!({"property_id": pid, "areas": ["Basement"], "stickers": true}),
+    );
+    let lid = link["id"].as_str().unwrap().to_string();
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [heater]}),
+    );
+    let (mut tenant, _) = Tenant::open(link["url"].as_str().unwrap());
+    let names = |t: &mut Tenant| -> Vec<String> {
+        let (_, m) = t.manifest();
+        let m: Value = serde_json::from_slice(&m).unwrap();
+        m["things"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| x["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // A rename: a link check on its own (no sync) does not tidy.
+    let mut it: housewright_core::model::Item = a.store().fetch(&heater).unwrap();
+    it.name = "Basement water heater".into();
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "links_check", Value::Null);
+    assert_ne!(names(&mut tenant), ["Basement water heater"]);
+    // A thing on the link that this device has not received yet: the
+    // page is left alone until it has.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    let unknown: housewright_core::ids::ItemId = housewright_core::ids::ItemId::new();
+    l.shares.things.push(unknown);
+    a.store_mut().put(&l).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert_ne!(names(&mut tenant), ["Basement water heater"]);
+    // A report from that thing's sticker keeps its thing, to name it once
+    // the record arrives.
+    let secret = housewright_crypto::link::LinkSecret::from_token(&l.secret.value).unwrap();
+    let (_, m) = tenant.manifest();
+    let m: Value = serde_json::from_slice(&m).unwrap();
+    let (st, _, _) = tenant.send(
+        &m,
+        json!({"v": 1, "kind": "report", "text": "Noise", "thing": secret.thing_hint(&unknown.to_string())}),
+    );
+    assert_eq!(st, 201);
+    call(&mut a, "links_check", Value::Null);
+    let rep = call(&mut a, "reports", json!({}))[0].clone();
+    // Kept on the record, shown only once the thing is here and fits the
+    // link (review N3-L1).
+    assert!(rep["item_id"].is_null(), "{rep}");
+    let rec: housewright_core::landlord::LinkReport =
+        a.store().fetch(rep["id"].as_str().unwrap()).unwrap();
+    assert_eq!(rec.item, Some(unknown));
+    // Once it is gone from the link, the next sync brings the page up to date.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    l.shares.things.retain(|i| *i != unknown);
+    a.store_mut().put(&l).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(names(&mut tenant), ["Basement water heater"]);
+
+    // N-L1: another device that had not seen the sticker extends the link,
+    // so the server serves its list (without the furnace); this device's
+    // record still has the furnace, and its next sync sends it again.
+    call(
+        &mut a,
+        "prepare_report_stickers",
+        json!({"link_id": lid, "item_ids": [furnace]}),
+    );
+    assert_eq!(names(&mut tenant).len(), 2);
+    let mut b = pair(&mut a, "Ben");
+    call(&mut b, "sync_now", Value::Null);
+    let mut lb: housewright_core::landlord::ShareLink = b.store().fetch(&lid).unwrap();
+    lb.shares.things.retain(|i| i.to_string() != furnace);
+    b.store_mut().put(&lb).unwrap();
+    call(&mut b, "extend_link", json!({"id": lid, "days": 365}));
+    assert_eq!(
+        names(&mut tenant).len(),
+        1,
+        "the race left the server behind"
+    );
+    // Ben's record change never reaches Ana in this test: she only sees
+    // that the server's page differs from her records.
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(
+        names(&mut tenant).len(),
+        2,
+        "the page matches the records after a sync"
+    );
+
+    // N-L2: a thing confirmed removed leaves the link at the next sync.
+    a.store_mut()
+        .delete(housewright_core::model::EntityKind::Item, &heater)
+        .unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    let la: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    assert!(!la.shares.things.iter().any(|i| i.to_string() == heater));
+    assert!(
+        !names(&mut tenant)
+            .iter()
+            .any(|n| n.contains("water heater"))
+    );
+
+    // N3-L2: a thing that never arrives does not freeze the link: a thing
+    // marked private still leaves the page, the missing one stays listed.
+    let mut l: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    l.shares.things.push(unknown);
+    a.store_mut().put(&l).unwrap();
+    let mut it: housewright_core::model::Item = a.store().fetch(&furnace).unwrap();
+    it.sensitivity = housewright_core::model::Sensitivity::Sensitive;
+    a.store_mut().put(&it).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    assert!(
+        names(&mut tenant).is_empty(),
+        "the private furnace left the page"
+    );
+    let la: housewright_core::landlord::ShareLink = a.store().fetch(&lid).unwrap();
+    assert_eq!(la.shares.things, vec![unknown]);
+    let _ = std::fs::remove_dir_all(dir);
+}

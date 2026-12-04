@@ -3675,6 +3675,182 @@ jobs with no sensible bar (seasonal or usage schedules, moved, paused). A
 job's page shows the bar and the date together. Screen readers hear the
 words and "about 60% of the way".
 
+## Report a problem from a sticker (2026-11-30)
+
+From the feature review (MaintainX-style "scan to report"): a tenant,
+guest or family member scans a sticker on the water heater and lands on
+the problem-report page with the water heater already chosen, with no app
+and no account. Built on the report links of D-180 to D-194 and D-328; no
+new kind of link, no new server endpoint, nothing new the server can read.
+
+**D-352 What a "Report a problem" sticker holds (Proposed).** Refines D-75.
+The household's own stickers keep `housewright://item/<id>`, which opens
+the app and does nothing for anyone without it. A report sticker's QR code
+holds an existing report link followed by a dot and an opaque hint, all in
+the URL fragment, which browsers never send: `https://<sync
+server>/l/#<link>.<hint>`. The hint is 12 base64url characters, the first
+72 bits of HMAC-SHA256 under a key derived from the link secret
+(`housewright/v1/link/thing-hint`) over the thing's id. It never contains
+the thing's name or id, means nothing without the link, differs from link
+to link, and needs nothing stored: household devices recompute it. One
+sticker per thing; the household's own and the report sticker are separate
+sheets (two codes on one small label would be too dense to scan, and only
+one of them would be scanned). The sticker prints "Report a problem" and
+the thing's name beside the code. The code holds about 110 characters, so
+it is denser than the household's own; the screen recommends the 1½ inch
+squares.
+
+**D-353 What the page shows for a sticker's thing (Proposed).** A report
+link gains `things` (the household's choice of sticker things;
+`share_link.shares.things`, left out when empty). Its signed, encrypted
+manifest (D-180, CR-2) lists each as `{h, name, area}`: the hint, the
+household's name for the thing, and its room only when that room is one of
+the link's areas and the thing's place is not marked private. A link with
+no stickers sends exactly the manifest it sent before. Opened from a
+sticker whose hint is listed, the form starts with "What is it about?"
+(the thing, chosen, or "Something else") and "Where is it?" set to its
+room; the report carries the hint (`thing`), and the household device that
+imports it turns it back into the thing (`link_report.item`, left out
+when absent). The report then says "About: Tank water heater (from its
+sticker)", lists as "Tank water heater: …", and "Make it a task" puts the
+task on that thing. A hint that is not listed, or not a hint, is ignored;
+the page says "This sticker is no longer linked to one thing" and the
+report is sent like any other. "Report something else" opens the plain
+form. The D-327 alert keeps its words ("New report from 2B"); the thing is
+not named there (Q-86).
+
+**D-354 Never a private thing (Proposed).** Only things not marked
+sensitive (D-41, D-192, D-193) can be put on a link's stickers; trying is
+refused by name ("is marked private, so it cannot have a sticker anyone
+can scan"), and the sticker screen counts private things without naming
+them. A thing marked private, moved to another property or removed after
+printing is left out of every manifest this device sends, and after the
+next finished sync the manifest is sent again, so the page stops listing
+it (D-360); its sticker then opens the plain form. The page lists the sticker things' names to anyone
+holding the link or any sticker for it: the screen says so.
+
+**D-355 Which link, and when it stops (Proposed).** The sticker screen asks
+which report link (only working report links are offered; a tenant's
+own only after a warning, D-358), or makes one
+just for the stickers ("Stickers at 12 Oak Street", the property's rooms
+and the household's emergency contacts, a year), recommended so that
+stopping it never touches a tenant's own link. "Keep it working until a
+move-out is recorded" (D-328) is offered on that screen, unticked, since
+the owner chose opt-in per link (Q-85 asks about stickers). Stickers live
+exactly as long as their link: Extend keeps the same stickers working;
+when it is stopped or runs out, the page says "This sticker no longer
+works. Its link has been stopped or has expired. Please contact them
+another way, and let them know the sticker needs replacing.", and new
+stickers come from a new link. Putting things on a link sends its
+manifest again with the same expiry and a higher version. At most 200
+things per link. Commands: `report_stickers` (offline),
+`prepare_report_stickers` and `remove_report_stickers` (send the
+manifest), and `label_sheet_pdf` with
+`link_id` (offline; only things already on the link). Owners and members
+only: a sticker is the link.
+
+**D-356 A new tenant page release, and stickers only where it is served
+(Proposed).** Implements D-216 for this change. The page is release 3
+(`PAGE_RELEASE`, new digest in `crates/crypto/src/page.rs`): it reads the
+hint after a dot; a link without one opens exactly as before, so every
+link made earlier keeps working. An older page cannot open a sticker
+address, so stickers are got ready only when the server's page is a
+genuine release at least 3 (`STICKER_PAGE_RELEASE`: this app's own page,
+or a newer one signed by a trusted key); otherwise the screen says to
+update the sync server. This is stricter than making a link, which on a
+self-hosted server only warns (D-228). What the owner must do: nothing
+now. When releasing: until the release key exists (Q-51), the hosted
+server and the apps must ship together, as GO-LIVE section 10 says (apps
+of release 2 refuse new hosted links while the server serves release 3,
+and the reverse); once the key exists, sign release 3 with `page-release
+--sign-key` as listed there (Q-87). No release was published.
+
+**D-357 For homeowners too; abuse (Proposed).** The choice is on "Print
+stickers" (House), shown to everyone, not behind the rental tools (D-313):
+a homeowner may want it for family, guests, a sitter or a cleaner. It
+needs sync (links live on the sync server) and says so. Making a link from
+it counts as using a rental tool, so More then shows Rentals, as D-313
+says for any link. A sticker is physical: anyone who sees it can
+photograph it. The existing limits apply unchanged (10 reports a day and
+300 in all per link, per-address rate limits, D-182, D-189), they can
+read nothing anyone else sent, and Stop ends every sticker of that link at
+once. The screen says this plainly where the stickers are printed. Older
+devices: one that extends or renews a sticker link drops its `things`
+(the stickers then open the plain form, still working), and one that
+edits a report drops its `item`, as with `task.unit` (D-326).
+
+**D-358 Stickers get their own link; a tenant's link only after a warning
+(Proposed; review of PR #50, M2).** Refines D-355. A link made on the
+sticker screen is marked as made for stickers (`share_link.stickers`, left
+out when false), and the screen chooses such a link first, else "A new
+link just for these stickers"; it never chooses a tenant's link by itself.
+Putting stickers on a link not made for them (a tenant's own) is refused
+until the person confirms (`confirm_shared`), after a warning in plain
+words: anyone who sees a sticker could use up that link's 10 reports a
+day, so its tenant could not report; stopping it stops the tenant's link
+and every sticker together; and a "until move-out" link stops its stickers
+at move-out.
+
+**D-359 A unit's link offers only that unit's things (Proposed; M1).**
+Refines D-353. On a link for one unit, only things in that unit's own
+rooms can have a sticker; shared rooms and other units' things need a link
+for the whole property (which is what the sticker screen makes). So a
+unit's page never lists other units' or shared things, and a report from
+a sticker is never filed under the wrong unit (the unit flows into the
+task and the alarm log, D-326, D-329).
+
+**D-360 The page is kept in step with the records (Proposed; M3, L4;
+second review N-L1, N-L2, N-L3).** Refines D-354. After a sync that
+finished with nothing held back or unreadable (never on a link check
+alone), each household device reads the manifest the server actually
+serves for each sticker link and compares its thing list with the one the
+records give; when they differ in any way (a rename, a room, a place or a
+thing marked private, a thing added on another device), the manifest is
+sent again with the same expiry. Comparing with the server, not with a
+stored note, means a page left behind by two devices updating the link at
+once is put right. A link is skipped while any of its things is not on
+this device yet, so a device that has not caught up never sends an older
+list. A thing confirmed removed (its record deleted), or on this device
+and now marked private, at another property or outside the link's unit, is
+taken off the link. A report whose sticker names a thing not yet on this
+device keeps that thing, and names it once the record arrives. While a thing is not on
+this device (or its record does not read), lists are not compared, but a
+thing that must leave the page (marked private, moved) still does: the
+page is sent again without it, the missing one kept on the link (second
+review N3-L2). One read of the page per sticker link per sync; it counts
+against the page's per-link limit and the per-address link limits
+(D-189), both far above that for a household's few sticker links. A
+report's thing is shown, and used for "Make it a task", only while it
+still fits the report's link (its property and unit, not marked private;
+N3-L1).
+
+**D-361 Taking a thing off a link (Proposed; M4).** "Take off this link"
+on the sticker screen removes a thing from the link's page
+(`remove_report_stickers`) and sends the manifest again; its printed
+sticker then opens the plain form. Unticking a thing only leaves it off
+the sheet being printed; the screen says that a thing put on the link
+stays there until taken off.
+
+**D-362 Smaller fixes from the review (Proposed).** L1: a report's thing
+is set only when that thing is still on this device and may still have a
+sticker, and the links are read again after renewals and sticker changes
+before what arrived is matched; a task title never names a thing marked
+private. L2: a task made from a report about a thing (from its sticker,
+or chosen by the person) is in the thing's own room, unless the person
+chooses another room; a title says "Look at the …" only when it names the
+thing. L3: records merge field by field, so an Extend on one device never
+undoes stickers added on another, and the page is put right at the next
+sync (D-360). But when two devices change one link's thing list at the
+same moment (adding on one, taking off on another), the later change
+wins: things added in that race are not on the link and must be added
+again (the sticker screen shows them as not on it). A merge that keeps
+both would need a record of removals; not built. N2 and N-L4: a "Report a
+problem" sticker whose printed code squares would be smaller than 0.4 mm
+(a long sync server address on small labels) is refused with "these
+labels are too small for a phone to read the code reliably: choose bigger
+labels, such as the 1½ inch squares"; the household's own short codes
+keep the grid check alone.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
@@ -4066,3 +4242,16 @@ the owner can decide or do. The fix notes and the reasons are in
   hide it, D-140), and it shows on the lock screen unless D-296's setting is
   on. Should the phone's own reminders follow the channel rule ("A job you
   marked private")?
+- **Q-85** "Report a problem" stickers (D-355) last only as long as their
+  link, and a year's link needs an Extend each year. Should a link made from
+  the sticker screen last until move-out by default (renewed while the app is
+  used, stopped by a move-out inspection), or stay opt-in as D-328 decided
+  for links in general? Proposed: keep it opt-in, as built.
+- **Q-86** Should the alert for a report sent from a sticker name the thing
+  ("New report about the water heater")? It is the household's own word,
+  but alerts reach the lock screen and, with titles on, hosted e-mail
+  reminders (D-214). Proposed: no, as built; the report itself names it.
+- **Q-87** The tenant page is now release 3 (D-356). Until the release key
+  exists (Q-51) the hosted server and the apps must be released together.
+  Make the key before hosting launches (then sign release 3), or accept
+  releasing them together?

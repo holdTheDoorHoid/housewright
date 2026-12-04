@@ -79,7 +79,7 @@
               {#if r.unit_name}<strong data-testid="report-unit">{r.unit_name}</strong> ·{/if}
               {r.kind === 'job' ? `Job update from ${r.link_label}` : r.link_label} · {when(r.received_at)}
             </span>
-            <span class="text">{r.area ? `${r.area}: ` : ''}{r.text || (r.photos ? 'Photos' : '')}</span>
+            <span class="text">{r.item_name ? `${r.item_name}: ` : r.area ? `${r.area}: ` : ''}{r.text || (r.photos ? 'Photos' : '')}</span>
             <span class="small">
               <span class="pill">{r.status_label}</span>
               {#if r.kind === 'report'}<span class="muted">{urgencyText[r.urgency]}</span>{/if}

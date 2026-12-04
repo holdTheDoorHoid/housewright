@@ -811,20 +811,15 @@ pub fn router(state: AppState) -> Router {
         ))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers(tower_http::cors::Any)
-        .expose_headers({
-            let mut h = vec![
-                axum::http::HeaderName::from_static(H_SERVER_TIME),
-                axum::http::HeaderName::from_static("hw-copies"),
-            ];
-            // Hosted: the web app checks the tenant page's CSP header (D-216),
-            // which a browser hides from another origin unless exposed.
-            if state.hosted().is_some() {
-                h.push(axum::http::HeaderName::from_static(
-                    "content-security-policy",
-                ));
-            }
-            h
-        });
+        // The web app checks the tenant page's CSP header (D-216, and the
+        // sticker gate D-352 on every server), which a browser hides from
+        // another origin unless exposed. The policy is public: exposing it
+        // reveals nothing.
+        .expose_headers([
+            axum::http::HeaderName::from_static(H_SERVER_TIME),
+            axum::http::HeaderName::from_static("hw-copies"),
+            axum::http::HeaderName::from_static("content-security-policy"),
+        ]);
     let bodies = state.0.bodies.clone();
     let blob_bodies = state.0.blob_bodies.clone();
     let permit = move |sem: Arc<tokio::sync::Semaphore>| {

@@ -374,3 +374,74 @@ test('move-in and move-out inspections, compared, as PDFs', async ({ page }) => 
   }
   writeFileSync(`${SHOTS}move-out-compared.pdf`, pdf2);
 });
+
+test('a "Report a problem" sticker opens the page with its thing chosen (D-352)', async ({ page, browser }) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await firstRun(page, '9 Pine Lane');
+  await addThing(page, 'water heater', /^Tank water heater/);
+  await setUpSync(page);
+
+  // Print stickers, choose "Report a problem", make a link just for them.
+  await goHash(page, '#/labels');
+  await page.getByTestId('mode-report').check();
+  await expect(page.getByTestId('sticker-warning')).toContainText('Anyone who can see one of these stickers can use it');
+  await page.getByTestId('make-sticker-link').click();
+  const preview = page.getByTestId('report-sticker-preview');
+  await expect(preview.locator('li')).toHaveCount(1);
+  await preview.locator('input[type=checkbox]').first().check();
+  const pdf = await fileFrom(page, 'make-report-sheet-pdf');
+  expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+  const text = pdfText(pdf);
+  if (text !== null) expect(text).toContain('Report a problem');
+  const stickerUrl = (await preview.locator('li').first().getAttribute('data-url'))!;
+  expect(stickerUrl).toMatch(new RegExp(`^${URL_.replace(/\./g, '\\.')}/l/#[A-Za-z0-9_-]{64}\\.[A-Za-z0-9_-]{12}$`));
+  expect(stickerUrl.toLowerCase()).not.toContain('heater');
+  await page.screenshot({ path: `${SHOTS}report-stickers.png`, fullPage: true });
+
+  // Anyone in the home scans it: the water heater is already chosen.
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const t = await ctx.newPage();
+  const tErrors: string[] = [];
+  t.on('pageerror', (e) => tErrors.push(e.message));
+  const requests: string[] = [];
+  t.on('request', (r) => requests.push(r.url()));
+  await t.goto(stickerUrl);
+  await expect(t.getByRole('heading', { name: 'Report a problem at 9 Pine Lane' })).toBeVisible();
+  await expect(t.getByRole('group', { name: 'What is it about?' })).toBeVisible();
+  await expect(t.getByLabel(/Tank water heater/)).toBeChecked();
+  await t.screenshot({ path: `${SHOTS}sticker-page.png`, fullPage: true });
+  await t.locator('#text').fill('The water heater is leaking.');
+  await t.getByRole('button', { name: 'Send' }).click();
+  await expect(t.getByRole('heading', { name: 'Sent. Thank you.' })).toBeVisible();
+  // Neither the link nor the hint left the browser.
+  const fragment = stickerUrl.split('#')[1];
+  for (const part of fragment.split('.')) expect(requests.every((r) => !r.includes(part))).toBe(true);
+  // "Report something else" opens the plain form, without the thing.
+  await t.getByRole('button', { name: 'Report something else' }).click();
+  await expect(t.locator('#text')).toBeVisible();
+  await expect(t.getByRole('group', { name: 'What is it about?' })).toHaveCount(0);
+
+  // The household's report is about the water heater.
+  await goHash(page, '#/reports');
+  await page.getByTestId('check-reports').click();
+  await expect(page.getByTestId('reports')).toContainText('Tank water heater: The water heater is leaking.');
+  await page.getByTestId('reports').locator('a.card').first().click();
+  await expect(page.getByTestId('report-thing')).toContainText('Tank water heater');
+
+  // Stopped: the sticker says plainly that it no longer works.
+  await goHash(page, '#/links');
+  const stickerLink = page.getByTestId('links').locator('li').filter({ hasText: 'Stickers at' });
+  await stickerLink.getByTestId('revoke-link').click();
+  // Wait until the stop has reached the server (the button goes away), then
+  // load the page afresh: going to the same address with only the part after
+  // '#' would not reload it.
+  await expect(stickerLink.getByTestId('revoke-link')).toHaveCount(0);
+  await t.goto('about:blank');
+  await t.goto(stickerUrl);
+  await expect(t.getByRole('heading', { name: 'This sticker no longer works' })).toBeVisible();
+  await ctx.close();
+  expect(errors).toEqual([]);
+  expect(tErrors).toEqual([]);
+});

@@ -1069,6 +1069,11 @@ impl Api {
                     .ok_or_else(|| ApiError::invalid(format!("no sheet layout '{key}'")))?
             }
         };
+        // "Report a problem" stickers for a report link (D-352).
+        if let Some(link) = a.link_id.filter(|l| !l.trim().is_empty()) {
+            let stickers = self.report_sticker_sheet(&link, a.item_ids)?;
+            return sheet::pdf(&layout, &stickers).map_err(|e| ApiError::invalid(e.to_string()));
+        }
         let stickers: Vec<sheet::Sticker> = self
             .chosen_items(a.item_ids)?
             .into_iter()

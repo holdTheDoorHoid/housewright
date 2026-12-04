@@ -266,6 +266,9 @@ pub const COMMANDS: &[&str] = &[
     "delete_inspection",
     "contractor_jobs",
     "alarm_log",
+    "report_stickers",
+    "prepare_report_stickers",
+    "remove_report_stickers",
 ];
 
 /// The bundled template library, parsed once.
@@ -298,6 +301,9 @@ pub struct Api {
     appliances: std::cell::OnceCell<library::Appliances>,
     /// Tests only: make importing a link report fail as storage would.
     link_import_fault: bool,
+    /// A sync has just finished on this device, so its records have caught
+    /// up: the next link check may keep sticker pages in step (N-L3).
+    pub(crate) links_caught_up: bool,
     /// Tests only: make acknowledging a link report fail as the network would.
     link_ack_fault: bool,
 }
@@ -356,6 +362,7 @@ impl Api {
             sync: None,
             appliances: std::cell::OnceCell::new(),
             link_import_fault: false,
+            links_caught_up: false,
             link_ack_fault: false,
         })
     }

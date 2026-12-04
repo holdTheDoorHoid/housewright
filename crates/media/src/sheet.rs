@@ -35,6 +35,11 @@ pub struct Layout {
 
 const IN: f32 = 25.4;
 
+/// The smallest printed QR square, in millimetres, the sheet accepts
+/// for a "Report a problem" sticker (review N-L4): it holds a whole web
+/// address, so it needs roughly 2 cm of code.
+pub const MIN_MODULE_MM: f32 = 0.4;
+
 /// Built-in grids: (key, description, layout).
 pub fn presets() -> Vec<(&'static str, &'static str, Layout)> {
     vec![
@@ -152,9 +157,11 @@ impl Layout {
 /// One sticker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sticker {
-    /// What the QR code holds (`housewright://item/<id>`).
+    /// What the QR code holds (`housewright://item/<id>`, or a report
+    /// link with a thing hint for a "Report a problem" sticker, D-352).
     pub url: String,
-    /// The short code printed under it (`HW-7K3QM`).
+    /// The short code printed beside it (`HW-7K3QM`), or the heading
+    /// "Report a problem".
     pub code: String,
     /// The thing's name.
     pub name: String,
@@ -316,6 +323,17 @@ fn draw_sticker(
         (x + (w - qr_size) / 2.0, top - pad)
     };
     let module = qr_size / m.size as f32;
+    // A phone reads a printed code reliably only when each square is big
+    // enough (review N-L4). A "Report a problem" sticker (a web address,
+    // scanned by anyone's camera, D-352) on too small a label is refused,
+    // not printed unreadably; the household's own stickers keep the grid
+    // check alone.
+    let web = s.url.starts_with("https://") || s.url.starts_with("http://");
+    if web && module * IN / 72.0 < MIN_MODULE_MM {
+        return Err(MediaError::Invalid(
+            "these labels are too small for a phone to read the code reliably: choose bigger labels, such as the 1½ inch squares".to_string(),
+        ));
+    }
     c.set_fill_gray(0.0);
     for yy in 0..m.size {
         for xx in 0..m.size {
@@ -336,7 +354,15 @@ fn draw_sticker(
     } else {
         (x + pad, w - 2.0 * pad, qy_top - qr_size - 9.0)
     };
-    let code_size = if wide { 12.0 } else { 9.0 };
+    // The heading ("HW-7K3QM", or "Report a problem" on a report sticker,
+    // D-352) is made smaller when it would not fit the label's width.
+    let code_size: f32 = if wide { 12.0 } else { 9.0 };
+    let code_w = text_width(&s.code, code_size);
+    let code_size = if code_w > text_w && code_w > 0.0 {
+        (code_size * text_w / code_w).max(5.0)
+    } else {
+        code_size
+    };
     let name_size = if wide { 8.5 } else { 6.5 };
     let name_lines = if wide { 3 } else { 1 };
     let line = |c: &mut Content, font: &[u8], size: f32, text: &str, y: f32| {
@@ -396,6 +422,54 @@ mod tests {
             "31 stickers on 30-per-page = 2 pages"
         );
         assert!(text.contains("HW-AB030"));
+    }
+
+    /// A "Report a problem" sticker (D-352) holds a whole link: about 110
+    /// characters, so a denser code. It prints on every preset, its long
+    /// heading shrinks to fit, and the code reads back.
+    #[test]
+    fn report_stickers_print_and_read_back() {
+        let url = format!(
+            "https://sync.example-household.net/l/#{}.{}",
+            "A".repeat(64),
+            "b".repeat(12)
+        );
+        let s = vec![Sticker {
+            url: url.clone(),
+            code: "Report a problem".into(),
+            name: "Water heater".into(),
+        }];
+        for (key, _, l) in presets() {
+            let bytes = pdf(&l, &s).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(String::from_utf8_lossy(&bytes).contains("Report a problem"));
+        }
+        let m = qr::encode(&url).unwrap();
+        assert!(m.size <= 49, "version 8 or smaller: {} modules", m.size);
+        let img = qr::render(&url, 4).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert_eq!(qr::decode_photo(&png.into_inner()).unwrap(), vec![url]);
+    }
+
+    /// Review N-L4: a long link on a small label is refused with a plain
+    /// message rather than printed too small to scan.
+    #[test]
+    fn a_long_link_on_a_small_label_is_refused() {
+        let s = vec![Sticker {
+            url: format!(
+                "https://sync.example-household.net/l/#{}.{}",
+                "A".repeat(64),
+                "b".repeat(12)
+            ),
+            code: "Report a problem".into(),
+            name: "Water heater".into(),
+        }];
+        let small = centred(215.9, 279.4, 8, 12, 16.0, 16.0, 5.0, 5.0);
+        small.validate().unwrap();
+        let e = pdf(&small, &s).unwrap_err().to_string();
+        assert!(e.contains("too small"), "{e}");
+        // The household's own short code still prints on the same labels.
+        assert!(pdf(&small, &stickers(2)).is_ok());
     }
 
     #[test]

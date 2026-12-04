@@ -55,6 +55,14 @@ pub struct LinkShares {
     /// For a job link: what the contractor sees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobShare>,
+    /// Things with a "Report a problem" sticker for this report link
+    /// (D-352): the page lists them (name and room) so a sticker's opaque
+    /// hint can choose one. Never a thing marked sensitive; one that
+    /// becomes sensitive or is removed is dropped at the next check.
+    /// Left out of files when empty (older devices read the link as
+    /// before).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<ItemId>,
 }
 
 /// The parts of a task a contractor's job link shows.
@@ -127,6 +135,11 @@ pub struct ShareLink {
     /// was made has come. Left out of files when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_move_out: bool,
+    /// Made on the sticker screen, for "Report a problem" stickers only
+    /// (D-358): putting stickers on any other report link (a tenant's own)
+    /// needs a confirmation. Left out of files when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stickers: bool,
 }
 entity!(ShareLink, ShareLink);
 
@@ -261,6 +274,11 @@ pub struct LinkReport {
     /// The completion a household member confirmed from this job update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<CompletionId>,
+    /// The thing the report is about, when it was sent from a "Report a
+    /// problem" sticker (D-352) and the sender kept that thing chosen.
+    /// Left out of files when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
 }
 entity!(LinkReport, LinkReport);
 
@@ -364,6 +382,21 @@ pub struct Manifest {
     pub expires_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<ManifestJob>,
+    /// Things with a sticker (D-352). Left out when empty, so a link with
+    /// no stickers has the same manifest as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<ManifestThing>,
+}
+
+/// One thing a sticker can choose on the page (D-352): the opaque hint
+/// the sticker carries after the link, the household's name for the
+/// thing, and its room when that room is one of the link's areas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManifestThing {
+    pub h: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -407,6 +440,10 @@ pub struct Submission {
     pub done: bool,
     /// The sender's reply secret (base64url, 32 bytes).
     pub reply: String,
+    /// The sticker hint of the thing the report is about (D-352), when
+    /// the page was opened from a sticker and the sender kept it.
+    #[serde(default)]
+    pub thing: Option<String>,
 }
 
 /// A status message as the sender receives it (encrypted to their reply
@@ -491,6 +528,17 @@ pub struct CheckedSubmission {
     pub photos: Vec<Vec<u8>>,
     pub done: bool,
     pub reply: String,
+    /// A well-formed sticker hint (D-352); the caller resolves it against
+    /// the link's things, which needs the link secret.
+    pub thing: Option<String>,
+}
+
+/// Whether text has the shape of a sticker hint (D-352): 1 to 32
+/// base64url characters.
+pub fn is_hint(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Submission {
@@ -546,6 +594,12 @@ impl Submission {
             photos,
             done: link.kind == LinkKind::Job && self.done,
             reply: self.reply.trim().to_string(),
+            thing: self
+                .thing
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| link.kind == LinkKind::Report && is_hint(h))
+                .map(str::to_string),
         })
     }
 }
