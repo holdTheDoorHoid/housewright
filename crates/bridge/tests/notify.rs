@@ -65,6 +65,8 @@ fn pair(a: &mut Api, b: &mut Bridge) {
         "done"
     );
     assert_eq!(b.pair_poll().unwrap()["state"], "done");
+    // The bridge said it can send as it joined (D-363); the phone hears.
+    call(a, "sync_now", Value::Null);
 }
 
 /// One caught message.
@@ -491,6 +493,7 @@ fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devic
         contact: None,
         reminders: None,
         helper: false,
+        can_send: Vec::new(),
     };
     a.store_mut().put(&carla).unwrap();
     // Ben joins as a member with his phone.
@@ -736,4 +739,399 @@ fn only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devic
     );
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A person joins with a phone of their own (as `role`).
+fn join(a: &mut Api, name: &str, role: &str, new_api: &dyn Fn() -> Api) -> Api {
+    let inv = call(
+        a,
+        "sync_invite",
+        json!({"who": "person", "name": name, "role": role}),
+    );
+    let mut x = new_api();
+    call(
+        &mut x,
+        "sync_join",
+        json!({"code": inv["qr_text"], "device_name": format!("{name}'s phone")}),
+    );
+    call(a, "sync_invite_poll", Value::Null);
+    call(&mut x, "sync_join_poll", Value::Null);
+    call(&mut x, "sync_join_confirm", json!({"matches": true}));
+    call(a, "sync_invite_confirm", json!({"matches": true}));
+    assert_eq!(call(&mut x, "sync_join_poll", Value::Null)["state"], "done");
+    x
+}
+
+/// This bridge's own record of one channel (never synced).
+fn local_state(b: &mut Bridge, id: &str) -> Value {
+    serde_json::from_str(
+        &b.api()
+            .store()
+            .meta(&format!("notify_state:{id}"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The tests the bridge sends now, with their words.
+fn tests_words(b: &mut Bridge, clock: &ManualClock) -> Vec<(String, String)> {
+    clock.advance(61_000);
+    catch(b.api(), |_| Ok(()))
+        .into_iter()
+        .filter(|c| c.test)
+        .map(|c| {
+            (
+                c.channel,
+                c.body["message"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered() {
+    use housewright_api::notify::{BRIDGE_TOO_OLD, DETAILS_UNTRUSTED, PAUSED_UNTRUSTED};
+    use housewright_core::model::{Member, MemberKind, Role};
+
+    let (url, dir) = server();
+    let new_api = || {
+        let mut x = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+        x.set_transport(Box::new(UreqTransport::default()));
+        x
+    };
+    // Ana, an owner; Ben, a member; Dan, another owner; Carla, no device.
+    let mut a = new_api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    let recovery = call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's phone"}),
+    )["recovery_key"]
+        .clone();
+    let carla = Member {
+        id: housewright_core::ids::MemberId::new(),
+        name: "Carla".into(),
+        role: Role::Member,
+        kind: MemberKind::Person,
+        contact: None,
+        reminders: None,
+        helper: false,
+        can_send: Vec::new(),
+    };
+    a.store_mut().put(&carla).unwrap();
+    let mut ben = join(&mut a, "Ben", "member", &new_api);
+    let mut dan = join(&mut a, "Dan", "owner", &new_api);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // Behind, so the minutes it moves on for each test stay in the past
+    // (sync does not take changes from far in the future).
+    let clock = ManualClock::new(now - 20 * 60_000);
+    let mut b = Bridge::in_memory(Some(Box::new(clock.clone()))).unwrap();
+    pair(&mut a, &mut b);
+    let o = call(&mut a, "notify_channels", Value::Null);
+    assert_eq!(o["senders"].as_array().unwrap().len(), 1, "{o}");
+    assert!(o["old_senders"].as_array().unwrap().is_empty());
+    let sender = o["senders"][0]["id"].as_str().unwrap().to_string();
+    let ntfy =
+        |topic: &str| json!({"service": "ntfy", "server": "http://127.0.0.1:9", "topic": topic});
+
+    // (4) A bridge that does not say it can send (an older one) is not
+    // offered, and saving with it is refused in words that say why; a
+    // member cannot say it for the bridge.
+    let ha_id = b.api().store().author().unwrap().to_string();
+    let mut ha: Member = b.api().store().fetch(&ha_id).unwrap();
+    assert_eq!(ha.can_send, vec![sender.clone()]);
+    ha.can_send.clear();
+    b.api().store_mut().put(&ha).unwrap();
+    b.api().sync_quietly(); // the Api's own sync: it does not say it again
+    call(&mut a, "sync_now", Value::Null);
+    let o = call(&mut a, "notify_channels", Value::Null);
+    assert!(o["senders"].as_array().unwrap().is_empty(), "{o}");
+    assert_eq!(o["old_senders"][0]["id"], sender.as_str());
+    let e = a
+        .call(
+            "notify_save",
+            json!({"label": "Ana", "sender": sender, "settings": ntfy("ana_topic")}),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains(BRIDGE_TOO_OLD), "{e}");
+    call(&mut ben, "sync_now", Value::Null);
+    let mut fake: Member = ben.store().fetch(&ha_id).unwrap();
+    fake.can_send = vec![sender.clone()];
+    ben.store_mut().put(&fake).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    let o = call(&mut a, "notify_channels", Value::Null);
+    assert!(o["senders"].as_array().unwrap().is_empty(), "{o}");
+    // The bridge says it again when it next syncs: offered.
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    let o = call(&mut a, "notify_channels", Value::Null);
+    assert_eq!(o["senders"][0]["id"], sender.as_str(), "{o}");
+
+    let ana_ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Ana", "sender": sender, "settings": ntfy("ana_topic")}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let carla_ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Carla", "person": carla.id.to_string(), "sender": sender,
+               "no_details": true, "settings": ntfy("carla_topic")}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ask_test(&mut a, &ana_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert_eq!(tests_sent(&mut b, &clock), vec![ana_ch.clone()]);
+    let first = local_state(&mut b, &ana_ch);
+
+    // (1) Ben moves when the sender was chosen a month ahead: the bridge
+    // keeps its record (the cap, retries, where it had got to) and is not
+    // silenced.
+    call(&mut ben, "sync_now", Value::Null);
+    let mut ahead: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    ahead.sender_since = ahead
+        .sender_since
+        .checked_add(jiff::SignedDuration::from_hours(24 * 30))
+        .unwrap();
+    ahead.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&ahead).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert_eq!(tests_sent(&mut b, &clock), vec![ana_ch.clone()]);
+    let after = local_state(&mut b, &ana_ch);
+    assert_eq!(after["since_ms"], first["since_ms"], "{after}");
+    assert!(after["cursor_ms"].as_i64().unwrap() <= clock_ms(&mut b));
+    // Ana's own phone, with its clock a month fast, does the same: the
+    // bridge starts a new record, but from its own now, not the future.
+    call(&mut a, "sync_now", Value::Null);
+    let mut fast: NotifyChannel = a.store().fetch(&ana_ch).unwrap();
+    fast.sender_since = ahead
+        .sender_since
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    a.store_mut().put(&fast).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    clock.advance(61_000);
+    catch(b.api(), |_| Ok(()));
+    let reset = local_state(&mut b, &ana_ch);
+    assert_eq!(
+        reset["since_ms"].as_i64().unwrap(),
+        fast.sender_since.as_millisecond()
+    );
+    assert!(
+        reset["cursor_ms"].as_i64().unwrap() <= clock_ms(&mut b),
+        "{reset}"
+    );
+    // Ben moves it ahead again; Ana saving it from the app makes the start
+    // hers again, and from now.
+    call(&mut ben, "sync_now", Value::Null);
+    let mut again: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    again.sender_since = ahead.sender_since;
+    ben.store_mut().put(&again).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    let saved = call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender}),
+    );
+    assert!(saved.is_object());
+    let mine: NotifyChannel = a.store().fetch(&ana_ch).unwrap();
+    assert!(mine.sender_since < ahead.sender_since);
+    assert_eq!(
+        a.store()
+            .field_author(
+                housewright_core::model::EntityKind::NotifyChannel,
+                &ana_ch,
+                "sender_since"
+            )
+            .unwrap(),
+        Some(a.store().author().unwrap())
+    );
+
+    // (2) Ana pauses hers; Ben unpauses it. The bridge keeps it paused and
+    // says so, and Ana's app shows that (not "Paused", which it is not as
+    // far as the record goes).
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "paused": true}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    let mut unpause: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    unpause.paused = false;
+    unpause.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&unpause).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    let v = view(&mut a, &ana_ch);
+    assert_eq!(v["paused"], false);
+    assert_eq!(v["status"]["problem"], PAUSED_UNTRUSTED, "{v}");
+    // Ana opens it and saves it as it is (not paused): it goes again, and
+    // the problem is gone.
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender}),
+    );
+    ask_test(&mut a, &ana_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert_eq!(tests_sent(&mut b, &clock), vec![ana_ch.clone()]);
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert!(view(&mut a, &ana_ch)["status"]["problem"].is_null());
+
+    // Ana chooses "No details"; Ben switches details back on. Sent without
+    // details, and said.
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "no_details": true}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    let mut flip: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    flip.no_details = false;
+    flip.test_asked = Some(ben.store().now());
+    ben.store_mut().put(&flip).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    let got = tests_words(&mut b, &clock);
+    assert_eq!(
+        got,
+        vec![(
+            ana_ch.clone(),
+            "Test message: Housewright reminders will arrive here.".to_string()
+        )]
+    );
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    let v = view(&mut a, &ana_ch);
+    assert_eq!(v["no_details"], false);
+    assert_eq!(v["status"]["problem"], DETAILS_UNTRUSTED, "{v}");
+    // Ana saves it with details: believed, and the problem goes.
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender}),
+    );
+    ask_test(&mut a, &ana_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    let got = tests_words(&mut b, &clock);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].1.contains("for Ana"), "{got:?}");
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert!(view(&mut a, &ana_ch)["status"]["problem"].is_null());
+
+    // Dan, an owner, turns details on for Carla: believed while Dan has an
+    // owner's device. Then his phone is removed: details off again, said.
+    call(&mut dan, "sync_now", Value::Null);
+    call(
+        &mut dan,
+        "notify_save",
+        json!({"id": carla_ch, "label": "Carla", "sender": sender}),
+    );
+    ask_test(&mut dan, &carla_ch);
+    call(&mut dan, "sync_now", Value::Null);
+    b.sync_quietly();
+    let got = tests_words(&mut b, &clock);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].1.contains("for Carla"), "{got:?}");
+    let devices = call(&mut a, "sync_devices", Value::Null);
+    let dans = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "Dan's phone")
+        .unwrap()["id"]
+        .clone();
+    call(
+        &mut a,
+        "sync_remove_device",
+        json!({"id": dans, "recovery_key": recovery}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    ask_test(&mut a, &carla_ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    let got = tests_words(&mut b, &clock);
+    assert_eq!(
+        got,
+        vec![(
+            carla_ch.clone(),
+            "Test message: Housewright reminders will arrive here.".to_string()
+        )]
+    );
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(
+        view(&mut a, &carla_ch)["status"]["problem"],
+        DETAILS_UNTRUSTED
+    );
+
+    // Ben unpauses Ana's paused channel again and, at the same time, writes
+    // the very status the bridge would write. The bridge writes it again
+    // as its own, so Ana's app still shows it (review of PR #51).
+    call(&mut a, "sync_now", Value::Null);
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "paused": true}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    let mut both: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    both.paused = false;
+    let mut st = both.status.clone().unwrap();
+    assert_eq!(st.device, sender);
+    st.problem = Some(PAUSED_UNTRUSTED.to_string());
+    st.problem_since = Some(ben.store().now());
+    both.status = Some(st);
+    ben.store_mut().put(&both).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(view(&mut a, &ana_ch)["status"]["problem"], PAUSED_UNTRUSTED);
+    let bridge_member = b.api().store().author().unwrap();
+    assert_eq!(
+        a.store()
+            .field_author(
+                housewright_core::model::EntityKind::NotifyChannel,
+                &ana_ch,
+                "status"
+            )
+            .unwrap(),
+        Some(bridge_member)
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn clock_ms(b: &mut Bridge) -> i64 {
+    b.api().store().now().as_millisecond()
 }

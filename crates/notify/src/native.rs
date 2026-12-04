@@ -1,32 +1,108 @@
 //! Sending, on native builds (the bridge). The same client as sync
 //! (`ureq` with rustls), set up for this: ten seconds in all, no
 //! redirects, statuses as answers, at most [`ANSWER_MAX`] read back.
+//!
+//! The host is looked up once, by [`CheckedResolver`], and every address
+//! it gives is checked before anything connects (D-347, review LOW 2):
+//! plain http only to private addresses, never a link-local one. ureq
+//! then connects to exactly those addresses (it does not look the name up
+//! again), while TLS and the `Host` header still use the name typed, so a
+//! name cannot be checked as one address and reached as another.
 
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::{ANSWER_MAX, Failure, Request, TIMEOUT_SECS, may_send_to};
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+use crate::{ANSWER_MAX, Failure, Request, TIMEOUT_SECS, address_allowed, may_send_to};
+
+/// Looks a host up. The system resolver in use; a fixed answer in tests.
+pub trait Lookup: std::fmt::Debug + Send + Sync + 'static {
+    fn lookup(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error>;
+}
+
+/// The system's own lookup (what ureq does by default).
+#[derive(Debug, Default)]
+pub struct SystemLookup;
+
+impl Lookup for SystemLookup {
+    fn lookup(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        DefaultResolver::default().resolve(uri, config, timeout)
+    }
+}
+
+/// Looks the host up once and refuses the lot if any address is not
+/// allowed for this request ([`address_allowed`]). Remembers a refusal so
+/// [`send`] can say "not allowed" rather than "no answer".
+#[derive(Debug)]
+pub struct CheckedResolver {
+    lookup: Arc<dyn Lookup>,
+    plain: bool,
+    refused: Arc<AtomicBool>,
+}
+
+impl Resolver for CheckedResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addrs = self.lookup.lookup(uri, config, timeout)?;
+        if addrs.is_empty() || addrs.iter().any(|a| !address_allowed(a.ip(), self.plain)) {
+            self.refused.store(true, Ordering::SeqCst);
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(addrs)
+    }
+}
 
 /// Send one request. `Ok(())` for any 2xx answer.
 pub fn send(req: &Request) -> Result<(), Failure> {
+    send_with(req, Arc::new(SystemLookup))
+}
+
+/// [`send`], looking hosts up with `lookup`.
+pub fn send_with(req: &Request, lookup: Arc<dyn Lookup>) -> Result<(), Failure> {
     if !may_send_to(&req.url) {
         return Err(Failure::NotAllowed);
     }
-    // ureq takes a proxy from HTTP(S)_PROXY by default. Plain http goes
-    // only to this home network, so never through a proxy, which would
-    // carry the token and the reminder off it unprotected.
+    // ureq takes a proxy from HTTP(S)_PROXY by default. Never here: plain
+    // http goes only to this home network (a proxy would carry the token
+    // and the reminder off it unprotected), and through a proxy the proxy
+    // looks the name up, so the address check below would see only the
+    // proxy's address, not the server's (D-363).
     let plain = url::Url::parse(&req.url)
         .map(|u| u.scheme() == "http")
         .unwrap_or(true);
-    let mut config = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent("Housewright");
-    if plain {
-        config = config.proxy(None);
-    }
-    let agent: ureq::Agent = config.build().into();
+        .user_agent("Housewright")
+        .proxy(None);
+    let refused = Arc::new(AtomicBool::new(false));
+    let resolver = CheckedResolver {
+        lookup,
+        plain,
+        refused: refused.clone(),
+    };
+    let agent = ureq::Agent::with_parts(config.build(), DefaultConnector::default(), resolver);
     let mut b = ureq::http::Request::builder()
         .method(req.method)
         .uri(&req.url);
@@ -36,9 +112,14 @@ pub fn send(req: &Request) -> Result<(), Failure> {
     // Never say why in words from the client: its errors can repeat the
     // address, and Telegram's address holds the bot token.
     let request = b.body(req.body.clone()).map_err(|_| Failure::NotAllowed)?;
-    let res = agent.run(request).map_err(|e| match e {
-        ureq::Error::Timeout(_) => Failure::Timeout,
-        _ => Failure::Unreachable,
+    let res = agent.run(request).map_err(|e| {
+        if refused.load(Ordering::SeqCst) {
+            return Failure::NotAllowed;
+        }
+        match e {
+            ureq::Error::Timeout(_) => Failure::Timeout,
+            _ => Failure::Unreachable,
+        }
     })?;
     let status = res.status().as_u16();
     // Read (and drop) a little of the answer so the connection ends cleanly.
@@ -61,6 +142,7 @@ mod tests {
     use crate::testing::msg;
     use crate::*;
     use std::io::{BufRead, BufReader, Write};
+    use std::net::IpAddr;
     use std::net::TcpListener;
 
     /// What a local test server received.
@@ -218,5 +300,137 @@ mod tests {
         let e = send(&w.request(&msg()).unwrap()).unwrap_err();
         assert_eq!(e, Failure::Unreachable);
         assert!(!e.words(Service::Webhook).contains("secret-path"));
+    }
+
+    /// Answers every lookup with the same addresses, on the asked port.
+    #[derive(Debug)]
+    struct Fixed(Vec<IpAddr>, std::sync::Mutex<u32>);
+
+    impl Lookup for Fixed {
+        fn lookup(
+            &self,
+            uri: &Uri,
+            _: &Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            *self.1.lock().unwrap() += 1;
+            let port = uri.port_u16().unwrap_or(80);
+            let mut v = DefaultResolver::default().empty();
+            for ip in &self.0 {
+                v.push(std::net::SocketAddr::new(*ip, port));
+            }
+            Ok(v)
+        }
+    }
+
+    fn fixed(ips: &[&str]) -> Arc<Fixed> {
+        Arc::new(Fixed(
+            ips.iter().map(|s| s.parse().unwrap()).collect(),
+            Default::default(),
+        ))
+    }
+
+    #[test]
+    fn looked_up_addresses_are_checked() {
+        for (ip, plain, ok) in [
+            ("192.168.1.10", true, true),
+            ("10.1.2.3", true, true),
+            ("127.0.0.1", true, true),
+            ("fd00::1", true, true),
+            ("8.8.8.8", true, false),
+            ("2001:db8::1", true, false),
+            ("169.254.169.254", true, false),
+            ("169.254.169.254", false, false),
+            ("fe80::1", false, false),
+            ("::ffff:169.254.169.254", false, false),
+            ("::ffff:8.8.8.8", true, false),
+            ("::ffff:192.168.1.2", true, true),
+            ("0.0.0.0", false, false),
+            ("0.1.2.3", false, false),
+            ("224.0.0.1", false, false),
+            ("240.0.0.1", false, false),
+            ("255.255.255.255", false, false),
+            // Carrier-grade NAT is not the home network.
+            ("100.64.0.1", true, false),
+            ("100.64.0.1", false, true),
+            // IPv6 forms that carry an IPv4 address are judged by it.
+            ("64:ff9b::a9fe:a9fe", false, false),
+            ("64:ff9b::808:808", false, true),
+            ("64:ff9b::c0a8:102", true, true),
+            ("2002:a9fe:a9fe::1", false, false),
+            ("2002:808:808::1", true, false),
+            ("2002:c0a8:102::1", true, true),
+            ("::a9fe:a9fe", false, false),
+            ("::0.0.0.2", false, false),
+            ("::1", true, true),
+            ("::", false, false),
+            ("ff02::1", false, false),
+            ("8.8.8.8", false, true),
+            ("192.168.1.10", false, true),
+        ] {
+            assert_eq!(
+                address_allowed(ip.parse().unwrap(), plain),
+                ok,
+                "{ip} plain={plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_home_name_that_is_not_at_home_is_refused_before_connecting() {
+        // `ntfy.lan` is allowed plain http by its name, but here it is at a
+        // public address (or a link-local one, or one of each): refused,
+        // as "not allowed", with nothing sent.
+        for ips in [
+            &["8.8.8.8"][..],
+            &["169.254.169.254"],
+            &["192.168.1.10", "8.8.8.8"],
+        ] {
+            let w = webhook::Webhook {
+                url: "http://ntfy.lan:9/hook".into(),
+                token: None,
+            };
+            let look = fixed(ips);
+            assert_eq!(
+                send_with(&w.request(&msg()).unwrap(), look.clone()),
+                Err(Failure::NotAllowed),
+                "{ips:?}"
+            );
+            assert_eq!(*look.1.lock().unwrap(), 1, "looked up once");
+        }
+        // A public name over https at a link-local address: refused too.
+        let w = webhook::Webhook {
+            url: "https://hooks.example.org/x".into(),
+            token: None,
+        };
+        assert_eq!(
+            send_with(&w.request(&msg()).unwrap(), fixed(&["169.254.169.254"])),
+            Err(Failure::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn the_checked_address_is_the_one_reached_by_its_name() {
+        // `nas.lan` exists only in this test's lookup: the request reaches
+        // the local server at the address that was checked (no second
+        // lookup, which would fail), and still names the host it was for.
+        let (url, h) = server(204, "");
+        let port = url.rsplit(':').next().unwrap();
+        let w = webhook::Webhook {
+            url: format!("http://nas.lan:{port}/hook"),
+            token: None,
+        };
+        let look = fixed(&["127.0.0.1"]);
+        send_with(&w.request(&msg()).unwrap(), look.clone()).unwrap();
+        assert_eq!(*look.1.lock().unwrap(), 1);
+        let got = h.join().unwrap();
+        assert!(got.head.starts_with("POST /hook HTTP/1.1"), "{}", got.head);
+        assert!(
+            got.head
+                .to_ascii_lowercase()
+                .contains(&format!("host: nas.lan:{port}")),
+            "{}",
+            got.head
+        );
     }
 }

@@ -144,6 +144,45 @@ describe('Also send to…', () => {
     expect(await screen.findByText(/Test asked for/)).toBeTruthy();
   });
 
+  it('does not offer a bridge too old to send, and says why', async () => {
+    const old = { id: 'cd'.repeat(16), name: 'Old bridge', this_device: false };
+    useBackend(fake({ sync_on: true, senders: [], old_senders: [old], channels: [], lock_screen_hidden: false }));
+    render(AlsoSendTo);
+    const p = await screen.findByTestId('old-sender');
+    expect(p.textContent).toMatch(/Old bridge cannot send/);
+    expect(p.textContent).toMatch(/Update the Home Assistant bridge to send reminders to other apps\./);
+    expect(screen.queryByText('Add an app')).toBeNull();
+    expect(screen.queryByTestId('no-sender')).toBeNull();
+  });
+
+  it('names a bridge it does not offer beside one it does, and a channel it cannot send', async () => {
+    const old = { id: 'cd'.repeat(16), name: 'Old bridge', this_device: false };
+    useBackend(
+      fake({
+        sync_on: true,
+        senders: [bridge],
+        old_senders: [old],
+        channels: [channel({ sender: old.id, sender_name: 'Old bridge' })],
+        lock_screen_hidden: false,
+      }),
+    );
+    render(AlsoSendTo);
+    expect(await screen.findByText(/Old bridge cannot send these\. Update the Home Assistant bridge/)).toBeTruthy();
+    await fireEvent.click(screen.getByText('Add an app'));
+    expect(screen.getByTestId('old-sender-note').textContent).toMatch(/Not offered: Old bridge\./);
+    const options = Array.from(document.querySelectorAll('option')).map((o) => o.textContent);
+    expect(options).not.toContain('Old bridge');
+  });
+
+  it('shows a problem from the sender on a channel that is not paused', async () => {
+    const words =
+      "Treated as paused: it was last changed from a device that may not change this person's channel. Open it and save it again to resume.";
+    useBackend(fake({ sync_on: true, senders: [bridge], channels: [channel({ status: { problem: words } })], lock_screen_hidden: false }));
+    render(AlsoSendTo);
+    const p = await screen.findByText(/Treated as paused/);
+    expect(p.classList.contains('attention')).toBe(true);
+  });
+
   it('every service has help and at least one field', () => {
     expect(SERVICES.map((s) => s.key)).toEqual(['ntfy', 'gotify', 'telegram', 'discord', 'slack', 'matrix', 'pushover', 'webhook']);
     for (const s of SERVICES) {

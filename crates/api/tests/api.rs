@@ -470,6 +470,7 @@ fn a_helper_hears_about_other_peoples_waiting_tasks() {
             contact: None,
             reminders: None,
             helper: false,
+            can_send: Vec::new(),
         })
         .unwrap();
     // Only an owner marks someone as a helper, and only a member.
@@ -810,6 +811,7 @@ fn turns_pass_to_the_next_person_after_done() {
                 contact: None,
                 reminders: None,
                 helper: false,
+                can_send: Vec::new(),
             })
             .unwrap();
         id

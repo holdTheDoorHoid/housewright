@@ -39,6 +39,7 @@ impl Store {
             contact: None,
             reminders: None,
             helper: false,
+            can_send: Vec::new(),
         };
         let household = Household {
             id: HouseholdId::new(),

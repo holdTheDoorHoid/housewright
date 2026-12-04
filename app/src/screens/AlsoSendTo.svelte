@@ -207,9 +207,14 @@
     }
   }
 
+  // D-363: a bridge too old to send is not offered, and the screen says why.
+  const UPDATE_BRIDGE = 'Update the Home Assistant bridge to send reminders to other apps.';
+  const oldSenders = $derived(overview?.old_senders ?? []);
+
   function line(c: NotifyChannelOut): string {
     if (c.paused) return 'Paused.';
     if (!c.sender_known) return 'The device that sent these has left the household. Choose another and enter the details again.';
+    if (oldSenders.some((s) => s.id === c.sender)) return `${c.sender_name} cannot send these. ${UPDATE_BRIDGE}`;
     if (c.status?.problem) return c.status.problem;
     if (c.status?.last_sent) return `Working. Last sent ${when(c.status.last_sent)}.`;
     return `Waiting for ${c.sender_name} to pick this up (it must be on and synced).`;
@@ -228,6 +233,10 @@
     </p>
     {#if !overview.sync_on}
       <p class="small">Turn on sync first. These messages are sent by an always-on device in your household, not by this one.</p>
+    {:else if overview.senders.length === 0 && oldSenders.length > 0}
+      <p class="small" data-testid="old-sender">
+        {oldSenders.map((s) => s.name).join(', ')} cannot send reminders to other apps yet. {UPDATE_BRIDGE}
+      </p>
     {:else if overview.senders.length === 0}
       <p class="small" data-testid="no-sender">
         This needs an always-on Housewright device to send them: the Home Assistant bridge. Add it under
@@ -301,6 +310,11 @@
           </select>
         {:else}
           <p class="small">Sent by {overview.senders[0]?.name}.</p>
+        {/if}
+        {#if oldSenders.length > 0}
+          <p class="muted small" data-testid="old-sender-note">
+            Not offered: {oldSenders.map((s) => s.name).join(', ')}. {UPDATE_BRIDGE}
+          </p>
         {/if}
         <p class="muted small">
           Only this device sends them, never two. It must be on and online. The details below are locked so that

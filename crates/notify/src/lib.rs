@@ -28,7 +28,7 @@ pub mod webhook;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(feature = "native")]
-pub use native::send;
+pub use native::{Lookup, SystemLookup, send, send_with};
 
 /// How long one request may take in all (connecting, sending, the answer).
 pub const TIMEOUT_SECS: u64 = 10;
@@ -347,11 +347,8 @@ pub fn private_host(host: &url::Host<&str>) -> bool {
     match host {
         // Not link-local (169.254/16, fe80::/10): cloud metadata services
         // live there, and no self-hosted ntfy does.
-        url::Host::Ipv4(a) => a.is_private() || a.is_loopback(),
-        url::Host::Ipv6(a) => {
-            let s = a.segments()[0];
-            a.is_loopback() || (s & 0xfe00) == 0xfc00
-        }
+        url::Host::Ipv4(a) => address_private(std::net::IpAddr::V4(*a)),
+        url::Host::Ipv6(a) => address_private(std::net::IpAddr::V6(*a)),
         url::Host::Domain(d) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
             d == "localhost"
@@ -359,6 +356,79 @@ pub fn private_host(host: &url::Host<&str>) -> bool {
                     .iter()
                     .any(|s| d.ends_with(s))
         }
+    }
+}
+
+/// The IPv4 address an IPv6 one only carries: IPv4-mapped (::ffff:a.b.c.d),
+/// IPv4-compatible (::a.b.c.d, not :: or ::1), NAT64 (64:ff9b::/96) and
+/// 6to4 (2002:a.b.c.d::/48). Such an address is judged by it.
+fn embedded_v4(a: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = a.segments();
+    let v4 = |hi: u16, lo: u16| {
+        std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+    };
+    if let Some(v) = a.to_ipv4_mapped() {
+        return Some(v);
+    }
+    if s[0..6] == [0; 6] && !(s[6] == 0 && s[7] <= 1) {
+        return Some(v4(s[6], s[7]));
+    }
+    if s[0..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return Some(v4(s[6], s[7]));
+    }
+    if s[0] == 0x2002 {
+        return Some(v4(s[1], s[2]));
+    }
+    None
+}
+
+/// An address no server people run uses, refused whatever the scheme:
+/// link-local (169.254/16, fe80::/10; cloud metadata services live there),
+/// "this network" (0/8) and unspecified, multicast, reserved (240/4) and
+/// broadcast, also when carried inside an IPv6 address ([`embedded_v4`]).
+pub fn address_never(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(a) => {
+            let [x, y, ..] = a.octets();
+            x == 0 || (x == 169 && y == 254) || x >= 224
+        }
+        IpAddr::V6(a) => match embedded_v4(a) {
+            Some(v) => address_never(IpAddr::V4(v)),
+            None => (a.segments()[0] & 0xffc0) == 0xfe80 || a.is_unspecified() || a.is_multicast(),
+        },
+    }
+}
+
+/// A private address, the only kind plain http may go to: 10/8,
+/// 172.16/12, 192.168/16, loopback, IPv6 unique-local (fc00::/7). Not
+/// carrier-grade NAT (100.64/10: the carrier's network, not the home's),
+/// not link-local; an IPv6 address carrying an IPv4 one is judged by it.
+pub fn address_private(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback(),
+        IpAddr::V6(a) => match embedded_v4(a) {
+            Some(v) => address_private(IpAddr::V4(v)),
+            None => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+/// Whether an address may be reached: never one of [`address_never`],
+/// and for plain http only a private one ([`address_private`]). A name
+/// reached over https may be at a private address (a home server with a
+/// real domain name, D-363), as an address typed as one may.
+pub fn address_allowed(ip: std::net::IpAddr, plain: bool) -> bool {
+    !address_never(ip) && (!plain || address_private(ip))
+}
+
+/// A host typed as an address that [`address_never`] refuses.
+fn never_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(a) => address_never(std::net::IpAddr::V4(*a)),
+        url::Host::Ipv6(a) => address_never(std::net::IpAddr::V6(*a)),
+        url::Host::Domain(_) => false,
     }
 }
 
@@ -383,6 +453,9 @@ pub fn check_url(text: &str, plain_for_private: bool) -> Result<Checked, String>
         return Err(bad());
     }
     let host = u.host().ok_or_else(bad)?;
+    if never_host(&host) {
+        return Err("That address is not one a server uses. Use your server's own address.".into());
+    }
     match u.scheme() {
         "https" => Ok(Checked {
             url: u.clone(),
@@ -420,6 +493,9 @@ pub fn may_send_to(url: &str) -> bool {
         return false;
     };
     if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    if u.host().is_some_and(|h| never_host(&h)) {
         return false;
     }
     match (u.scheme(), u.host()) {
@@ -537,6 +613,23 @@ mod tests {
         assert!(check_url("http://169.254.169.254/latest", true).is_err());
         assert!(check_url("http://[fe80::1]/", true).is_err());
         assert!(!may_send_to("http://169.254.169.254/"));
+        // Nor over https (D-347, review LOW 2).
+        assert!(check_url("https://169.254.169.254/latest", false).is_err());
+        assert!(check_url("https://[fe80::1]/", true).is_err());
+        assert!(!may_send_to("https://169.254.169.254/"));
+        assert!(!may_send_to("https://[::ffff:169.254.169.254]/"));
+        for bad in [
+            "https://[64:ff9b::a9fe:a9fe]/",
+            "https://[2002:a9fe:a9fe::1]/",
+            "https://[::a9fe:a9fe]/",
+            "https://0.0.0.0/",
+            "https://240.1.2.3/",
+            "http://100.64.0.1/",
+        ] {
+            assert!(!may_send_to(bad), "{bad}");
+            assert!(check_url(bad, true).is_err(), "{bad}");
+        }
+        assert!(may_send_to("http://[64:ff9b::c0a8:102]/"));
         // A server address has no query.
         assert!(check_server("https://ntfy.example.org/?auth=x").is_err());
         assert!(check_server("https://ntfy.example.org/sub").is_ok());

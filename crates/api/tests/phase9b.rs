@@ -73,6 +73,7 @@ fn become_new(a: &mut Api, name: &str, role: Role) -> MemberId {
         contact: None,
         reminders: None,
         helper: false,
+        can_send: Vec::new(),
     };
     a.store_mut().put(&m).unwrap();
     become_(a, m.id);

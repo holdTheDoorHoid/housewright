@@ -348,6 +348,7 @@ impl SyncClient {
                 contact: None,
                 reminders: None,
                 helper: false,
+                can_send: Vec::new(),
             };
             if store.get::<Member>(&inv.member)?.is_none() {
                 store.put(&member)?;

@@ -3506,9 +3506,10 @@ computer (added in the app as "Home Assistant"). When the sender is
 changed, the new one sends nothing planned before the change; the old one
 stops when it next syncs, so in that minute or two the same reminder could,
 rarely, go out twice. Without a bridge the settings say what is needed;
-without sync they say to turn it on first. Every Home Assistant device in
-the household is offered as a sender, including a bridge too old to send
-(a named follow-up in SECURITY.md). Phones as senders are Q-82.
+without sync they say to turn it on first. Only a bridge that says it can
+send is offered (D-363); an older one is named with "Update the Home
+Assistant bridge to send reminders to other apps". Phones as senders are
+Q-82.
 
 **D-343 A channel is a synced record; the sender decides whether it may
 be sent (Proposed; tightened after the security review of PR #49).** New
@@ -3529,8 +3530,11 @@ outside the signed note, `sealed`, "no details" and "paused": the sender
 believes each only if its current value was written by the channel's
 person or by a member with an owner's device (sync records and checks who
 wrote every change), and otherwise reads it the safe way: details refused,
-"no details" on, paused. That also stops anyone writing back an older,
-validly signed set of details. So a member cannot point
+"no details" on, paused, each said in the channel's status so the app
+never shows "working" for a channel that is quietly held back (D-363).
+That also stops anyone writing back an older, validly signed set of
+details. When the sender was chosen (`sender_since`) is believed the same
+way (D-363). So a member cannot point
 someone else's channel at their own webhook or make one in their name, a
 channel stops by itself when the devices of the person who set it up are
 removed (set it up again from another device), and an owner can still set
@@ -3594,8 +3598,9 @@ address (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA; not link-local
 169.254/16 or fe80::/10, where cloud metadata services live) or a
 home-network name (`localhost`, `.local`, `.lan`, `.home.arpa`,
 `.internal`), with a warning that the token and reminders then cross the
-home network unprotected; such a request never goes through a proxy set in
-the environment (`HTTP_PROXY`, which the HTTP client would otherwise use). A
+home network unprotected; no request goes through a proxy set in the
+environment (`HTTP_PROXY`/`HTTPS_PROXY`, which the HTTP client would
+otherwise use; https too since D-363). A
 server address (ntfy, Gotify, Matrix) has no `?` part. Telegram, Pushover,
 Discord and Slack go only to their own hosts. Settings that do not check
 out never become a request (no fallback to ntfy.sh with someone's token).
@@ -3615,7 +3620,9 @@ sends `POST` with `Content-Type: application/json`, an optional token as
 `Authorization: Bearer`, and the body (version 1)
 `{"source": "housewright", "version": 1, "kind", "title", "message", "at",
 "key"}`, where `kind` is `due`, `follow_up`, `rescheduled`, `notice` or
-`test`, `at` is when it was planned (RFC 3339) and `key` is that id.
+`test`, `at` is when it was planned (RFC 3339) and `key` is that id. The
+sender looks a server's name up once and checks every address it gets
+before connecting, then connects to exactly those (D-363).
 
 **D-348 "Send a test", and how a channel is doing (Proposed).** The app
 cannot reach the bridge directly, so "Send a test" is a request that syncs:
@@ -3850,6 +3857,72 @@ problem" sticker whose printed code squares would be smaller than 0.4 mm
 labels are too small for a phone to read the code reliably: choose bigger
 labels, such as the 1½ inch squares"; the household's own short codes
 keep the grid check alone.
+
+## Reminders to other apps: four follow-ups (2026-12-04)
+
+**D-363 The four smaller follow-ups from the review of PR #49
+(Proposed).** Refines D-342, D-343, D-344 and D-347.
+
+1. *When the sender was chosen.* `sender_since` sits outside the signed
+   note too, and the sender starts its own record afresh when it changes
+   (D-344). It is now believed only when the channel's person or a member
+   with an owner's device wrote it (as D-343's three fields). A value
+   anyone else wrote is ignored: the sender keeps its record (where it had
+   got to, the daily cap, the retries) and does not start again. A
+   believed value later than the sender's own clock counts as now, so a
+   start in the future (a phone with a fast clock, or on purpose) never
+   silences a channel until then. Saving a channel from the app as its
+   person or an owner makes the start theirs again, from that moment.
+2. *Said, not silent.* When the sender treats a channel as paused, or
+   sends it without details, only because the change that unpaused it or
+   switched details on came from someone who may not make it (including an
+   owner who has since lost every owner's device), the channel's status
+   says so in plain words: "Treated as paused: it was last changed from a
+   device that may not change this person's channel. Open it and save it
+   again to resume." and "Sent without details: they were switched on from
+   a device that may not change this person's channel. Open it and save it
+   again to send details." The app shows it as the channel's status line.
+   Saving the channel again from the person's (or an owner's) device
+   writes those fields again even when they are unchanged, so that the
+   sender believes them; the words go once the sender does. The app shows
+   a status only when the bridge's member wrote it, so the bridge writes
+   it again as its own even when another member wrote the same words
+   (review of PR #51).
+3. *A name is checked by what it is.* The bridge looks a server's name up
+   once, checks every address it gets, refuses the whole message (as "not
+   allowed") if any fails, and connects to exactly the checked addresses:
+   ureq connects to what its resolver returns and does not look the name
+   up again; TLS and `Host` still use the name. Plain http: every address
+   private (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA; not
+   carrier-grade NAT 100.64/10), so `ntfy.lan` at a public address is
+   refused. Never, by any scheme: link-local (169.254/16, fe80::/10),
+   "this network" (0/8), unspecified, multicast, reserved (240/4) or
+   broadcast, also when carried inside an IPv6 address (IPv4-mapped,
+   IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16); such an address
+   typed as one is refused when saved. A name over https may be at a private address:
+   an https address typed as a private one is already allowed, so refusing
+   it by name would protect nothing and would break the common home setup
+   of a real domain name with a home DNS entry. No request uses a proxy
+   from the environment, https included: through a proxy the proxy looks
+   the name up, so the check would see only the proxy's address (review
+   of PR #51). A bridge that can reach the internet only through a proxy
+   cannot send to other apps.
+   What still leaks is unchanged and documented (SECURITY.md): the class
+   of an answer tells a household member whether something at a private
+   address answers HTTP.
+4. *Only a bridge that can send is offered.* The roster says nothing about
+   what a device can do, so the bridge says it on its own member record:
+   `can_send`, the bridge's device ids that send reminders to other apps
+   (schema unchanged; left out when empty, so older devices read the
+   record as before). The bridge writes it when it joins, before each
+   sync and each round, and again at once if someone else's change to it
+   wins. The app offers, and the core accepts as a sender, only a Home
+   Assistant device listed there by its own member (another member cannot
+   list it). An older bridge never writes it, so it is not offered, and
+   the settings say "Update the Home Assistant bridge to send reminders to
+   other apps"; a channel already sent by one says so too. An older app
+   that edits the bridge's member record drops the field; the bridge
+   writes it again within a minute.
 
 ## Open questions for the owner
 

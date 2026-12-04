@@ -1039,7 +1039,15 @@ member who wrote its current value (`Store::field_author`, the author sync
 checked against the sending device) is the channel's person or has an
 owner's device in the latest roster, and otherwise fails safe: the details
 are refused, "no details" is on, the channel is paused (re-review of
-16f01a5). This also stops a member replaying an older, validly signed
+16f01a5), and the channel's status says which, so the person's app does
+not show a channel as working when it is held back (D-363). Saving the
+channel from the person's or an owner's device writes those fields again,
+even unchanged, so the sender believes them. `sender_since` (when the
+sender was chosen; a change starts the sender's own record afresh) is
+believed only the same way, and a believed value later than the sender's
+clock counts as now, so a member cannot silence a channel by moving it
+into the future or reset its daily cap and retries by changing it
+(D-363). This also stops a member replaying an older, validly signed
 `sealed` value from the operation history. A member who reseals someone
 else's channel to their own webhook, makes a channel in someone else's
 name, or points their own channel at someone else gets nothing sent; the
@@ -1050,10 +1058,14 @@ swap is not a surprise. An owner can still set one up for a person with no
 device. A channel's status line is shown only if the sender's own member
 wrote it (field authorship, checked by sync against the sending device), so
 another member cannot make a broken channel look "working" (review LOW 7).
-Tests: `note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
+Only a bridge that says it can send (its own member lists the device in
+`can_send`, written by that member) is offered or accepted as a sender;
+another member cannot say it for the bridge (D-363). Tests:
+`note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
 `crates/bridge/tests/notify.rs`
 (`only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devices`,
-and the export check in the other test).
+`a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered`,
+and the export check in the first test).
 
 *Never logged.* A request's debug form shows only the service; settings'
 debug form shows nothing; a failure is one of a few fixed sentences naming
@@ -1070,11 +1082,30 @@ about the same job (review LOW 4).
 
 *Outbound requests* (D-347). https only; plain http only for self-hosted
 ntfy, Gotify, Matrix and webhooks on a private address (not link-local) or
-a home-network name, with a warning, and never through an environment
-proxy (the HTTP client, ureq 3, takes `HTTP_PROXY`/`HTTPS_PROXY` by
-default; https requests still may use one). The check is made when the
+a home-network name, with a warning. No request goes through an
+environment proxy (the HTTP client, ureq 3, takes `HTTP_PROXY`/`HTTPS_PROXY`
+by default; it is switched off for every request, https too, because
+through a proxy the proxy looks the name up and the address check below
+would see only the proxy's address; D-363, review of PR #51). A bridge on a
+network that only reaches the internet through a proxy cannot send. The check is made when the
 details are saved, when each request is built, and again just before it is
-sent. Server addresses have no query. Telegram, Pushover, Discord
+sent. Then the name is looked up once and every address it gives is
+checked before connecting (D-363): for plain http each must be private (a
+home-network name at a public address is refused; carrier-grade NAT,
+100.64/10, is not private), and by any scheme none may be link-local,
+"this network" (0/8), unspecified, multicast, reserved (240/4) or
+broadcast, also when carried inside an IPv6 address (IPv4-mapped,
+IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16), whether looked up or
+typed.
+The client connects to exactly the checked addresses (ureq's resolver
+hook; it does not look the name up again, so a second DNS answer cannot
+point it elsewhere), and TLS and `Host` still use the name. A public name
+over https may resolve to a private address, as an https address typed as
+a private one may: refusing that would stop real home setups (a domain
+with a home DNS entry) and protect nothing. A channel's status counts only
+if the bridge's member wrote it, so the bridge writes it again as its own
+when another member wrote the same words (otherwise the app would hide a
+problem it should show). Server addresses have no query. Telegram, Pushover, Discord
 (`/api/webhooks/` on discord.com and its variants) and Slack
 (`hooks.slack.com`) are fixed hosts. Ten seconds per request in all, no
 redirects followed (a 3xx is a failure), at most 16 KB of an answer read,
@@ -1089,12 +1120,17 @@ household member can make the bridge send a fixed-shape JSON `POST` to a
 device on the bridge's network; the body is only reminder text. Only the
 class of the answer comes back to the household (answered, refused, could
 not take it, moved, no answer), with no status code or timing detail: a
-coarse signal of what answers at an address, not its content. Tests:
+coarse signal of what answers at an address, not its content. That signal
+stays, by design: a household member can still learn whether something at
+a private address on the bridge's network answers HTTP (and roughly how),
+one test a minute; the address check above does not change this. Tests:
 `crates/notify` (request shape for each service; a local HTTP server for
 ntfy, Gotify, Matrix, the webhook and stand-ins for Telegram and Pushover;
 refusals, redirects, plain http to a public or link-local address, a server
 address with a query, an unreachable address whose path never appears in
-the words, failure words without codes).
+the words, failure words without codes; with an injected resolver, a home
+name at a public, link-local or mixed address refused after one lookup,
+and a name reached at exactly its checked address with its own `Host`).
 
 *Once, quietly, and only from one device* (D-342, D-344). Tests in
 `crates/bridge/tests/notify.rs`: the phone sends nothing for a channel whose
@@ -2650,13 +2686,10 @@ own dependencies are unpinned.
 - **Reminders to other apps disclose what they say** to the chosen
   service (D-345). The tokens are opened only in the bridge's memory
   while it sends; on every other device and the server they are sealed to
-  the bridge. Telegram's token is in the request path. Named follow-ups
-  from the 2026-11-30 review of PR #49: **LOW 2**, a self-hosted name such
-  as `ntfy.lan` is allowed plain http by its name, not by what it resolves
-  to (a resolver that checks the address before connecting would close
-  this); **LOW 3**, every Home Assistant device is offered as a sender,
-  including a bridge too old to send (the roster has no way yet for a
-  device to say what it supports).
+  the bridge. Telegram's token is in the request path. A household member
+  can learn whether something on the bridge's network answers HTTP (the
+  answer classes, under "Reminders to other apps"). The review's LOW 2 and
+  LOW 3 follow-ups are closed (D-363).
 - **Hosting: the operator knows who pays for which encrypted household**
   (one opaque reference joins them; D-213), and sees the household's size
   and activity as any sync server does.
