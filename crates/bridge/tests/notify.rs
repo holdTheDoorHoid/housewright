@@ -1092,6 +1092,43 @@ fn a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered(
         DETAILS_UNTRUSTED
     );
 
+    // Ben unpauses Ana's paused channel again and, at the same time, writes
+    // the very status the bridge would write. The bridge writes it again
+    // as its own, so Ana's app still shows it (review of PR #51).
+    call(&mut a, "sync_now", Value::Null);
+    call(
+        &mut a,
+        "notify_save",
+        json!({"id": ana_ch, "label": "Ana", "sender": sender, "paused": true}),
+    );
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut ben, "sync_now", Value::Null);
+    let mut both: NotifyChannel = ben.store().fetch(&ana_ch).unwrap();
+    both.paused = false;
+    let mut st = both.status.clone().unwrap();
+    assert_eq!(st.device, sender);
+    st.problem = Some(PAUSED_UNTRUSTED.to_string());
+    st.problem_since = Some(ben.store().now());
+    both.status = Some(st);
+    ben.store_mut().put(&both).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    assert_eq!(view(&mut a, &ana_ch)["status"]["problem"], PAUSED_UNTRUSTED);
+    let bridge_member = b.api().store().author().unwrap();
+    assert_eq!(
+        a.store()
+            .field_author(
+                housewright_core::model::EntityKind::NotifyChannel,
+                &ana_ch,
+                "status"
+            )
+            .unwrap(),
+        Some(bridge_member)
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }
 

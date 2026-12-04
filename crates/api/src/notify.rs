@@ -812,13 +812,20 @@ impl Api {
                 ..Default::default()
             });
         change(&mut s);
-        if c.status.as_ref() == Some(&s) {
+        // The app believes a status only when this device's member wrote
+        // it, so one someone else wrote is written again even when it says
+        // the same (D-363, review of PR #51).
+        let mine =
+            self.store
+                .field_author(EntityKind::NotifyChannel, &c.id.to_string(), "status")?
+                == Some(self.store.author()?);
+        if c.status.as_ref() == Some(&s) && mine {
             return Ok(false);
         }
         // Re-read: the app may have changed other fields meanwhile.
         let mut fresh: NotifyChannel = self.store.fetch(&c.id.to_string())?;
         fresh.status = Some(s);
-        self.store.put(&fresh)?;
+        self.store.put_rewriting(&fresh, &["status"])?;
         Ok(true)
     }
 

@@ -1082,20 +1082,30 @@ about the same job (review LOW 4).
 
 *Outbound requests* (D-347). https only; plain http only for self-hosted
 ntfy, Gotify, Matrix and webhooks on a private address (not link-local) or
-a home-network name, with a warning, and never through an environment
-proxy (the HTTP client, ureq 3, takes `HTTP_PROXY`/`HTTPS_PROXY` by
-default; https requests still may use one). The check is made when the
+a home-network name, with a warning. No request goes through an
+environment proxy (the HTTP client, ureq 3, takes `HTTP_PROXY`/`HTTPS_PROXY`
+by default; it is switched off for every request, https too, because
+through a proxy the proxy looks the name up and the address check below
+would see only the proxy's address; D-363, review of PR #51). A bridge on a
+network that only reaches the internet through a proxy cannot send. The check is made when the
 details are saved, when each request is built, and again just before it is
 sent. Then the name is looked up once and every address it gives is
 checked before connecting (D-363): for plain http each must be private (a
-home-network name at a public address is refused), and by any scheme none
-may be link-local (also IPv4-mapped), unspecified, multicast or broadcast.
+home-network name at a public address is refused; carrier-grade NAT,
+100.64/10, is not private), and by any scheme none may be link-local,
+"this network" (0/8), unspecified, multicast, reserved (240/4) or
+broadcast, also when carried inside an IPv6 address (IPv4-mapped,
+IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16), whether looked up or
+typed.
 The client connects to exactly the checked addresses (ureq's resolver
 hook; it does not look the name up again, so a second DNS answer cannot
 point it elsewhere), and TLS and `Host` still use the name. A public name
 over https may resolve to a private address, as an https address typed as
 a private one may: refusing that would stop real home setups (a domain
-with a home DNS entry) and protect nothing. Server addresses have no query. Telegram, Pushover, Discord
+with a home DNS entry) and protect nothing. A channel's status counts only
+if the bridge's member wrote it, so the bridge writes it again as its own
+when another member wrote the same words (otherwise the app would hide a
+problem it should show). Server addresses have no query. Telegram, Pushover, Discord
 (`/api/webhooks/` on discord.com and its variants) and Slack
 (`hooks.slack.com`) are fixed hosts. Ten seconds per request in all, no
 redirects followed (a 3xx is a failure), at most 16 KB of an answer read,

@@ -3598,8 +3598,9 @@ address (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA; not link-local
 169.254/16 or fe80::/10, where cloud metadata services live) or a
 home-network name (`localhost`, `.local`, `.lan`, `.home.arpa`,
 `.internal`), with a warning that the token and reminders then cross the
-home network unprotected; such a request never goes through a proxy set in
-the environment (`HTTP_PROXY`, which the HTTP client would otherwise use). A
+home network unprotected; no request goes through a proxy set in the
+environment (`HTTP_PROXY`/`HTTPS_PROXY`, which the HTTP client would
+otherwise use; https too since D-363). A
 server address (ntfy, Gotify, Matrix) has no `?` part. Telegram, Pushover,
 Discord and Slack go only to their own hosts. Settings that do not check
 out never become a request (no fallback to ntfy.sh with someone's token).
@@ -3883,21 +3884,29 @@ keep the grid check alone.
    again to send details." The app shows it as the channel's status line.
    Saving the channel again from the person's (or an owner's) device
    writes those fields again even when they are unchanged, so that the
-   sender believes them; the words go once the sender does.
+   sender believes them; the words go once the sender does. The app shows
+   a status only when the bridge's member wrote it, so the bridge writes
+   it again as its own even when another member wrote the same words
+   (review of PR #51).
 3. *A name is checked by what it is.* The bridge looks a server's name up
    once, checks every address it gets, refuses the whole message (as "not
    allowed") if any fails, and connects to exactly the checked addresses:
    ureq connects to what its resolver returns and does not look the name
    up again; TLS and `Host` still use the name. Plain http: every address
-   private (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA), so `ntfy.lan`
-   at a public address is refused. Never, by any scheme: link-local
-   (169.254/16, fe80::/10, also as an IPv4-mapped IPv6 address),
-   unspecified, multicast or broadcast; a link-local address typed as such
-   is refused when saved. A name over https may be at a private address:
+   private (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA; not
+   carrier-grade NAT 100.64/10), so `ntfy.lan` at a public address is
+   refused. Never, by any scheme: link-local (169.254/16, fe80::/10),
+   "this network" (0/8), unspecified, multicast, reserved (240/4) or
+   broadcast, also when carried inside an IPv6 address (IPv4-mapped,
+   IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16); such an address
+   typed as one is refused when saved. A name over https may be at a private address:
    an https address typed as a private one is already allowed, so refusing
    it by name would protect nothing and would break the common home setup
-   of a real domain name with a home DNS entry. With an https proxy from
-   the environment, the proxy's address is the one checked and reached.
+   of a real domain name with a home DNS entry. No request uses a proxy
+   from the environment, https included: through a proxy the proxy looks
+   the name up, so the check would see only the proxy's address (review
+   of PR #51). A bridge that can reach the internet only through a proxy
+   cannot send to other apps.
    What still leaks is unchanged and documented (SECURITY.md): the class
    of an answer tells a household member whether something at a private
    address answers HTTP.

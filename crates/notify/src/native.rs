@@ -10,7 +10,6 @@
 //! name cannot be checked as one address and reached as another.
 
 use std::io::Read;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -20,7 +19,7 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
-use crate::{ANSWER_MAX, Failure, Request, TIMEOUT_SECS, may_send_to};
+use crate::{ANSWER_MAX, Failure, Request, TIMEOUT_SECS, address_allowed, may_send_to};
 
 /// Looks a host up. The system resolver in use; a fixed answer in tests.
 pub trait Lookup: std::fmt::Debug + Send + Sync + 'static {
@@ -44,36 +43,6 @@ impl Lookup for SystemLookup {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         DefaultResolver::default().resolve(uri, config, timeout)
-    }
-}
-
-/// Whether one looked-up address may be reached. Never link-local
-/// (169.254/16, fe80::/10: cloud metadata services live there), and never
-/// an unspecified, multicast or broadcast address. Plain http only to a
-/// private address (10/8, 172.16/12, 192.168/16, loopback, IPv6 ULA): the
-/// same rule [`crate::check_url`] applies to an address typed as one. A
-/// name reached over https may be at a private address (a home server
-/// with a real domain name, D-347), as an address typed as one may.
-pub fn address_allowed(ip: IpAddr, plain: bool) -> bool {
-    let ip = ip.to_canonical();
-    let never = match ip {
-        IpAddr::V4(a) => {
-            a.is_link_local() || a.is_unspecified() || a.is_multicast() || a.is_broadcast()
-        }
-        IpAddr::V6(a) => {
-            (a.segments()[0] & 0xffc0) == 0xfe80 || a.is_unspecified() || a.is_multicast()
-        }
-    };
-    if never {
-        return false;
-    }
-    !plain || crate::private_host(&ip_host(ip))
-}
-
-fn ip_host(ip: IpAddr) -> url::Host<&'static str> {
-    match ip {
-        IpAddr::V4(a) => url::Host::Ipv4(a),
-        IpAddr::V6(a) => url::Host::Ipv6(a),
     }
 }
 
@@ -113,20 +82,20 @@ pub fn send_with(req: &Request, lookup: Arc<dyn Lookup>) -> Result<(), Failure> 
     if !may_send_to(&req.url) {
         return Err(Failure::NotAllowed);
     }
-    // ureq takes a proxy from HTTP(S)_PROXY by default. Plain http goes
-    // only to this home network, so never through a proxy, which would
-    // carry the token and the reminder off it unprotected.
+    // ureq takes a proxy from HTTP(S)_PROXY by default. Never here: plain
+    // http goes only to this home network (a proxy would carry the token
+    // and the reminder off it unprotected), and through a proxy the proxy
+    // looks the name up, so the address check below would see only the
+    // proxy's address, not the server's (D-363).
     let plain = url::Url::parse(&req.url)
         .map(|u| u.scheme() == "http")
         .unwrap_or(true);
-    let mut config = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent("Housewright");
-    if plain {
-        config = config.proxy(None);
-    }
+        .user_agent("Housewright")
+        .proxy(None);
     let refused = Arc::new(AtomicBool::new(false));
     let resolver = CheckedResolver {
         lookup,
@@ -173,6 +142,7 @@ mod tests {
     use crate::testing::msg;
     use crate::*;
     use std::io::{BufRead, BufReader, Write};
+    use std::net::IpAddr;
     use std::net::TcpListener;
 
     /// What a local test server received.
@@ -376,7 +346,25 @@ mod tests {
             ("::ffff:8.8.8.8", true, false),
             ("::ffff:192.168.1.2", true, true),
             ("0.0.0.0", false, false),
+            ("0.1.2.3", false, false),
             ("224.0.0.1", false, false),
+            ("240.0.0.1", false, false),
+            ("255.255.255.255", false, false),
+            // Carrier-grade NAT is not the home network.
+            ("100.64.0.1", true, false),
+            ("100.64.0.1", false, true),
+            // IPv6 forms that carry an IPv4 address are judged by it.
+            ("64:ff9b::a9fe:a9fe", false, false),
+            ("64:ff9b::808:808", false, true),
+            ("64:ff9b::c0a8:102", true, true),
+            ("2002:a9fe:a9fe::1", false, false),
+            ("2002:808:808::1", true, false),
+            ("2002:c0a8:102::1", true, true),
+            ("::a9fe:a9fe", false, false),
+            ("::0.0.0.2", false, false),
+            ("::1", true, true),
+            ("::", false, false),
+            ("ff02::1", false, false),
             ("8.8.8.8", false, true),
             ("192.168.1.10", false, true),
         ] {
