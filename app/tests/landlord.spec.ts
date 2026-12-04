@@ -432,7 +432,13 @@ test('a "Report a problem" sticker opens the page with its thing chosen (D-352)'
 
   // Stopped: the sticker says plainly that it no longer works.
   await goHash(page, '#/links');
-  await page.getByTestId('links').locator('li').filter({ hasText: 'Stickers at' }).getByTestId('revoke-link').click();
+  const stickerLink = page.getByTestId('links').locator('li').filter({ hasText: 'Stickers at' });
+  await stickerLink.getByTestId('revoke-link').click();
+  // Wait until the stop has reached the server (the button goes away), then
+  // load the page afresh: going to the same address with only the part after
+  // '#' would not reload it.
+  await expect(stickerLink.getByTestId('revoke-link')).toHaveCount(0);
+  await t.goto('about:blank');
   await t.goto(stickerUrl);
   await expect(t.getByRole('heading', { name: 'This sticker no longer works' })).toBeVisible();
   await ctx.close();
