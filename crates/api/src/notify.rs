@@ -266,12 +266,17 @@ impl Api {
         let devices = housewright_sync::notes::known_devices(&self.store)?;
         let (mut can, mut old) = (Vec::new(), Vec::new());
         for d in devices {
+            // Only a device an owner marked as the bridge in the signed
+            // roster (D-364): the member record's kind, the device's name
+            // and `can_send` are all written by the member themselves.
+            if !d.bridge {
+                continue;
+            }
             let Some(m) = d
                 .member
                 .parse::<MemberId>()
                 .ok()
                 .and_then(|m| self.store.get::<Member>(&m.to_string()).ok().flatten())
-                .filter(|m| m.kind == MemberKind::HomeAssistant)
             else {
                 continue;
             };
@@ -326,6 +331,56 @@ impl Api {
         m.can_send.push(me);
         self.store.put_rewriting(&m, &["can_send"])?;
         Ok(true)
+    }
+
+    /// On an owner's device: mark in the signed roster, as the household's
+    /// Home Assistant bridge, each device paired as one before the roster
+    /// could say so (D-364). A device counts only when its member is a
+    /// Home Assistant member *and* that kind was written by a member with
+    /// an owner's device (the owner who paired it): a member who makes
+    /// their own record look like Home Assistant writes the kind
+    /// themselves, so their phone is never marked. Returns whether a new
+    /// roster version was sent.
+    pub fn confirm_bridges(&mut self) -> Result<bool, ApiError> {
+        let devices = housewright_sync::notes::known_devices(&self.store)?;
+        if !devices
+            .iter()
+            .any(|d| d.this_device && d.role == DeviceRole::Owner)
+        {
+            return Ok(false);
+        }
+        let owners = self.owner_members()?;
+        let mut todo = Vec::new();
+        for d in &devices {
+            if d.bridge || d.role != DeviceRole::Member {
+                continue;
+            }
+            let Some(m) = d
+                .member
+                .parse::<MemberId>()
+                .ok()
+                .and_then(|m| self.store.get::<Member>(&m.to_string()).ok().flatten())
+            else {
+                continue;
+            };
+            let by_owner = self
+                .store
+                .field_author(EntityKind::Member, &m.id.to_string(), "kind")?
+                .is_some_and(|a| owners.contains(&a.to_string()));
+            if m.kind == MemberKind::HomeAssistant
+                && by_owner
+                && let Ok(id) = d.id.parse()
+            {
+                todo.push(id);
+            }
+        }
+        if todo.is_empty() {
+            return Ok(false);
+        }
+        let Some(c) = self.sync.as_mut() else {
+            return Ok(false);
+        };
+        Ok(c.mark_bridges(&mut self.store, &todo)?)
     }
 
     /// Members with an owner's device in the latest roster.
@@ -458,6 +513,17 @@ impl Api {
     /// (D-343): that rule is checked where it cannot be skipped, on the
     /// sender.
     pub fn seal_channel(&self, c: &mut NotifyChannel, settings: Settings) -> Result<(), ApiError> {
+        // Details are sealed only to a device an owner marked as the
+        // household's bridge in the signed roster (D-364), whatever the
+        // records say.
+        if !housewright_sync::notes::known_devices(&self.store)?
+            .iter()
+            .any(|d| d.id == c.sender && d.bridge)
+        {
+            return Err(ApiError::invalid(
+                "choose a device that sends: the household's Home Assistant bridge".to_string(),
+            ));
+        }
         c.service = service_key(settings.service());
         let key = housewright_crypto::primitives::random::<32>()
             .map_err(|e| ApiError::internal(e.to_string()))?;

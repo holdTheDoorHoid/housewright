@@ -348,6 +348,10 @@ impl Api {
             let _ = self.links_check();
             // Hosting (Phase 11): the plan, shared reminders, the page check.
             self.hosting_after_sync();
+            // A bridge paired before the roster could say so (D-364).
+            if synced.is_ok() {
+                let _ = self.confirm_bridges();
+            }
         }
     }
 
@@ -406,6 +410,7 @@ impl Api {
                     self.links_caught_up = report.as_ref().is_ok_and(caught_up);
                     let _ = self.links_check();
                     self.hosting_after_sync();
+                    let _ = self.confirm_bridges();
                 }
                 let status = self.sync_status()?;
                 match report {

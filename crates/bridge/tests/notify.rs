@@ -1135,3 +1135,166 @@ fn a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered(
 fn clock_ms(b: &mut Bridge) -> i64 {
     b.api().store().now().as_millisecond()
 }
+
+#[test]
+fn a_member_cannot_make_their_own_phone_a_sender() {
+    use housewright_core::model::{Member, MemberKind};
+    use housewright_notify::Settings;
+
+    let (url, dir) = server();
+    let new_api = || {
+        let mut x = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+        x.set_transport(Box::new(UreqTransport::default()));
+        x
+    };
+    let mut a = new_api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's phone"}),
+    );
+    // Ben, a member, names his phone "Home Assistant" when he joins.
+    let inv = call(
+        &mut a,
+        "sync_invite",
+        json!({"who": "person", "name": "Ben", "role": "member"}),
+    );
+    let mut ben = new_api();
+    call(
+        &mut ben,
+        "sync_join",
+        json!({"code": inv["qr_text"], "device_name": "Home Assistant"}),
+    );
+    call(&mut a, "sync_invite_poll", Value::Null);
+    call(&mut ben, "sync_join_poll", Value::Null);
+    call(&mut ben, "sync_join_confirm", json!({"matches": true}));
+    call(&mut a, "sync_invite_confirm", json!({"matches": true}));
+    assert_eq!(
+        call(&mut ben, "sync_join_poll", Value::Null)["state"],
+        "done"
+    );
+    let ben_dev = housewright_sync::notes::this_device(ben.store())
+        .unwrap()
+        .unwrap();
+
+    // A bridge paired before the roster could say it is one: Ana paired
+    // it as a person (so the roster does not mark it).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = ManualClock::new(now - 20 * 60_000);
+    let mut b = Bridge::in_memory(Some(Box::new(clock.clone()))).unwrap();
+    let inv = call(
+        &mut a,
+        "sync_invite",
+        json!({"who": "person", "name": "Home Assistant", "role": "member"}),
+    );
+    b.pair_start(PairIn {
+        server: None,
+        code: inv["qr_text"].as_str().unwrap().into(),
+        device_name: None,
+    })
+    .unwrap();
+    call(&mut a, "sync_invite_poll", Value::Null);
+    b.pair_poll().unwrap();
+    b.pair_confirm(true).unwrap();
+    call(&mut a, "sync_invite_confirm", json!({"matches": true}));
+    assert_eq!(b.pair_poll().unwrap()["state"], "done");
+    let ha_dev = housewright_sync::notes::this_device(b.api().store())
+        .unwrap()
+        .unwrap();
+    let ha_member = b.api().store().author().unwrap();
+
+    // Ben dresses his phone up as the bridge: his member record says Home
+    // Assistant and lists his phone as able to send.
+    call(&mut ben, "sync_now", Value::Null);
+    let me = ben.store().author().unwrap();
+    let mut fake: Member = ben.store().fetch(&me.to_string()).unwrap();
+    fake.kind = MemberKind::HomeAssistant;
+    fake.can_send = vec![ben_dev.clone()];
+    ben.store_mut().put(&fake).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    // Neither is offered yet: nothing in the signed roster says either is
+    // the bridge (and Ana's app does not mark Ben's phone: Ben wrote his
+    // own kind).
+    let o = call(&mut a, "notify_channels", Value::Null);
+    assert!(o["senders"].as_array().unwrap().is_empty(), "{o}");
+    assert!(o["old_senders"].as_array().unwrap().is_empty(), "{o}");
+    let ntfy = json!({"service": "ntfy", "server": "http://127.0.0.1:9", "topic": "ana_topic"});
+    let e = a
+        .call(
+            "notify_save",
+            json!({"label": "Ana", "sender": ben_dev, "settings": ntfy}),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("choose a device that sends"), "{e}");
+
+    // Ana, an owner, says the Home Assistant member is Home Assistant (as
+    // pairing it as Home Assistant would have): her app marks that device
+    // in the roster at the next sync, and only that one.
+    let mut ha: Member = a.store().fetch(&ha_member.to_string()).unwrap();
+    ha.kind = MemberKind::HomeAssistant;
+    a.store_mut().put(&ha).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    let devices = housewright_sync::notes::known_devices(a.store()).unwrap();
+    assert!(devices.iter().any(|d| d.id == ha_dev && d.bridge));
+    assert!(devices.iter().any(|d| d.id == ben_dev && !d.bridge));
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    let o = call(&mut a, "notify_channels", Value::Null);
+    let ids: Vec<&str> = o["senders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![ha_dev.as_str()], "{o}");
+    // Ben's phone is still refused, by the app and by the sealing core.
+    assert!(
+        a.call(
+            "notify_save",
+            json!({"label": "Ana", "sender": ben_dev, "settings": ntfy}),
+        )
+        .is_err()
+    );
+    let ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Ana", "sender": ha_dev, "settings": ntfy}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut aimed: NotifyChannel = a.store().fetch(&ch).unwrap();
+    aimed.sender = ben_dev.clone();
+    let s = Settings::parse(ntfy.clone()).unwrap();
+    assert!(a.seal_channel(&mut aimed, s).is_err());
+    // The roster marks the bridge for every device, Ben's too.
+    call(&mut ben, "sync_now", Value::Null);
+    let seen = housewright_sync::notes::known_devices(ben.store()).unwrap();
+    assert!(seen.iter().any(|d| d.id == ha_dev && d.bridge));
+    assert!(!seen.iter().any(|d| d.id == ben_dev && d.bridge));
+    // A bridge paired as Home Assistant from the start is marked at once.
+    let mut b2 = Bridge::in_memory(None).unwrap();
+    pair(&mut a, &mut b2);
+    let b2_dev = housewright_sync::notes::this_device(b2.api().store())
+        .unwrap()
+        .unwrap();
+    assert!(
+        housewright_sync::notes::known_devices(a.store())
+            .unwrap()
+            .iter()
+            .any(|d| d.id == b2_dev && d.bridge)
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -66,7 +66,7 @@ Required fields are in **bold**.
 | Kind | Fields |
 |---|---|
 | `household` | **id**, **name**, **time_zone** (IANA), currency (ISO 4217; absent means USD), units (version 6: `imperial` or `metric`, how floor plans show lengths; absent means imperial), limited_see_opinions (version 9: `true` lets limited members see contractor ratings and notes, D-155), shopping_days (version 10: how many days ahead the shopping list looks, 1 to 120; absent means 21, D-173) |
-| `member` | **id**, **name**, **role** (`owner`, `member`, `limited`), kind (version 5: `home_assistant` for the Home Assistant bridge, D-122; absent for people), contact (wrapped), reminders `{quiet_hours: {start, end}, maintenance_window: {days, start, end}}` (times as `"HH:MM:SS"`, days as weekday names; D-59) |
+| `member` | **id**, **name**, **role** (`owner`, `member`, `limited`), kind (version 5: `home_assistant` for the Home Assistant bridge, D-122; absent for people), can_send (optional, any version 12 file: a Home Assistant member's device ids, hex, that send reminders to other apps, written by that member itself, D-363; left out when empty), contact (wrapped), reminders `{quiet_hours: {start, end}, maintenance_window: {days, start, end}}` (times as `"HH:MM:SS"`, days as weekday names; D-59) |
 | `property` | **id**, **name**, **time_zone**, **climate** `{hemisphere: north/south, first_frost_doy, last_frost_doy, hard_freeze}`, address (wrapped), units (version 11: apartments in one building, `[{id, name, rooms: [room ids]}]`; rooms in no unit are shared, D-185) |
 | `floor` | **id**, **property**, **name**, level, background (version 6: `{attachment, at: {x, y}, width, opacity}`, a picture of an existing plan to trace over; `at` is its top-left corner and `width` its real-life width, in plan millimetres; `opacity` 0 to 100) |
 | `room` | **id**, **property**, **name**, floor, outline (version 6: the room's shape on its floor's plan, a list of `{x, y}` corners in plan millimetres; a simple polygon) |
@@ -380,3 +380,16 @@ or an edit on the device; D-271 to D-275). Each looks only at the change itself:
 Not stored in an export, as before: the downloaded appliance library update.
 Since TL-1 it is kept on one device as the file exactly as downloaded plus its
 signed release note, and is checked again at every start.
+
+## The roster's bridge mark (D-364)
+
+The signed roster (sync, not part of an export; described in SECURITY.md,
+"The roster") may carry `"bridge": true` on a member's device entry: an
+owner says, in a version they signed, that this device is the household's
+Home Assistant bridge. It is left out when false, so every earlier version
+reads and verifies byte for byte as before, and older devices and servers,
+which ignore unknown fields, accept versions that carry it. An older device
+that writes the next version drops the mark, because it does not know it;
+so a device is a bridge when any version of the chain marks it, and
+`verify_next` compares entries with the mark set aside. A mark on an owner's,
+a limited member's or the recovery identity's entry is refused.

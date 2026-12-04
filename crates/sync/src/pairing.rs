@@ -374,6 +374,9 @@ impl SyncClient {
                     joiner.device.id,
                     &housewright_core::landlord::clean_text(&joiner.label, 64, false),
                 )?,
+                // An owner pairing Home Assistant says, in the signed
+                // roster, that this device is the bridge (D-364).
+                bridge: matches!(inv.new_person, Some((_, _, MemberKind::HomeAssistant))),
             });
             next.sort();
             match self.publish_roster(store, &mut st, next, &chain, None, Some(id.clone()), None) {

@@ -176,6 +176,7 @@ fn p1_a_verified_but_unpublished_version_can_be_cleared() {
         role: DeviceRole::Owner,
         added_in: next.version,
         label: vec![0; 4],
+        bridge: false,
     });
     next.sort();
     let mut claims = rs.clone();

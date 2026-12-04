@@ -437,7 +437,12 @@ signed versions (`crates/crypto/src/roster.rs`):
 - rules (`verify_genesis`, `verify_next`): version 1 is signed by its owner
   device, epoch 0, exactly one recovery identity; each later version is
   version + 1, links `prev` and `genesis`, is signed by an owner or the
-  recovery identity listed in the previous version; entries never change;
+  recovery identity listed in the previous version; entries never change,
+  except that a member's device may gain the bridge mark (`bridge: true`,
+  D-364: an owner's word that it is the household's Home Assistant bridge;
+  an older device that does not know the mark may drop it, so a device is
+  a bridge when any version marks it, and a mark on any other role is
+  refused);
   removals are permanent and carry `last_seq`; a removed id can never be
   re-added; any removal forces `epoch + 1`; there is always at least one
   owner device and exactly one recovery identity.
@@ -1058,13 +1063,28 @@ swap is not a surprise. An owner can still set one up for a person with no
 device. A channel's status line is shown only if the sender's own member
 wrote it (field authorship, checked by sync against the sending device), so
 another member cannot make a broken channel look "working" (review LOW 7).
-Only a bridge that says it can send (its own member lists the device in
-`can_send`, written by that member) is offered or accepted as a sender;
-another member cannot say it for the bridge (D-363). Tests:
+Only a device an owner marked as the household's Home Assistant bridge in
+the signed roster (D-364) is offered or accepted as a sender, and the core
+seals details to no other device. Member records cannot make a device a
+sender: a member's own record (its kind, `can_send`) and the device's name
+are written by that member, so before D-364 a member could make their own
+phone look like the bridge, be chosen, and be sent someone's sealed token
+(review of PR #51, Medium). Among marked bridges, only one that says it can
+send (its own member lists the device in `can_send`, written by that
+member) is offered; others are named as too old (D-363). A bridge paired
+before the mark existed is marked by the next owner's device that syncs,
+only when its member's kind was written by a member with an owner's device
+(the owner who paired it), never when the member wrote it themselves; until
+then it is not offered, though it goes on sending the channels it already
+has. Channels sealed to a disguised phone before this change are not found
+or undone; an owner who suspects one should look at each channel's "Sent
+by" and set it up again. Tests:
 `note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
 `crates/bridge/tests/notify.rs`
 (`only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devices`,
 `a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered`,
+`a_member_cannot_make_their_own_phone_a_sender`,
+`roster::tests::an_owner_marks_the_bridge_and_an_older_device_may_drop_the_mark`,
 and the export check in the first test).
 
 *Never logged.* A request's debug form shows only the service; settings'
