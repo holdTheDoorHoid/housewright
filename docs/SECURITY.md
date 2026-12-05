@@ -1086,7 +1086,13 @@ offered, nothing more is sealed to it, a bridge whose mark was taken away
 sends nothing and says why on each channel, and an owner's device never
 marks it again on its own. What was already sealed to it stays readable
 by it, so the warning says to change those tokens at the services if it
-never was the bridge. Tests:
+never was the bridge. A bridge learns its mark was taken away at its next
+sync, so it may still send for up to one sync interval after the owner
+says so. The "This is our bridge" question names the device and its
+person and says to answer yes only for a device the owner added with
+Add a device → Home Assistant, since any device can carry that name.
+Devices on D-364 alone read a mark as "marked in any version" and would
+not see a revocation, so D-364 and D-365 ship in the same release. Tests:
 `note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
 `crates/bridge/tests/notify.rs`
 (`only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devices`,

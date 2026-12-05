@@ -264,7 +264,7 @@
   // is offered for reminders to other apps.
   async function setBridge(d: SyncDevice, bridge: boolean) {
     const text = bridge
-      ? `Is “${d.name}” your household's Home Assistant bridge? It will be offered for sending reminders to other apps, and the details people enter for those apps will be locked so that it can read them.`
+      ? `Is “${d.name}” (${d.member_name}'s device) your household's Home Assistant bridge? Say yes only if you added it yourself with Add a device → Home Assistant: any device can be given this name. It will be offered for sending reminders to other apps, and the details people enter for those apps will be locked so that it can read them.`
       : `“${d.name}” is not your Home Assistant bridge? It will no longer be offered for sending reminders to other apps, and the reminders already set up to be sent by it stop. Set them up again with the right bridge. If it was never your bridge, also change the tokens or links that were entered for it at those apps: it could read them.`;
     if (!confirm(text)) return;
     busy = true;
