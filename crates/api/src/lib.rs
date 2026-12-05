@@ -13,6 +13,7 @@ mod alerts;
 mod binder;
 mod calendar;
 mod contractors;
+mod deep;
 mod dto;
 mod history;
 mod home_details;
@@ -276,6 +277,8 @@ pub const COMMANDS: &[&str] = &[
     "set_my_name",
     "set_household_name",
     "set_time_zone",
+    "deep_questions",
+    "deep_answer",
 ];
 
 /// The bundled template library, parsed once.
@@ -607,6 +610,9 @@ impl Api {
             }
             other if home_details::HOME_DETAILS_COMMANDS.contains(&other) => self
                 .home_details_call(other, a)
+                .unwrap_or_else(|| Err(ApiError::invalid(format!("unknown command '{other}'")))),
+            other if deep::DEEP_COMMANDS.contains(&other) => self
+                .deep_call(other, a)
                 .unwrap_or_else(|| Err(ApiError::invalid(format!("unknown command '{other}'")))),
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,

@@ -4080,6 +4080,50 @@ time zone, then each answer about the house as a short line.
   part of the signed member list, so renaming yourself changes nothing
   there. Others see why a value has no Change button.
 
+**D-369 "Get to know your home": a deeper, optional questionnaire that
+fills in the binder (Proposed, 2026-12-05).** The owner asked for a
+follow-up to the ten first-run questions that goes into more depth, need
+not be done at setup, collects what the house binder prints, and jogs
+people's memory for quirks. *More → Get to know your home* (beside Home
+details, "Fills in your binder") opens a list of topics, each with its
+progress ("4 of 9"): In an emergency, Utilities and accounts, Sizes and
+supplies, Systems and their ages, Outside, Quirks only you know, and People
+to call. Inside a topic it asks one short question per screen, each with an
+example answer, like the home questions. Skip, Back and Done for now are
+always there; every answer is saved the moment it is given, can be looked
+at and changed later, and a finished topic says so and goes back to the
+list. There are 77 short questions in all, fewer for most homes: those about gas, oil, a well, septic,
+a pool, a sump pump, a chimney, the roof and the yard are asked only when
+the home profile or a recorded thing says the home has them (the same
+detection as the facts sheet's suggested prompts).
+
+- *Nothing new is stored.* Each answer becomes a record the binder already
+  prints, so it syncs like any other: where-is and size and age answers are
+  home facts (the facts sheet's own prompts keep their keys, so one answer
+  serves both; a new "Systems and ages" facts group holds the ages);
+  utilities are a provider fact plus, if given, a separate account-number
+  fact; memory joggers are quirk notes about the house, a room or a thing,
+  starting with a short lead-in ("Breaker that trips: …") so the printed
+  line reads on its own, and as many as wanted; people are contractors in
+  "Who to call" (plumber, electrician, heating and a helpful neighbor also
+  on the emergency page). A skipped question is simply unanswered, and this
+  device remembers the skip so it is not offered first again.
+- *Private things stay sealed (D-41).* Hidden keys, who holds a spare key
+  (a sealed fact, never a contractor, since contractors print in the main
+  volume), the alarm code, the Wi-Fi password, account numbers and
+  "something important tucked away" are always kept for the sealed volume:
+  the "Private" box shows ticked and cannot be unticked, and the core
+  ignores an attempt to. Other answers may be unticked, but the core still
+  seals any whose words sound like a code, combination, password or hiding
+  place, as on the facts sheet and Quirks.
+- *Asked calmly (P3).* Once first run is done, Today shows one card, "Fill
+  in your house binder, a few questions at a time", with Start and Not now,
+  until about half is answered. Not now hides it for 30 days on that
+  device. The binder screen and Home details link to it too.
+- *Who may answer:* owners and members, as for Home details' answers
+  (D-368), enforced by the core's API. Limited members can see what is
+  recorded (private values hidden, as everywhere) but cannot answer.
+
 ## The binder's look and an evergreen binder (2026-12-05)
 
 **D-370 The binder's visual system and evergreen content (Proposed,

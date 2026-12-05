@@ -160,6 +160,7 @@
     A printed manual for the house, for the day the person who knows is not there. It makes sense
     without the app. Codes, passwords and account numbers are printed separately, in a sealed volume.
   </p>
+  <p class="small"><a href="#/deep" data-testid="binder-deep">Fill in what the binder is missing</a>, a few questions at a time.</p>
 
   {#if error}
     <p role="alert">{error}</p>

@@ -1326,6 +1326,69 @@ export interface Commands {
   set_household_name: [{ name: string }, HomeDetails];
   /** The home's and the household's time zone. Owners only. */
   set_time_zone: [{ time_zone: string }, HomeDetails];
+  /** "Get to know your home": the deeper questions and what is recorded (D-369). */
+  deep_questions: [None, DeepQuestions];
+  /** Save one answer as a fact, quirk note or contractor. Owners and members. */
+  deep_answer: [DeepAnswer, DeepQuestions];
+}
+
+/** "Get to know your home" (D-369). */
+export type DeepKind = 'fact' | 'facts' | 'quirk' | 'contact' | 'account';
+
+export interface DeepQuestion {
+  key: string;
+  section: string;
+  kind: DeepKind;
+  group: string;
+  /** The fact's label, the quirk's lead-in, or the contact's trade. */
+  label: string;
+  question: string;
+  example: string;
+  /** The catalogue's own choice; see `private_default` for the tick. */
+  sensitive: boolean;
+  /** Always kept for the sealed volume: Private cannot be unticked. */
+  always_sealed: boolean;
+  /** What Private starts as for a new answer (what the core applies). */
+  private_default: boolean;
+  emergency: boolean;
+  answered: boolean;
+  fact: FactInfo | null;
+  account: FactInfo | null;
+  facts: FactInfo[];
+  notes: { id: string; text: string | null; sensitive: boolean; about: string }[];
+  contacts: { id: string; name: string; phone: string | null }[];
+}
+
+export interface DeepSection {
+  key: string;
+  title: string;
+  intro: string;
+  answered: number;
+  total: number;
+  questions: DeepQuestion[];
+}
+
+export interface DeepQuestions {
+  property_name: string;
+  can_edit: boolean;
+  answered: number;
+  total: number;
+  sections: DeepSection[];
+  rooms: Room[];
+  things: Room[];
+}
+
+export interface DeepAnswer {
+  key: string;
+  value?: string;
+  account?: string;
+  sensitive?: boolean;
+  room_id?: string;
+  fact_id?: string;
+  about_kind?: NoteAbout;
+  about_id?: string;
+  phone?: string;
+  notes?: string;
 }
 
 /** Home details (D-368). */
@@ -2280,6 +2343,8 @@ export const COMMANDS: Command[] = [
   'set_my_name',
   'set_household_name',
   'set_time_zone',
+  'deep_questions',
+  'deep_answer',
 ];
 
 // -- Housewright hosting (Phase 11) -------------------------------------------
