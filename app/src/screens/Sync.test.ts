@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import Sync from './Sync.svelte';
 import { useBackend, type HostingStatus, type SyncStatus } from '../lib/api';
@@ -159,5 +159,71 @@ describe('Sync screen', () => {
     render(Sync);
     expect(await screen.findByTestId('key-waiting')).toBeTruthy();
     expect(screen.getByText(/Everything here keeps working/)).toBeTruthy();
+  });
+
+  it("lets an owner say a device is not the bridge, with a plain warning, and mark it again (D-365)", async () => {
+    const dev = (over: Record<string, unknown>) => ({
+      id: 'd1',
+      name: 'Home Assistant',
+      member: 'm9',
+      member_name: 'Home Assistant',
+      role: 'member',
+      this_device: false,
+      added: null,
+      last_seen: null,
+      home_assistant: true,
+      bridge: true,
+      bridge_revoked: false,
+      ...over,
+    });
+    let list = [dev({}), dev({ id: 'd2', name: 'Kitchen tablet', member: 'm2', member_name: 'Ben', home_assistant: false, bridge: false })];
+    const fake = new FakeBackend({
+      sync_status: () => status({ enabled: true, recovery_confirmed: true, role: 'owner' }),
+      sync_devices: () => list,
+      sync_set_bridge: (a: any) => {
+        list = list.map((d) => (d.id === a.id ? { ...d, bridge: a.bridge, bridge_revoked: !a.bridge } : d));
+        return list;
+      },
+    });
+    useBackend(fake);
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(Sync);
+    expect(await screen.findByText('Home Assistant bridge')).toBeTruthy();
+    // Only the marked bridge offers "Not our bridge"; an ordinary member's
+    // device offers neither.
+    expect(screen.getAllByRole('button', { name: 'Not our bridge' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'This is our bridge' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Not our bridge' }));
+    expect(ask.mock.calls[0][0]).toMatch(/reminders already set up to be sent by it stop/);
+    expect(ask.mock.calls[0][0]).toMatch(/change the tokens or links/);
+    expect(fake.calls.find((c) => c.cmd === 'sync_set_bridge')?.args).toEqual({ id: 'd1', bridge: false });
+    expect(await screen.findByRole('button', { name: 'This is our bridge' })).toBeTruthy();
+    expect(screen.queryByText('Home Assistant bridge')).toBeNull();
+    // Cancelled: nothing is sent.
+    ask.mockReturnValue(false);
+    const before = fake.calls.length;
+    await fireEvent.click(screen.getByRole('button', { name: 'This is our bridge' }));
+    expect(fake.calls.slice(before).some((c) => c.cmd === 'sync_set_bridge')).toBe(false);
+    ask.mockReturnValue(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'This is our bridge' }));
+    expect(await screen.findByText('Home Assistant bridge')).toBeTruthy();
+    ask.mockRestore();
+  });
+
+  it('shows a member no bridge buttons', async () => {
+    const saved = app.status;
+    app.status = { ...saved!, me: { id: 'm2', name: 'Ben', role: 'member', reminders: {} } } as any;
+    useBackend(
+      new FakeBackend({
+        sync_status: () => status({ enabled: true, recovery_confirmed: true, role: 'member' }),
+        sync_devices: () => [
+          { id: 'd1', name: 'Home Assistant', member: 'm9', member_name: 'Home Assistant', role: 'member', this_device: false, added: null, last_seen: null, home_assistant: true, bridge: true },
+        ],
+      }),
+    );
+    render(Sync);
+    expect(await screen.findByText('Home Assistant bridge')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Not our bridge' })).toBeNull();
+    app.status = saved;
   });
 });

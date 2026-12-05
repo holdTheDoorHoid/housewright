@@ -41,6 +41,7 @@ pub const SYNC_COMMANDS: &[&str] = &[
     "sync_join_confirm",
     "sync_restore",
     "sync_remove_device",
+    "sync_set_bridge",
     "sync_new_recovery_key",
     "sync_stop",
     "sync_dismiss_notices",
@@ -203,6 +204,13 @@ struct SyncStepOut {
     new_reports: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetBridgeArgs {
+    id: String,
+    bridge: bool,
+}
+
 #[derive(Serialize)]
 struct DeviceOut {
     #[serde(flatten)]
@@ -350,7 +358,7 @@ impl Api {
             self.hosting_after_sync();
             // A bridge paired before the roster could say so (D-364).
             if synced.is_ok() {
-                let _ = self.confirm_bridges();
+                self.confirm_bridges_logged();
             }
         }
     }
@@ -410,7 +418,7 @@ impl Api {
                     self.links_caught_up = report.as_ref().is_ok_and(caught_up);
                     let _ = self.links_check();
                     self.hosting_after_sync();
-                    let _ = self.confirm_bridges();
+                    self.confirm_bridges_logged();
                 }
                 let status = self.sync_status()?;
                 match report {
@@ -572,6 +580,15 @@ impl Api {
                     &a.id,
                     a.recovery_key.as_deref(),
                 )?;
+                self.sync_call("sync_devices", Value::Null)
+            }
+            "sync_set_bridge" => {
+                let a: SetBridgeArgs = args(a)?;
+                let id =
+                    a.id.parse()
+                        .map_err(|_| ApiError::invalid("bad device id".to_string()))?;
+                let c = self.sync.as_mut().ok_or_else(unavailable)?;
+                c.set_bridge(&mut self.store, id, a.bridge)?;
                 self.sync_call("sync_devices", Value::Null)
             }
             "sync_new_recovery_key" => {

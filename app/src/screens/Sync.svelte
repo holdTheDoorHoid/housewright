@@ -259,6 +259,25 @@
     }
   }
 
+  // D-365: an owner says which device is the household's Home Assistant
+  // bridge. The mark is signed into the device list; only a marked device
+  // is offered for reminders to other apps.
+  async function setBridge(d: SyncDevice, bridge: boolean) {
+    const text = bridge
+      ? `Is “${d.name}” your household's Home Assistant bridge? It will be offered for sending reminders to other apps, and the details people enter for those apps will be locked so that it can read them.`
+      : `“${d.name}” is not your Home Assistant bridge? It will no longer be offered for sending reminders to other apps, and the reminders already set up to be sent by it stop. Set them up again with the right bridge. If it was never your bridge, also change the tokens or links that were entered for it at those apps: it could read them.`;
+    if (!confirm(text)) return;
+    busy = true;
+    try {
+      devices = await call('sync_set_bridge', { id: d.id, bridge });
+      toast({ text: bridge ? `“${d.name}” is now your Home Assistant bridge.` : `“${d.name}” is no longer treated as your Home Assistant bridge.` }, 5000);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      busy = false;
+    }
+  }
+
   async function stop() {
     if (!confirm('Stop syncing on this device? Everything stays here, but changes will no longer reach your other devices.'))
       return;
@@ -435,7 +454,7 @@
         {#each devices as d (d.id)}
           <li class="card">
             <div>
-              <strong>{d.name}</strong>{#if d.this_device} <span class="pill">this device</span>{/if}{#if d.home_assistant} <span class="pill">Home Assistant bridge</span>{/if}
+              <strong>{d.name}</strong>{#if d.this_device} <span class="pill">this device</span>{/if}{#if d.bridge} <span class="pill">Home Assistant bridge</span>{/if}
               <p class="small muted">
                 {d.member_name} · {members[d.member]?.helper ? 'Helper' : (roleText[d.role] ?? d.role)}
                 {#if d.last_seen} · last seen {when(d.last_seen)}{/if}
@@ -452,6 +471,11 @@
                 </label>
               {/if}
             </div>
+            {#if isOwner && d.role === 'member' && d.bridge}
+              <button class="quiet" onclick={() => setBridge(d, false)} disabled={busy}>Not our bridge</button>
+            {:else if isOwner && d.role === 'member' && (d.home_assistant || d.bridge_revoked)}
+              <button class="quiet" onclick={() => setBridge(d, true)} disabled={busy}>This is our bridge</button>
+            {/if}
             {#if isOwner && !d.this_device}
               <button class="quiet" onclick={() => remove(d)} disabled={busy}>Remove</button>
             {/if}

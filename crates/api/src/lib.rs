@@ -189,6 +189,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_join_confirm",
     "sync_restore",
     "sync_remove_device",
+    "sync_set_bridge",
     "sync_new_recovery_key",
     "sync_stop",
     "sync_dismiss_notices",

@@ -183,6 +183,21 @@ describe('Also send to…', () => {
     expect(p.classList.contains('attention')).toBe(true);
   });
 
+  it('says a channel is not sent when its sender is no longer the bridge (D-365)', async () => {
+    useBackend(
+      fake({
+        sync_on: true,
+        senders: [],
+        channels: [channel({ sender_revoked: true, sender_name: 'Kitchen tablet' })],
+        lock_screen_hidden: false,
+      }),
+    );
+    render(AlsoSendTo);
+    const p = await screen.findByText(/Kitchen tablet is no longer this household.s Home Assistant bridge/);
+    expect(p.classList.contains('attention')).toBe(true);
+    expect((screen.getByText('Send a test') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('every service has help and at least one field', () => {
     expect(SERVICES.map((s) => s.key)).toEqual(['ntfy', 'gotify', 'telegram', 'discord', 'slack', 'matrix', 'pushover', 'webhook']);
     for (const s of SERVICES) {

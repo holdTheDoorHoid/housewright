@@ -9,8 +9,9 @@
 //! * Version n+1 names the hash of version n, and must be signed by a
 //!   device that version n lists as an owner (or the recovery identity).
 //! * Entries never change once added, except that an owner may mark a
-//!   member's device as the household's Home Assistant bridge
-//!   ([`RosterEntry::bridge`], D-364). A removed device moves to
+//!   member's device as the household's Home Assistant bridge, or take the
+//!   mark away ([`RosterEntry::bridge`], [`bridge_marks`]; D-364, D-365).
+//!   A removed device moves to
 //!   `removed`, with the highest batch number its remover had seen from
 //!   it; removing anyone forces a new epoch.
 //! * Every client checks every step ([`verify_next`]); the server checks
@@ -82,12 +83,12 @@ pub struct RosterEntry {
     pub label: Vec<u8>,
     /// An owner says this device is the household's Home Assistant bridge
     /// (D-364): set when an owner pairs one, or later by an owner's device
-    /// for one paired before. Only a member's device can be one. Left out
-    /// when false, so older devices and servers read the roster as before;
-    /// they also drop it when they write the next version, so a device is
-    /// a bridge when *any* version of the chain marks it
-    /// ([`bridge_in_chain`]), and the mark is not part of an entry's
-    /// identity when versions are compared.
+    /// for one paired before; an owner may take it away again (D-365).
+    /// Only a member's device can be one. Left out when false, so older
+    /// devices and servers read the roster as before. What a version's
+    /// marks mean depends on [`RosterBody::bridge_marks`]; read them with
+    /// [`bridge_marks`]. The mark is not part of an entry's identity when
+    /// versions are compared (an older device drops it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridge: bool,
 }
@@ -112,12 +113,78 @@ impl RemovedEntry {
     }
 }
 
-/// Whether any version of a verified chain marks `id` as the household's
-/// Home Assistant bridge (D-364). Every version is signed by an owner (or
-/// the recovery identity), so the mark is the owners' word, never a
-/// member's.
+/// Which devices of a verified chain are the household's Home Assistant
+/// bridge (D-364, D-365), read version by version. A version with
+/// [`RosterBody::bridge_marks`] (written by a device that knows marks can
+/// be taken away) states every mark: the bridges are exactly the devices
+/// it marks. A version without it (an older device's) can only add a mark
+/// for a device no earlier version marked: a device that knows only D-364
+/// copies the marks it was given and adds one only for such a device; a
+/// device older still drops them all. So an older device can neither drop
+/// a mark nor bring back one an owner took away. Every version is signed by an owner (or the
+/// recovery identity): the marks are the owners' word, never a member's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BridgeMarks {
+    /// Marked now (and still in the household).
+    pub current: std::collections::BTreeSet<DeviceId>,
+    /// Marked in any version.
+    pub ever: std::collections::BTreeSet<DeviceId>,
+}
+
+impl BridgeMarks {
+    pub fn is_bridge(&self, id: DeviceId) -> bool {
+        self.current.contains(&id)
+    }
+    /// Marked once, and an owner took the mark away since.
+    pub fn revoked(&self, id: DeviceId) -> bool {
+        self.ever.contains(&id) && !self.current.contains(&id)
+    }
+}
+
+pub fn bridge_marks(bodies: &[RosterBody]) -> BridgeMarks {
+    let mut m = BridgeMarks::default();
+    for b in bodies {
+        let marked: std::collections::BTreeSet<DeviceId> = b
+            .devices
+            .iter()
+            .filter(|e| e.bridge && e.role == DeviceRole::Member)
+            .map(|e| e.device.id)
+            .collect();
+        if b.bridge_marks {
+            m.current = marked.clone();
+        } else {
+            // An older device's version adds only a device never marked
+            // before: it cannot bring back a mark an owner took away.
+            m.current
+                .extend(marked.iter().filter(|id| !m.ever.contains(id)).copied());
+        }
+        m.ever.extend(marked);
+    }
+    if let Some(last) = bodies.last() {
+        m.current.retain(|id| last.find(*id).is_some());
+    }
+    m
+}
+
+/// Whether `id` is the household's bridge now ([`bridge_marks`]).
 pub fn bridge_in_chain(bodies: &[RosterBody], id: DeviceId) -> bool {
-    bodies.iter().any(|b| b.find(id).is_some_and(|e| e.bridge))
+    bridge_marks(bodies).is_bridge(id)
+}
+
+/// Make `next` (a successor of the last of `bodies`) state every mark
+/// (D-365): devices already in the household keep the marks they have
+/// now, whatever the previous version (perhaps an older device's) says;
+/// devices added in `next` keep what the caller set. Call before changing
+/// a mark on purpose, and before signing any version.
+pub fn state_marks(bodies: &[RosterBody], next: &mut RosterBody) {
+    let marks = bridge_marks(bodies);
+    let before = bodies.last();
+    for e in next.devices.iter_mut() {
+        if before.is_some_and(|b| b.find(e.device.id).is_some()) {
+            e.bridge = marks.is_bridge(e.device.id);
+        }
+    }
+    next.bridge_marks = true;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +221,12 @@ pub struct RosterBody {
     pub history_batches: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history_head: String,
+    /// This version states every bridge mark, so a mark missing here was
+    /// taken away (D-365). Written by every device that knows it; left out
+    /// when false, and unknown to older devices, whose versions can then
+    /// only add marks ([`bridge_marks`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge_marks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +628,7 @@ mod tests {
             made_ms: 1,
             history_batches: 0,
             history_head: String::new(),
+            bridge_marks: false,
         };
         b.sort();
         let s = SignedRoster::sign(&b, owner).unwrap();
@@ -688,6 +762,103 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_takes_a_mark_away_and_an_older_device_cannot_bring_it_back() {
+        let owner = DeviceSecret::generate().unwrap();
+        let rec = DeviceSecret::generate().unwrap();
+        let ha = DeviceSecret::generate().unwrap();
+        let tablet = DeviceSecret::generate().unwrap();
+        let space = SpaceId::random().unwrap();
+        let (g, gb) = genesis(&owner, &rec, space);
+        let mut chain = vec![g.clone()];
+        let mut bodies = vec![gb.clone()];
+        let push = |chain: &mut Vec<SignedRoster>,
+                    bodies: &mut Vec<RosterBody>,
+                    b: RosterBody,
+                    by: &DeviceSecret|
+         -> Result<()> {
+            let s = SignedRoster::sign(&b, by).unwrap();
+            let n = verify_next(chain.last().unwrap(), bodies.last().unwrap(), &s)?;
+            chain.push(s);
+            bodies.push(n);
+            Ok(())
+        };
+        let set = |b: &mut RosterBody, d: &DeviceSecret, on: bool| {
+            b.devices
+                .iter_mut()
+                .find(|e| e.device.id == d.id())
+                .unwrap()
+                .bridge = on;
+        };
+        // Both paired; both marked by a D-364 device (no `bridge_marks`).
+        let mut b = gb.successor(&g, 2);
+        let mut e = entry(&ha, DeviceRole::Member, 2);
+        e.bridge = true;
+        b.devices.push(e);
+        let mut e = entry(&tablet, DeviceRole::Member, 2);
+        e.bridge = true;
+        b.devices.push(e);
+        b.sort();
+        push(&mut chain, &mut bodies, b, &owner).unwrap();
+        assert!(bridge_in_chain(&bodies, tablet.id()));
+
+        // A member's device cannot take a mark away (it cannot sign).
+        let mut b = bodies.last().unwrap().successor(chain.last().unwrap(), 3);
+        state_marks(&bodies, &mut b);
+        set(&mut b, &tablet, false);
+        assert!(push(&mut chain.clone(), &mut bodies.clone(), b.clone(), &tablet).is_err());
+        // An owner takes the tablet's mark away.
+        push(&mut chain, &mut bodies, b, &owner).unwrap();
+        let m = bridge_marks(&bodies);
+        assert!(m.is_bridge(ha.id()) && !m.is_bridge(tablet.id()));
+        assert!(m.revoked(tablet.id()) && !m.revoked(ha.id()));
+
+        // An older device's version without `bridge_marks`: whether it
+        // copies the marks, drops them all, or marks the tablet again, the
+        // tablet stays unmarked and the bridge stays marked.
+        for again in [false, true] {
+            let mut ch = chain.clone();
+            let mut bs = bodies.clone();
+            let mut b = bs.last().unwrap().successor(ch.last().unwrap(), 4);
+            b.bridge_marks = false;
+            for e in b.devices.iter_mut() {
+                e.bridge = false;
+            }
+            set(&mut b, &tablet, again);
+            push(&mut ch, &mut bs, b, &owner).unwrap();
+            let m = bridge_marks(&bs);
+            assert!(m.is_bridge(ha.id()), "again={again}");
+            assert!(!m.is_bridge(tablet.id()), "again={again}");
+        }
+        // Only a version that states every mark can mark it again.
+        let mut b = bodies.last().unwrap().successor(chain.last().unwrap(), 4);
+        state_marks(&bodies, &mut b);
+        set(&mut b, &tablet, true);
+        assert!(push(&mut chain.clone(), &mut bodies.clone(), b.clone(), &tablet).is_err());
+        push(&mut chain, &mut bodies, b, &owner).unwrap();
+        assert!(bridge_in_chain(&bodies, tablet.id()));
+        // `state_marks` brings marks an older version left out back into
+        // the next version, and keeps a new device's own.
+        let mut b = bodies.last().unwrap().successor(chain.last().unwrap(), 5);
+        b.bridge_marks = false;
+        for e in b.devices.iter_mut() {
+            e.bridge = false;
+        }
+        push(&mut chain, &mut bodies, b, &owner).unwrap();
+        let fresh = DeviceSecret::generate().unwrap();
+        let mut b = bodies.last().unwrap().successor(chain.last().unwrap(), 6);
+        let mut e = entry(&fresh, DeviceRole::Member, b.version);
+        e.bridge = true;
+        b.devices.push(e);
+        b.sort();
+        state_marks(&bodies, &mut b);
+        assert!(b.bridge_marks);
+        assert!(b.find(ha.id()).unwrap().bridge && b.find(tablet.id()).unwrap().bridge);
+        assert!(b.find(fresh.id()).unwrap().bridge);
+        push(&mut chain, &mut bodies, b, &owner).unwrap();
+        assert!(verify_chain(&chain).is_ok());
+    }
+
+    #[test]
     fn removing_an_owner_needs_the_recovery_key_and_recovery_only_adds() {
         let owner = DeviceSecret::generate().unwrap();
         let other = DeviceSecret::generate().unwrap();
@@ -709,6 +880,7 @@ mod tests {
             made_ms: 1,
             history_batches: 0,
             history_head: String::new(),
+            bridge_marks: false,
         };
         gb.sort();
         let g = SignedRoster::sign(&gb, &owner).unwrap();
@@ -797,6 +969,7 @@ mod tests {
             made_ms: 1,
             history_batches: 0,
             history_head: String::new(),
+            bridge_marks: false,
         };
         gb.sort();
         let g = SignedRoster::sign(&gb, owner).unwrap();

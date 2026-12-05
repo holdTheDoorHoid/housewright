@@ -1182,6 +1182,7 @@ export interface Commands {
   sync_join_confirm: [{ matches: boolean }, PairState];
   sync_restore: [{ server: string; recovery_key: string; device_name: string }, Status];
   sync_remove_device: [{ id: string; recovery_key?: string }, SyncDevice[]];
+  sync_set_bridge: [{ id: string; bridge: boolean }, SyncDevice[]];
   sync_new_recovery_key: [{ recovery_key: string }, RecoveryKeyOut];
   sync_stop: [None, SyncStatus];
   sync_dismiss_notices: [None, SyncStatus];
@@ -1528,6 +1529,10 @@ export interface SyncDevice {
   last_seen: string | null;
   /** The Home Assistant bridge (D-117). */
   home_assistant: boolean;
+  /** An owner marked it in the signed roster as the household's bridge (D-364). */
+  bridge?: boolean;
+  /** It was the bridge until an owner said "Not our bridge" (D-365). */
+  bridge_revoked?: boolean;
 }
 
 export interface Invitation {
@@ -2157,6 +2162,7 @@ export const COMMANDS: Command[] = [
   'sync_join_confirm',
   'sync_restore',
   'sync_remove_device',
+  'sync_set_bridge',
   'sync_new_recovery_key',
   'sync_stop',
   'sync_dismiss_notices',
@@ -2391,6 +2397,8 @@ export interface NotifyChannelOut {
   sender: string;
   sender_name: string;
   sender_known: boolean;
+  /** An owner said the sender is not the household's bridge (D-365). */
+  sender_revoked?: boolean;
   this_device_sends: boolean;
   has_details: boolean;
   /** Who sealed the details: "Ana (Ana's phone)", or "a device no longer in the household". */
