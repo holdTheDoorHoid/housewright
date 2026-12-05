@@ -881,7 +881,7 @@ impl Api {
 
     // -- facts ------------------------------------------------------------
 
-    fn fact_out(&self, f: &Fact) -> Result<FactOut, ApiError> {
+    pub(crate) fn fact_out(&self, f: &Fact) -> Result<FactOut, ApiError> {
         let sensitive = f.sensitivity == Sensitivity::Sensitive;
         Ok(FactOut {
             id: f.id.to_string(),
@@ -944,7 +944,7 @@ impl Api {
         })
     }
 
-    fn save_fact(&mut self, a: SaveFactArgs) -> Result<FactOut, ApiError> {
+    pub(crate) fn save_fact(&mut self, a: SaveFactArgs) -> Result<FactOut, ApiError> {
         let p = self.focus_property()?;
         let label = a.label.trim().to_string();
         if label.is_empty() {
@@ -981,7 +981,12 @@ impl Api {
         let room = match a.room_id.filter(|r| !r.is_empty()) {
             Some(r) => {
                 let r: RoomId = parse_id(&r, "room")?;
-                let _: Room = self.store.fetch(&r.to_string())?;
+                let room: Room = self.store.fetch(&r.to_string())?;
+                // The room must be in the fact's own home.
+                let home = existing.as_ref().map(|f| f.property).unwrap_or(p.id);
+                if room.property != home {
+                    return Err(ApiError::invalid("that room is in another home"));
+                }
                 Some(r)
             }
             None => None,

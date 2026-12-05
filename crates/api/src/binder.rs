@@ -192,6 +192,8 @@ impl Api {
             "notes" => args(a).and_then(|a: NotesArgs| ok(self.notes(a)?)),
             "add_note" => args(a).and_then(|a: AddNoteArgs| ok(self.add_note(a)?)),
             "delete_note" => args(a).and_then(|a: IdArgs| {
+                // Owners and members only; a tombstone, so it syncs.
+                self.need_writer()?;
                 let id: NoteId = parse_id(&a.id, "note")?;
                 let _: Note = self.store.fetch(&id.to_string())?;
                 self.store.delete(EntityKind::Note, &id.to_string())?;
@@ -571,7 +573,7 @@ impl Api {
             .collect())
     }
 
-    fn add_note(&mut self, a: AddNoteArgs) -> Result<Vec<NoteOut>, ApiError> {
+    pub(crate) fn add_note(&mut self, a: AddNoteArgs) -> Result<Vec<NoteOut>, ApiError> {
         let kind = note_kind(&a.about_kind)?;
         match kind {
             EntityKind::Property => {

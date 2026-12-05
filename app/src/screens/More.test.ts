@@ -50,4 +50,14 @@ describe('More: start small with features (P3)', () => {
     expect(first.textContent).toContain('Home details');
     expect(first.textContent).toContain('ZIP code, names, time zone');
   });
+
+  it('offers Get to know your home beside Home details (D-369)', async () => {
+    useBackend(new FakeBackend({ properties: () => full(0), share_links: () => [], inspections: () => [] }));
+    render(More);
+    const list = screen.getByRole('list', { name: 'Settings' });
+    const links = [...list.querySelectorAll('a')];
+    expect(links[1].getAttribute('href')).toBe('#/deep');
+    expect(links[1].textContent).toContain('Get to know your home');
+    expect(links[1].textContent).toContain('Fills in your binder');
+  });
 });

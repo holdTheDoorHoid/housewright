@@ -229,3 +229,42 @@ describe('Today suggestion card', () => {
     expect(line.textContent).toMatch(/1 task could not be shown because part of\s+its record could not be read/);
   });
 });
+
+describe('Today: Get to know your home card (D-369)', () => {
+  const deep = (answered: number) => ({
+    property_name: 'Home',
+    can_edit: true,
+    answered,
+    total: 60,
+    sections: [],
+    rooms: [],
+    things: [],
+  });
+  beforeEach(() => {
+    cleanup();
+    try {
+      localStorage.removeItem('hw-deep-later');
+    } catch {
+      /* no storage */
+    }
+  });
+
+  it('offers it after first run with Start and Not now; Not now hides it', async () => {
+    useBackend(new FakeBackend({ today: () => today(), deep_questions: () => deep(3) }));
+    render(Today);
+    const c = await screen.findByTestId('deep-card');
+    expect(c.textContent).toContain('3 of 60 answered');
+    expect(screen.getByRole('link', { name: 'Start' }).getAttribute('href')).toBe('#/deep');
+    await fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(screen.queryByTestId('deep-card')).toBeNull();
+    expect(Number(localStorage.getItem('hw-deep-later'))).toBeGreaterThan(0);
+  });
+
+  it('stays away once half is answered', async () => {
+    useBackend(new FakeBackend({ today: () => today(), deep_questions: () => deep(30) }));
+    render(Today);
+    await screen.findByText('Today');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('deep-card')).toBeNull();
+  });
+});

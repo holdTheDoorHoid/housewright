@@ -723,7 +723,7 @@ impl Api {
         })
     }
 
-    fn save_contractor(&mut self, a: ContractorIn) -> Result<ContractorId, ApiError> {
+    pub(crate) fn save_contractor(&mut self, a: ContractorIn) -> Result<ContractorId, ApiError> {
         let me = self.me()?;
         if !me.role.can_edit_plan() {
             return Err(ApiError::invalid(

@@ -12,7 +12,7 @@ const READS = new Set<string>([
   'status', 'today', 'task', 'items', 'item', 'rooms', 'members', 'templates', 'history',
   'reminder_plan', 'export', 'climate_lookup', 'profile', 'starting_plan', 'all_suggested',
   'attachments', 'facts', 'costs', 'label_sheet', 'find_label', 'binder', 'notes', 'contractors',
-  'snooze_options', 'mark_seen', 'reveal_field', 'reveal_fact',
+  'snooze_options', 'mark_seen', 'reveal_field', 'reveal_fact', 'deep_questions',
 ]);
 
 let enabled = false;

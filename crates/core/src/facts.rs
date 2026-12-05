@@ -8,7 +8,9 @@
 use serde::Serialize;
 
 use crate::model::{Fact, Item, Sensitivity};
-use crate::profile::{Heating, Profile, Sewer, WaterHeaterKind, WaterSupply};
+use crate::profile::Profile;
+#[cfg(test)]
+use crate::profile::{Heating, Sewer};
 
 /// The groups, in the order the sheet shows them: (key, label, sensitive by
 /// default).
@@ -18,6 +20,8 @@ pub const GROUPS: &[(&str, &str, bool)] = &[
     ("finishes", "Finishes", false),
     ("access", "Access", true),
     ("utilities", "Utilities and accounts", true),
+    // D-369: how old the big systems are (water heater, roof, furnace).
+    ("systems", "Systems and ages", false),
     // D-322: what was done to the house, when, under which permit, by whom
     // (the feature review's inspector: the largest trust item for a buyer).
     ("renovations", "Renovations and permits", false),
@@ -116,21 +120,9 @@ const fn prompt(
 /// nearly every home and skips the rest.
 pub fn prompts(profile: Option<&Profile>, items: &[Item], facts: &[Fact]) -> Vec<FactPrompt> {
     let answered = |k: &str| facts.iter().any(|f| f.key.as_deref() == Some(k));
-    let has_template = |ids: &[&str]| {
-        items
-            .iter()
-            .any(|i| i.template.as_deref().is_some_and(|t| ids.contains(&t)))
-    };
-    let heating = profile.and_then(|p| p.heating.clone()).unwrap_or_default();
-    let gas = heating.contains(&Heating::GasFurnace)
-        || heating.contains(&Heating::Boiler)
-        || profile.is_some_and(|p| p.water_heater == Some(WaterHeaterKind::TankGas))
-        || has_template(&["furnace", "boiler"]);
-    let well = profile.is_some_and(|p| p.water_supply == Some(WaterSupply::Well));
-    let septic = profile.is_some_and(|p| p.sewer == Some(Sewer::Septic));
-    let ducted = has_template(&["furnace", "hvac-air-filter", "heat-pump", "central-ac"])
-        || heating.contains(&Heating::GasFurnace)
-        || heating.contains(&Heating::HeatPump);
+    // The same detection as "Get to know your home" (D-369).
+    let t = crate::deep::Traits::of(profile, items);
+    let (gas, well, septic, ducted) = (t.gas, t.well, t.septic, t.ducted);
 
     let mut all = vec![
         prompt(

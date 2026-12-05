@@ -7,6 +7,8 @@
   import Portfolio from './Portfolio.svelte';
   import Focus from './Focus.svelte';
   import { PREVIEW } from '../lib/preview';
+  import { cardDue, notNow } from '../lib/deep';
+  import type { DeepQuestions } from '../lib/api';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
@@ -105,6 +107,22 @@
   async function movedSeen() {
     moved = null;
     await call('sync_dismiss_notices').catch(() => {});
+  }
+
+  // "Get to know your home" (D-369): offered calmly once first run is
+  // done, until about half is answered; "Not now" hides it for 30 days.
+  let deep = $state<DeepQuestions | null>(null);
+  let deepLater = $state(false);
+  $effect(() => {
+    if (!today?.has_profile) return;
+    call('deep_questions')
+      .then((d) => (deep = d))
+      .catch(() => (deep = null));
+  });
+  const showDeep = $derived(!deepLater && cardDue(deep, !!today?.has_profile));
+  function deepNotNow() {
+    notNow();
+    deepLater = true;
   }
 
   const showWelcome = $derived(!!today?.welcome_back && !dismissed && today.welcome_back.focus.length > 0);
@@ -216,6 +234,16 @@
         </span>
       </a>
     {/if}
+    {#if showDeep && deep}
+      <div class="card deep" data-testid="deep-card">
+        <strong>Fill in your house binder, a few questions at a time</strong>
+        <p class="small muted">
+          Where things are, sizes, ages and the quirks only you know. {deep.answered} of {deep.total} answered. Stop whenever you
+          like.
+        </p>
+        <p class="row"><a class="button primary" href="#/deep">Start</a> <button class="quiet" onclick={deepNotNow}>Not now</button></p>
+      </div>
+    {/if}
     {#if today.suggestion}
       {#key today.suggestion.key}<SuggestionCard suggestion={today.suggestion} />{/key}
     {/if}
@@ -286,6 +314,12 @@
   }
   .recall.quiet {
     border-left-color: var(--line);
+  }
+  .deep {
+    margin: 1rem 0;
+  }
+  .deep p {
+    margin: 0.3rem 0 0;
   }
   .recall.warranty {
     border-left-color: var(--attention);
