@@ -4,6 +4,7 @@
   // appear only when there is something to rent out (P3).
   import { app } from '../lib/state.svelte';
   import { call } from '../lib/api';
+  import { PREVIEW } from '../lib/preview';
 
   const several = $derived((app.status?.properties.length ?? 0) > 1);
   let asked = $state(false);
@@ -54,7 +55,8 @@
     { href: '#/sync', label: 'Sync and devices' },
     { href: '#/properties', label: 'Properties and units' },
     { href: '#/home-assistant', label: 'Connect and extend', hint: 'Home Assistant' },
-    { href: '#/extras', label: 'Hosting and extras' },
+    // No hosting in a preview build (D-366).
+    ...(PREVIEW ? [] : [{ href: '#/extras', label: 'Hosting and extras' }]),
   ];
 </script>
 

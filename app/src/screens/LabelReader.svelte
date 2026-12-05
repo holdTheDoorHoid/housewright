@@ -17,6 +17,7 @@
   import FamilySuggestion from './FamilySuggestion.svelte';
   import { readFile } from '../lib/files';
   import { errorText } from '../lib/actions';
+  import { PREVIEW } from '../lib/preview';
 
   let {
     onuse,
@@ -40,7 +41,8 @@
   let photo = $state<Uint8Array | null>(null);
   let photoUrl = $state<string | null>(null);
   let askAi = $state(false);
-  call('hosting_banner')
+  // Never in a preview build, which has no hosting (D-366).
+  if (!PREVIEW) call('hosting_banner')
     .then((b) => (aiOn = b.extras.includes('ai_labels')))
     .catch(() => (aiOn = false));
 

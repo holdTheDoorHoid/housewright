@@ -1,0 +1,77 @@
+name: Preview web app
+
+# The web preview on GitHub Pages (D-366, Owner): built in preview mode
+# (HW_PREVIEW=1: the preview notice, no paid hosting) and published to
+# https://holdthedoorhoid.github.io/housewright/. Run by hand only, from
+# Actions › "Preview web app" › Run workflow (docs/PREVIEW-RELEASE.md);
+# nothing publishes on a push.
+#
+# GitHub Pages cannot send response headers, so WE-3's frame-ancestors,
+# X-Frame-Options and the rest are missing here: the app's own frame guard
+# (app/src/main.ts) refuses to run in a frame instead. Revisit before the
+# full launch (docs/GO-LIVE.md, WE-3).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer run waits rather than cancelling one
+# that is half published.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: wasm-pack@0.15.1
+      # No dependency caches here: a published build starts clean.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Audit runtime npm dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: WebAssembly package
+        run: npm run wasm
+      - name: Unit tests (vitest)
+        run: npm test
+      - name: Web bundle (preview)
+        env:
+          HW_PREVIEW: "1"
+        run: npx vite build --mode web
+      - name: The bundle is a preview build
+        run: grep -q 'name="housewright-build" content="preview"' dist-web/index.html
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: app/dist-web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

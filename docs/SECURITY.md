@@ -2719,6 +2719,18 @@ own dependencies are unpinned.
 
 ### Known weaknesses and open questions
 
+- **The web preview on GitHub Pages lacks WE-3's headers** (D-366, accepted
+  by the owner for the preview only). Pages sends none of `frame-ancestors`,
+  `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `nosniff` or
+  `Referrer-Policy`; the meta policy cannot carry `frame-ancestors` (browsers
+  ignore it there). The app's own guard (`app/src/main.ts`,
+  `lib/frame-guard.ts`) refuses to start inside a frame, so no worker or
+  database is opened for a framing page; a frame sandboxed without scripts
+  shows an empty page. The origin `holdthedoorhoid.github.io` is shared by
+  every Pages site of the account, and browser storage (OPFS, localStorage)
+  is per origin, so those sites could read the preview's data. Revisit both
+  before the full launch: own domain, real headers. Tests:
+  `app/src/main.test.ts`, `app/src/lib/frame-guard.test.ts`.
 - **Reminders to other apps disclose what they say** to the chosen
   service (D-345). The tokens are opened only in the bridge's memory
   while it sends; on every other device and the server they are sealed to

@@ -14,6 +14,17 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing (security review SH-11; preview releases D-366). The
+// keystore stays outside the repository: its path, password and key alias
+// come from these environment variables, set only on the computer that
+// signs. When any is missing the release build is left unsigned, as it
+// always was (CI and contributors). Never put a key or password in the
+// repository or in GitHub secrets; docs/PREVIEW-RELEASE.md has the steps.
+val releaseKeystore: String? = System.getenv("HW_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword: String? = System.getenv("HW_ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias: String? = System.getenv("HW_ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val signRelease = releaseKeystore != null && releaseKeystorePassword != null && releaseKeyAlias != null
+
 android {
     compileSdk = 36
     namespace = "app.housewright"
@@ -24,6 +35,18 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (signRelease) {
+            create("release") {
+                storeFile = file(releaseKeystore!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                // A PKCS12 keystore has one password for the store and the
+                // key; HW_ANDROID_KEY_PASSWORD only if yours differs.
+                keyPassword = System.getenv("HW_ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: releaseKeystorePassword
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +62,11 @@ android {
             }
         }
         getByName("release") {
+            // Never debuggable (SH-12); signed only when the variables are set.
+            isDebuggable = false
+            if (signRelease) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }

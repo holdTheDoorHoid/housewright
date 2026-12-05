@@ -10,6 +10,8 @@
     "dev:web": "npm run wasm && vite --mode web",
     "build": "vite build",
     "build:web": "npm run wasm && vite build --mode web",
+    "build:preview": "HW_PREVIEW=1 vite build",
+    "build:web:preview": "npm run wasm && HW_PREVIEW=1 vite build --mode web",
     "preview:web": "vite preview --mode web --port 4173 --strictPort",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",

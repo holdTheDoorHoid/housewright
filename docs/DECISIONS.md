@@ -3993,6 +3993,47 @@ marks silently.
   says so once in its log (the kind of error only) and tries again at the
   next sync.
 
+## Preview release (2026-12-04)
+
+**D-366 A public preview before the stores and hosting (Owner,
+2026-12-04).** The first public test version comes before the owner sets
+up app stores, hosting or accounts.
+
+- *Web, on GitHub Pages.* The preview web app is published at
+  `https://holdthedoorhoid.github.io/housewright/` by a workflow run by hand
+  (`.github/workflows/preview-web.yml`). GitHub Pages cannot send the
+  response headers WE-3 asks for (`frame-ancestors`, `X-Frame-Options`,
+  `Cross-Origin-Opener-Policy`, `nosniff`, `Referrer-Policy`); the owner
+  accepts that for the preview, with the app's own frame guard instead
+  (it refuses to run inside another page, with a short note and a link to
+  its own address). To be revisited before the full launch.
+- *Android, a sideloaded package.* A release APK signed with a separate
+  preview key (not the store key), attached to a GitHub pre-release
+  (tag `preview-N`, never `v*`). Testers must remove it and install the
+  store version when that comes (the keys differ), after saving a backup
+  file and restoring it.
+- *Local only.* No hosted sync: paid hosting is hidden in preview builds
+  (the Hosting card, sign-up, plans and extras, and every link to them).
+  Self-hosters may still point sync at their own server.
+
+As built (Proposed): one build setting, `HW_PREVIEW=1` (or
+`VITE_PREVIEW=1`), read by the interface's build only; the Rust core is
+the same in every build. A preview build shows a small notice on every
+screen: an early test version that may change; keep a backup file; don't
+rely on it alone for safety checks such as smoke alarms (the template
+intervals are not yet reviewed); and a "Report a problem" link to the
+GitHub issues. The Android preview's version is `0.1.0-preview.N` with
+version code N (`app/src-tauri/tauri.preview.conf.json`). Owner steps:
+`docs/PREVIEW-RELEASE.md`.
+
+Found while building (for the owner, with the WE-3 revisit): every
+GitHub Pages site of one account shares one web origin
+(`holdthedoorhoid.github.io`). A browser keeps a web app's data per
+origin, so the owner's other Pages sites could read the preview's stored
+household data if one of them ever ran hostile script. The preview's own
+address under a custom domain (or a separate account) removes this; until
+then, the README tells web testers the data is a test copy.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
