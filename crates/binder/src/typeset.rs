@@ -351,7 +351,7 @@ pub const PRELUDE: &str = r##"
             text(size: 9pt, fill: hw-muted, j.at(1))
           }),
           grid(columns: (auto, 1fr), column-gutter: 4pt, align: bottom,
-            text(size: 8.5pt, fill: hw-muted)[Last done],
+            text(size: 8.5pt, fill: hw-muted, if j.at(1).starts-with("Once") { "Done on" } else { "Last done" }),
             line(length: 100%, stroke: 0.5pt + luma(140)))))
     }
   }

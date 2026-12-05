@@ -895,6 +895,54 @@ fn printing_records_what_changed_and_reprints_only_that() {
     );
 }
 
+#[test]
+fn the_reprint_reminder_belongs_to_the_property_in_view() {
+    let mut d = demo();
+    d.api
+        .call_download("binder_pdf", json!({"edition": "full"}))
+        .unwrap();
+    let first = call(&mut d.api, "binder", Value::Null)["reminder"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A second property comes into view: its reminder is its own.
+    let p2 = call(&mut d.api, "add_property", json!({"name": "40 Elm Avenue"}));
+    let p2 = p2["id"].as_str().unwrap().to_string();
+    let st = call(&mut d.api, "set_binder_reminder", json!({"on": true}));
+    let second = st["reminder"]["task_id"].as_str().unwrap().to_string();
+    assert_ne!(first, second, "the first property's reminder was changed");
+    let t1: Task = d.api.store().fetch(&first).unwrap();
+    let t2: Task = d.api.store().fetch(&second).unwrap();
+    assert!(!t1.active, "the first property's reminder stays off");
+    assert!(t2.active);
+    assert_eq!(t2.property.to_string(), p2);
+}
+
+#[test]
+fn a_limited_member_cannot_set_the_reprint_reminder() {
+    let mut d = demo();
+    let m = MemberId::new();
+    let s = d.api.store_mut();
+    s.put(&Member {
+        id: m,
+        name: "Kid".into(),
+        role: Role::Limited,
+        kind: Default::default(),
+        contact: None,
+        reminders: None,
+        helper: false,
+        can_send: Vec::new(),
+    })
+    .unwrap();
+    s.set_author(m).unwrap();
+    s.set_meta("local_member", &m.to_string()).unwrap();
+    assert!(
+        d.api
+            .call("set_binder_reminder", json!({"on": true}))
+            .is_err()
+    );
+}
+
 /// Four digits that read as a year (1900 to 2099).
 fn has_year(s: &str) -> bool {
     let b = s.as_bytes();
@@ -933,6 +981,10 @@ fn the_calendar_is_year_round_with_no_year_in_it() {
             assert!(!has_year(m), "{m:?}");
             for (job, how) in list {
                 jobs += 1;
+                // A one-off already done keeps the month it was done.
+                if how.starts_with("Once (done") {
+                    continue;
+                }
                 assert!(!has_year(how), "{job}: {how:?}");
             }
         }

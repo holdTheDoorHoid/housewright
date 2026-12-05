@@ -4135,13 +4135,18 @@ phone icon.
 *Evergreen.* Nothing printed is relative to the day of printing:
 - "The next 12 months" becomes "Through the year": every switched-on job
   grouped as all year round, spring, summer, fall and winter (by the
-  home's hemisphere), every few years, when it is needed, and once; within
+  home's hemisphere), every few years, and when it's needed (including one-offs); within
   a season by month. Each line says how often in words without a year
   ("Every 3 months (Feb, May, Aug, Nov)", "Every year before the first
   frost (around Nov 17)", "Every 3 years, around November"), and has a
   "Last done" line to write on. The months come from the schedule, the
   climate and the engine's own projection; the engine is unchanged.
-  One-off jobs keep their month and year.
+  Day and week intervals of six weeks or more are rounded to months
+  ("About every 6 months") and placed like month intervals. Intervals
+  that drift through the year (18 months, 400 days) name no month. A
+  frost job without frost dates for the home goes under fall (or
+  spring) with no date. A one-off says "Once (not done yet)" with a
+  "Done on" line, under "When it's needed", never its due date.
 - Thing cards and their jobs never print a due date: each job says how
   often in the year-round wording ("Every fall", "Every year, around
   October"), when it was last done (a month) with a line to write the

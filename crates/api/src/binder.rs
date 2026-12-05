@@ -226,11 +226,10 @@ impl Api {
         }
     }
 
-    fn reminder_task(&self) -> Result<Option<Task>, ApiError> {
-        // One per property (Phase 12).
-        let scope = self.scope()?;
+    /// The reprint reminder of one property (one per property, Phase 12).
+    fn reminder_task(&self, property: PropertyId) -> Result<Option<Task>, ApiError> {
         Ok(self.store.list::<Task>()?.into_iter().find(|t| {
-            Self::in_scope(scope, t.property)
+            t.property == property
                 && t.template
                     .as_ref()
                     .is_some_and(|r| r.template == REMINDER_TEMPLATE && r.task == REMINDER_TASK)
@@ -275,7 +274,7 @@ impl Api {
                 status: binder::track::status(e, &docs, &prints),
             });
         }
-        let reminder = self.reminder_task()?.map(|t| ReminderOut {
+        let reminder = self.reminder_task(data.property.id)?.map(|t| ReminderOut {
             task_id: t.id.to_string(),
             active: t.active,
             years: reminder_years(&t),
@@ -325,9 +324,12 @@ impl Api {
     /// created switched off after the first print, so it appears as an
     /// ordinary suggestion; this switches it on or off.
     fn set_binder_reminder(&mut self, on: bool, years: Option<u32>) -> Result<BinderOut, ApiError> {
-        let mut t = match self.reminder_task()? {
+        // Members and owners change the plan; limited members do not.
+        self.need_writer()?;
+        let property = self.focus_property()?;
+        let mut t = match self.reminder_task(property.id)? {
             Some(t) => t,
-            None => self.make_reminder_task()?,
+            None => self.make_reminder_task(&property)?,
         };
         if let Some(n) = years {
             if !(1..=2).contains(&n) {
@@ -338,8 +340,7 @@ impl Api {
             // The binder is made to last a year or two (D-370): the first
             // reminder comes that long after today, then at that interval.
             if n != reminder_years(&t) {
-                let p = self.focus_property()?;
-                let today = self.today_in(&p.time_zone)?;
+                let today = self.today_in(&property.time_zone)?;
                 t.schedule = Schedule::Fixed {
                     every: Interval::years(n),
                     anchor: None,
@@ -356,8 +357,7 @@ impl Api {
         self.binder_status(None)
     }
 
-    fn make_reminder_task(&mut self) -> Result<Task, ApiError> {
-        let p = self.focus_property()?;
+    fn make_reminder_task(&mut self, p: &Property) -> Result<Task, ApiError> {
         let today = self.today_in(&p.time_zone)?;
         let t = Task {
             rotation: Vec::new(),
@@ -495,7 +495,7 @@ impl Api {
         if Edition::parse(&r.edition).is_none() || !matches!(r.volume.as_str(), "main" | "sealed") {
             return Err(ApiError::invalid("not a binder receipt".to_string()));
         }
-        let _: Property = self.store.fetch(&r.property.to_string())?;
+        let property: Property = self.store.fetch(&r.property.to_string())?;
         let me = self.me()?;
         self.store.append(&BinderPrint {
             id: BinderPrintId::new(),
@@ -507,8 +507,8 @@ impl Api {
             printed_on: r.printed_on,
             sections: r.sections.clone(),
         })?;
-        if self.reminder_task()?.is_none() {
-            self.make_reminder_task()?;
+        if self.reminder_task(property.id)?.is_none() {
+            self.make_reminder_task(&property)?;
         }
         Ok(())
     }

@@ -636,6 +636,10 @@ fn how_often(w: &When) -> String {
             if ms.len() == 1 && p.starts_with("Every year") {
                 return format!("{}, around {}", p, text::month_name(ms[0] as u8));
             }
+            // "The second Saturday of March" already names its month.
+            if ms.iter().any(|m| p.contains(text::month_name(*m as u8))) {
+                return p.clone();
+            }
             let names: Vec<&str> = ms.iter().map(|m| month_short(*m)).collect();
             format!("{p} ({})", names.join(", "))
         }
@@ -862,9 +866,9 @@ fn every_n_months(from: i8, n: i8) -> Vec<i8> {
     v
 }
 
-fn months_phrase(n: i8, months: &[i8]) -> String {
+fn months_phrase(every: &str, n: i8, months: &[i8]) -> String {
     let names: Vec<&str> = months.iter().map(|m| month_short(*m)).collect();
-    format!("Every {n} months ({})", names.join(", "))
+    format!("{every} {n} months ({})", names.join(", "))
 }
 
 /// The month a job is usually done in: from its next due dates, else its
@@ -888,46 +892,65 @@ fn when(t: &TaskData, climate: &Climate) -> When {
             ""
         };
         let n = i64::from(e.n).max(1);
-        let months = match e.unit {
-            Unit::Day if n >= 365 => n * 12 / 365,
-            Unit::Day | Unit::Week => 0,
-            Unit::Month => n,
-            Unit::Year => n * 12,
+        // Days and weeks are rounded to months ("About every 6 months");
+        // short ones stay as they are ("Every 2 weeks").
+        let (months, about) = match e.unit {
+            Unit::Month => (n, false),
+            Unit::Year => (n.saturating_mul(12), false),
+            Unit::Day | Unit::Week => {
+                let days = if e.unit == Unit::Week {
+                    n.saturating_mul(7)
+                } else {
+                    n
+                };
+                if days < 42 {
+                    return When::AllYear(format!("{}{after}", text::schedule(&t.task.schedule)));
+                }
+                ((((days as f64) / 30.4375).round() as i64).max(1), true)
+            }
         };
-        if months == 0 {
-            return When::AllYear(format!("{}{after}", text::schedule(&t.task.schedule)));
-        }
+        let every = if about { "About every" } else { "Every" };
+        let phrase = |m: i64| -> String {
+            match m {
+                1 => format!("{every} month"),
+                12 if about => "About once a year".into(),
+                12 => "Every year".into(),
+                m if m % 12 == 0 => format!("{every} {} years", m / 12),
+                m => format!("{every} {m} months"),
+            }
+        };
         if months == 12 {
             return match usual_month(t) {
-                Some(m) => When::Months(vec![m], format!("Every year{after}")),
+                Some(m) => When::Months(vec![m], format!("{}{after}", phrase(12))),
                 None => When::AllYear(format!("Once a year{after}")),
             };
         }
         if months > 12 {
-            let years = if months % 12 == 0 {
-                format!("Every {} years", months / 12)
-            } else {
-                format!("Every {months} months")
-            };
+            // Only whole years come back in the same month; anything else
+            // (18 months, 400 days) drifts, so no month is named.
             return When::Years(match usual_month(t) {
-                Some(m) => format!("{years}, around {}{after}", text::month_name(m as u8)),
-                None => format!("{years}{after}"),
+                Some(m) if months % 12 == 0 && !about => format!(
+                    "{}, around {}{after}",
+                    phrase(months),
+                    text::month_name(m as u8)
+                ),
+                _ => format!("{}{after}", phrase(months)),
             });
         }
         if months == 1 {
-            return When::AllYear(format!("Every month{after}"));
+            return When::AllYear(format!("{}{after}", phrase(1)));
         }
         let n = months as i8;
         match usual_month(t) {
             Some(m) if 12 % n == 0 => {
                 let ms = every_n_months(m, n);
                 if ms.len() >= 4 {
-                    When::AllYear(format!("{}{after}", months_phrase(n, &ms)))
+                    When::AllYear(format!("{}{after}", months_phrase(every, n, &ms)))
                 } else {
-                    When::Months(ms, format!("Every {n} months{after}"))
+                    When::Months(ms, format!("{}{after}", phrase(months)))
                 }
             }
-            _ => When::AllYear(format!("Every {n} months{after}")),
+            _ => When::AllYear(format!("{}{after}", phrase(months))),
         }
     };
     match &t.task.schedule {
@@ -958,9 +981,19 @@ fn when(t: &TaskData, climate: &Climate) -> When {
                     a.checked_add(jiff::Span::new().days(half)).ok()
                 });
                 let phrase = text::frost(*season, climate);
+                let known = match season {
+                    Season::BeforeFirstFrost => climate.first_frost_doy.is_some(),
+                    _ => climate.last_frost_doy.is_some(),
+                };
+                // Without frost dates for this home, no month: the season.
+                let general = if *season == Season::BeforeFirstFrost {
+                    Season::Autumn
+                } else {
+                    Season::Spring
+                };
                 match mid {
-                    Some(d) => When::Months(vec![d.month()], phrase),
-                    None => When::AllYear(phrase),
+                    Some(d) if known => When::Months(vec![d.month()], phrase),
+                    _ => When::Season(general, phrase),
                 }
             }
             s => When::Season(*s, text::schedule(&t.task.schedule)),
@@ -968,7 +1001,11 @@ fn when(t: &TaskData, climate: &Climate) -> When {
         Schedule::Usage { .. } | Schedule::Triggered { .. } => {
             When::Needed(text::schedule(&t.task.schedule))
         }
-        Schedule::OneOff { due } => When::Once(format!("Once, by {}", text::month(*due))),
+        // A one-off: never its due date, which goes stale.
+        Schedule::OneOff { .. } => When::Once(match t.eval.last_done {
+            Some(d) => format!("Once (done {})", text::month(d)),
+            None => "Once (not done yet)".into(),
+        }),
     }
 }
 
@@ -1029,7 +1066,6 @@ fn calendar_section(c: &Ctx<'_>) -> Section {
     let mut all_year: Vec<(String, String)> = Vec::new();
     let mut years: Vec<(String, String)> = Vec::new();
     let mut needed: Vec<(String, String)> = Vec::new();
-    let mut once: Vec<(String, String)> = Vec::new();
     // Per season: jobs at no particular month, then month by month.
     let mut seasons: std::collections::BTreeMap<u8, SeasonJobs> = std::collections::BTreeMap::new();
     let order = |s: Season| match s {
@@ -1046,7 +1082,7 @@ fn calendar_section(c: &Ctx<'_>) -> Section {
             When::AllYear(p) => all_year.push((label, p)),
             When::Years(p) => years.push((label, p)),
             When::Needed(p) => needed.push((label, p)),
-            When::Once(p) => once.push((label, p)),
+            When::Once(p) => needed.push((label, p)),
             When::Season(se, p) => seasons.entry(order(se)).or_default().0.push((label, p)),
             When::Months(ms, p) => {
                 for m in ms {
@@ -1097,8 +1133,7 @@ fn calendar_section(c: &Ctx<'_>) -> Section {
     }
     for (title, kind, list) in [
         ("Every few years", "years", years),
-        ("When it is needed", "needed", needed),
-        ("Once", "once", once),
+        ("When it's needed", "needed", needed),
     ] {
         if !list.is_empty() {
             groups.push(YearGroup {
@@ -1690,6 +1725,131 @@ mod tests {
         assert_eq!(
             how_often(&When::Season(Season::Autumn, "Every fall".into())),
             "Every fall"
+        );
+    }
+
+    /// A task with this schedule, last done (and next due) as given.
+    fn task(
+        sched: Schedule,
+        last: Option<jiff::civil::Date>,
+        next: Vec<jiff::civil::Date>,
+    ) -> TaskData {
+        use housewright_core::ids::{MemberId, PropertyId, TaskId};
+        let mut t: housewright_core::model::Task = serde_json::from_value(serde_json::json!({
+            "id": TaskId::new().to_string(),
+            "property": PropertyId::new().to_string(),
+            "title": "A job",
+            "owner": MemberId::new().to_string(),
+            "priority": "efficiency",
+            "schedule": {"kind": "one_off", "due": "2026-11-01"},
+            "start": "2026-01-01",
+        }))
+        .unwrap();
+        t.schedule = sched;
+        TaskData {
+            task: t,
+            eval: housewright_core::schedule::Evaluation {
+                state: housewright_core::schedule::TaskState::Scheduled,
+                window: None,
+                last_done: last,
+                snooze_count: 0,
+                needs_review: false,
+                usage: None,
+            },
+            upcoming: next,
+        }
+    }
+
+    fn fixed(n: u32, unit: Unit) -> Schedule {
+        Schedule::Fixed {
+            every: Interval { n, unit },
+            anchor: None,
+        }
+    }
+
+    #[test]
+    fn a_named_month_is_not_repeated() {
+        let t = task(
+            Schedule::NthWeekday {
+                nth: 2,
+                weekday: housewright_core::schedule::WeekdayName::Saturday,
+                months: vec![3],
+            },
+            None,
+            vec![],
+        );
+        let w = when(&t, &Climate::default());
+        assert_eq!(how_often(&w), "The second Saturday of March");
+    }
+
+    #[test]
+    fn weeks_and_days_round_to_months() {
+        let oct = jiff::civil::date(2027, 4, 10);
+        let c = Climate::default();
+        // 26 weeks: about every 6 months, placed in its months.
+        let w = when(&task(fixed(26, Unit::Week), None, vec![oct]), &c);
+        assert_eq!(w, When::Months(vec![4, 10], "About every 6 months".into()));
+        // Short ones stay as they are, all year round.
+        let w = when(&task(fixed(2, Unit::Week), None, vec![oct]), &c);
+        assert_eq!(w, When::AllYear("Every 2 weeks".into()));
+        // 364 days: about once a year, in its month.
+        let w = when(&task(fixed(364, Unit::Day), None, vec![oct]), &c);
+        assert_eq!(w, When::Months(vec![4], "About once a year".into()));
+    }
+
+    #[test]
+    fn drifting_intervals_name_no_month() {
+        let c = Climate::default();
+        let d = vec![jiff::civil::date(2027, 3, 1)];
+        let w = when(&task(fixed(18, Unit::Month), None, d.clone()), &c);
+        assert_eq!(w, When::Years("Every 18 months".into()));
+        let w = when(&task(fixed(400, Unit::Day), None, d.clone()), &c);
+        assert_eq!(w, When::Years("About every 13 months".into()));
+        // Whole years come back in the same month.
+        let w = when(&task(fixed(2, Unit::Year), None, d), &c);
+        assert_eq!(w, When::Years("Every 2 years, around March".into()));
+    }
+
+    #[test]
+    fn frost_jobs_without_climate_data_go_in_their_season() {
+        let t = task(
+            Schedule::Seasonal {
+                season: Season::BeforeFirstFrost,
+            },
+            None,
+            vec![],
+        );
+        let w = when(&t, &Climate::default());
+        assert_eq!(
+            w,
+            When::Season(Season::Autumn, "Every year before the first frost".into())
+        );
+        // With frost dates, the month and a day without a year.
+        let c = Climate {
+            first_frost_doy: Some(305),
+            ..Climate::default()
+        };
+        match when(&t, &c) {
+            When::Months(ms, p) => {
+                assert_eq!(ms, vec![10]);
+                assert_eq!(p, "Every year before the first frost (around Nov 1)");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_offs_print_no_due_date() {
+        let t = task(
+            Schedule::OneOff {
+                due: jiff::civil::date(2026, 11, 1),
+            },
+            None,
+            vec![],
+        );
+        assert_eq!(
+            when(&t, &Climate::default()),
+            When::Once("Once (not done yet)".into())
         );
     }
 
