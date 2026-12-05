@@ -184,6 +184,8 @@ and the app files it into the right volume.
 - *stays current*: pages carry a printed-on date; the app tracks what changed
   since the last print and asks you to reprint just the changed pages.
 
+*Owner, 2026-12-05: the main volume opens with a cover, and the emergency page is page 2. The cover points to it ("In an emergency, turn to the next page").*
+
 **D-43 Binder rendering (Proposed; detailed by D-80).** Generate the binder with Typst, a Rust
 typesetting engine (Apache-2.0) embedded in the core, so it renders identically
 and offline on every platform. Loose-leaf layout: each section starts on its own
@@ -631,6 +633,8 @@ Contractors gain an `emergency` flag for this, and the binder screen gains
 a small "Who to call" editor (name, what they do, phone, email, notes,
 private notes, emergency). The private rating is not edited there and is
 never printed (D-28): it is dropped when the binder's data is gathered.
+
+*Owner, 2026-12-05: the main volume opens with a cover, and the emergency page is page 2. The cover points to it ("In an emergency, turn to the next page").*
 
 **D-82 Change tracking: binder prints (Proposed).** Implements D-42's
 "stays current". Each section has a fingerprint: a hash of exactly what it
@@ -4094,8 +4098,12 @@ footer carries the section's icon, short name and page number ("Water 3"),
 the binder's name and "Printed November 2026". Things are cards with a thin
 border and a tinted title strip; tables have a tinted header and very
 light zebra rows; label columns are in the section's dark shade; "Good to
-know" (quirks, how to keep the binder current) and "Safety" (why a
-life-safety job matters) are tinted boxes with an icon and a title.
+know" (quirks, how to keep the binder current) is a tinted box with an
+icon; why a life-safety job matters is one quiet line with a small shield
+in the section's colour and its source in small type (a red box is kept
+for the emergency page and real warnings). The room is not repeated when
+a location note already starts with it, and the app's own choice words
+("Gas") start with a capital; household text is printed as written.
 
 *Print safety.* Text is always dark (ink, or an accent's dark shade) on
 white or on a tint of 92 to 97% lightness, so it stays readable on a black
@@ -4117,7 +4125,7 @@ Household text still only ever reaches Typst as a string literal.
 <month year>", what is inside with each section's icon, and a red box
 "In an emergency, turn to the next page". The emergency page is now the
 page after the cover rather than page 1 (refines D-81); the emergency
-edition alone has no cover. The sealed volume's cover is framed in purple
+edition alone has no cover. The owner confirmed this order on 2026-12-05 (noted on D-42 and D-81). The sealed volume's cover is framed in purple
 with a lock, "SEALED" and "Keep in a safe place", and lines to write when
 and by whom it was sealed and where it is kept. The emergency page keeps
 its layout and fit rule (D-81, D-310), with a red opener, a large icon
@@ -4134,10 +4142,15 @@ phone icon.
   "Last done" line to write on. The months come from the schedule, the
   climate and the engine's own projection; the engine is unchanged.
   One-off jobs keep their month and year.
+- Thing cards and their jobs never print a due date: each job says how
+  often in the year-round wording ("Every fall", "Every year, around
+  October"), when it was last done (a month) with a line to write the
+  next time, how long it takes and who looks after it. "Was due" and
+  "Next due" are gone from the main volume; the year-round schedule
+  answers D-42's "what's due next" without going stale.
 - Ages are dates: "Installed May 12, 2017", not "about 9 years old"; the
-  handover "At a glance" page drops its Age column. "Last done", "Last
-  serviced" and "Next due" give the month and year; a date already past
-  says "Was due", never "overdue".
+  handover "At a glance" page drops its Age column. "Last done" and "Last
+  serviced" give the month and year. Nothing says "overdue".
 - History keeps the 3 most recent entries per job (with notes, unless notes
   are left out of the edition) and two blank rows under each, then an
   "Other work" table of blank rows, so the paper copy is a log between
@@ -4150,7 +4163,7 @@ phone icon.
   sections.
 - The reprint reminder (D-87) may be every 1 or 2 years.
 
-The sample household's full binder went from 32 to 40 pages (cover,
+The sample household's full binder went from 32 to 38 pages (cover,
 cards' note lines, the history's write-in rows).
 
 ## Open questions for the owner

@@ -241,10 +241,16 @@ pub const PRELUDE: &str = r##"
 #let hw-note(t) = block(text(size: 10pt, fill: hw-muted, t))
 #let hw-key(k) = align(center, block(stroke: 1.5pt + hw-pal.sealed.acc, inset: 14pt, radius: 4pt, above: 16pt, below: 16pt,
   text(size: 17pt, weight: "bold", tracking: 1.5pt, k)))
+// An empty value is a line to write on.
 #let hw-pairs(p, rows) = grid(
   columns: (32%, 1fr), column-gutter: 10pt, row-gutter: 7pt,
-  ..rows.map(r => (text(size: 10pt, weight: "bold", fill: p.dark, r.at(0)), r.at(1))).flatten()
+  ..rows.map(r => (text(size: 10pt, weight: "bold", fill: p.dark, r.at(0)),
+    if r.at(1) == "" { box(width: 60%, height: 0.9em, align(bottom, line(length: 100%, stroke: 0.5pt + luma(140)))) } else { r.at(1) })).flatten()
 )
+// Why a life-safety job matters: a quiet line, a small shield, the source small.
+#let hw-safety(p, t, src) = block(above: 0.7em, below: 0.7em, grid(columns: (auto, 1fr), column-gutter: 6pt,
+  hw-icon("shield", size: 11pt, color: p.acc),
+  { t; h(4pt); text(size: 8.5pt, fill: hw-muted)[(Source: #src)] }))
 #let hw-zebra(p) = (_, y) => if y == 0 { p.tint } else if calc.even(y) { p.tint.lighten(55%) }
 #let hw-table(p, cols, rows) = table(
   columns: cols.len(), fill: hw-zebra(p), stroke: (x: none, y: 0.5pt + hw-rule),
@@ -727,6 +733,9 @@ fn block(out: &mut String, b: &Block, theme: &str) {
         }
         Block::WriteIn { label } => {
             let _ = writeln!(out, "#hw-write({})", lit(label));
+        }
+        Block::SafetyLine { text, source } => {
+            let _ = writeln!(out, "#hw-safety({p}, {}, {})", lit(text), lit(source));
         }
         Block::Lines { label, lines } => {
             let _ = writeln!(out, "#hw-lines({p}, {}, {})", lit(label), lines.min(&12));

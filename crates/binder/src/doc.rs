@@ -250,6 +250,12 @@ pub enum Block {
         title: String,
         items: Vec<String>,
     },
+    /// Why a life-safety job matters: one quiet line with a small shield,
+    /// and its source in small type.
+    SafetyLine {
+        text: String,
+        source: String,
+    },
     /// A label and a few ruled lines to write on by hand.
     Lines {
         label: String,
@@ -393,6 +399,10 @@ impl Block {
                 out.extend(items.iter().cloned());
             }
             Block::Lines { label, .. } => out.push(label.clone()),
+            Block::SafetyLine { text, source } => {
+                out.push(text.clone());
+                out.push(source.clone());
+            }
             Block::Year { groups } => {
                 for g in groups {
                     out.push(g.title.clone());

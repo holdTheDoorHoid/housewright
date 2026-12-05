@@ -308,13 +308,13 @@ fn about_section(c: &Ctx<'_>, contents: &[(String, String)]) -> Section {
     let name = &c.d.property.name;
     let intro = match c.edition {
         Edition::Handover => format!(
-            "This binder is for the next owner or tenant of {name}. It describes the house's systems, how old they are, how they have been looked after and what is due next. Personal details have been left out."
+            "This binder is for the next owner or tenant of {name}. It describes the house's systems, how old they are, how they have been looked after and how often each job comes round. Personal details have been left out."
         ),
         Edition::Succession => format!(
-            "This binder is for whoever looks after {name} next. It holds what the people who lived here knew: where things are, how they are looked after, who to call, and what is due. Accounts and codes are in a separate sealed volume."
+            "This binder is for whoever looks after {name} next. It holds what the people who lived here knew: where things are, how they are looked after, who to call, and how often each job comes round. Accounts and codes are in a separate sealed volume."
         ),
         _ => format!(
-            "This binder holds what the household knows about running {name}: where things are, how they are looked after, who to call and what is due. It is meant to make sense on its own, without the app."
+            "This binder holds what the household knows about running {name}: where things are, how they are looked after, who to call and how often each job comes round. It is meant to make sense on its own, without the app."
         ),
     };
     s.push(Block::Para { text: intro });
@@ -576,20 +576,18 @@ fn last_serviced(it: &ItemData, c: &Ctx<'_>) -> Option<jiff::civil::Date> {
         .max()
 }
 
-fn next_due(tasks: &[TaskData]) -> Option<(jiff::civil::Date, String)> {
-    tasks
-        .iter()
-        .filter_map(|t| t.eval.window.map(|w| (w.due, t.task.title.clone())))
-        .min_by_key(|(d, _)| *d)
-}
-
-/// "Last done", "Next due" and the like: the month and year, never an age
-/// or "overdue", so the page is still right a year after printing.
+/// A job on a thing's card, written to stay right between printings
+/// (D-370): how often in the year-round wording, when it was last done
+/// (a month, then a line to write the next time), how long it takes and
+/// who looks after it. Never a due date: those go stale.
 fn task_block(c: &Ctx<'_>, t: &TaskData, out: &mut Vec<Block>) {
     out.push(Block::Subheading {
         text: t.task.title.clone(),
     });
-    let mut rows = vec![("How often".to_string(), text::schedule(&t.task.schedule))];
+    let mut rows = vec![(
+        "How often".to_string(),
+        how_often(&when(t, &c.d.property.climate)),
+    )];
     rows.push((
         "Last done".into(),
         t.eval
@@ -597,14 +595,8 @@ fn task_block(c: &Ctx<'_>, t: &TaskData, out: &mut Vec<Block>) {
             .map(text::month)
             .unwrap_or_else(|| "Not recorded".into()),
     ));
-    if let Some(w) = t.eval.window {
-        let due = if w.due < c.d.today {
-            "Was due"
-        } else {
-            "Next due"
-        };
-        rows.push((due.into(), text::month(w.due)));
-    }
+    // An empty value prints as a line to write on.
+    rows.push(("Done since".into(), String::new()));
     if let Some(m) = t.task.minutes {
         rows.push(("Takes about".into(), format!("{m} minutes")));
     }
@@ -621,16 +613,55 @@ fn task_block(c: &Ctx<'_>, t: &TaskData, out: &mut Vec<Block>) {
     if let Some(w) = &t.task.why
         && safety
     {
-        out.push(Block::Callout {
-            kind: CalloutKind::Safety,
-            title: "Why it matters for safety".into(),
-            items: vec![format!("{} (Source: {})", w.text, w.source)],
+        out.push(Block::SafetyLine {
+            text: w.text.clone(),
+            source: w.source.clone(),
         });
     }
     if !t.task.steps.is_empty() {
         out.push(Block::Steps {
             items: t.task.steps.clone(),
         });
+    }
+}
+
+/// "How often" for a thing's card, in the same words as "Through the
+/// year", with the months when the schedule has them.
+fn how_often(w: &When) -> String {
+    match w {
+        When::Months(ms, p) => {
+            if p.contains("around") || p.contains("frost") {
+                return p.clone();
+            }
+            if ms.len() == 1 && p.starts_with("Every year") {
+                return format!("{}, around {}", p, text::month_name(ms[0] as u8));
+            }
+            let names: Vec<&str> = ms.iter().map(|m| month_short(*m)).collect();
+            format!("{p} ({})", names.join(", "))
+        }
+        When::AllYear(p)
+        | When::Season(_, p)
+        | When::Years(p)
+        | When::Needed(p)
+        | When::Once(p) => p.clone(),
+    }
+}
+
+/// Where a thing is: the room, then the location note, without saying
+/// the room twice when the note already starts with it.
+fn place_text(room: Option<&str>, note: Option<&str>) -> String {
+    match (room, note) {
+        (Some(r), Some(n))
+            if n.trim()
+                .to_lowercase()
+                .starts_with(&r.trim().to_lowercase()) =>
+        {
+            n.to_string()
+        }
+        (Some(r), Some(n)) => format!("{r}: {n}"),
+        (Some(r), None) => r.to_string(),
+        (None, Some(n)) => n.to_string(),
+        (None, None) => String::new(),
     }
 }
 
@@ -641,14 +672,10 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
     let i = &it.item;
     let mut card: Vec<Block> = Vec::new();
     let mut rows: Vec<(String, String)> = Vec::new();
-    let place = [
-        c.d.room_name(i.room).map(|s| s.to_string()),
-        i.location_note.as_ref().map(|l| l.value.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(": ");
+    let place = place_text(
+        c.d.room_name(i.room),
+        i.location_note.as_ref().map(|l| l.value.as_str()),
+    );
     if !place.is_empty() {
         rows.push(("Where".into(), place));
     }
@@ -695,16 +722,13 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
     if let Some(d) = last_serviced(it, c) {
         rows.push(("Last serviced".into(), text::month(d)));
     }
-    if let Some((d, what)) = next_due(&it.tasks) {
-        let when = if d < c.d.today { "Was due" } else { "Next due" };
-        rows.push((when.into(), format!("{}: {what}", text::month(d))));
-    }
     for f in &it.fields {
-        if let Some(v) = i
-            .custom
-            .get(&f.key)
-            .and_then(|v| text::field_value(&v.value))
-        {
+        if let Some(v) = i.custom.get(&f.key).and_then(|v| match &v.value {
+            // A choice is one of the template's own words ("gas"), not
+            // the household's: it starts with a capital like the rest.
+            housewright_core::fields::FieldValue::Choice(x) => Some(capitalise(x)),
+            other => text::field_value(other),
+        }) {
             rows.push((f.label.clone(), v));
         }
     }
@@ -1634,6 +1658,40 @@ pub fn sealed_volume(d: &HouseData, edition: Edition, opts: Options) -> Option<D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_room_is_not_said_twice() {
+        assert_eq!(
+            place_text(Some("Basement"), Some("Basement, by the stairs")),
+            "Basement, by the stairs"
+        );
+        assert_eq!(
+            place_text(Some("basement"), Some("BASEMENT by the stairs")),
+            "BASEMENT by the stairs"
+        );
+        assert_eq!(
+            place_text(Some("Kitchen"), Some("Under the sink")),
+            "Kitchen: Under the sink"
+        );
+        assert_eq!(place_text(Some("Hall"), None), "Hall");
+        assert_eq!(place_text(None, Some("Shed")), "Shed");
+    }
+
+    #[test]
+    fn how_often_has_no_date() {
+        assert_eq!(
+            how_often(&When::Months(vec![10], "Every year".into())),
+            "Every year, around October"
+        );
+        assert_eq!(
+            how_often(&When::Months(vec![5, 11], "Every 6 months".into())),
+            "Every 6 months (May, Nov)"
+        );
+        assert_eq!(
+            how_often(&When::Season(Season::Autumn, "Every fall".into())),
+            "Every fall"
+        );
+    }
 
     #[test]
     fn emergency_text_is_whole_unless_it_is_a_book() {

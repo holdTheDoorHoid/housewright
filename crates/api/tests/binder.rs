@@ -958,6 +958,39 @@ fn the_calendar_is_year_round_with_no_year_in_it() {
 }
 
 #[test]
+fn no_main_volume_prints_a_due_date() {
+    // Evergreen (D-370): nothing that goes stale between printings.
+    let mut d = demo();
+    for e in Edition::ALL {
+        let b = build(&d, e);
+        let t = b.main.texts().join("\n");
+        for stale in ["Was due", "Next due", "overdue", "Overdue"] {
+            assert!(!t.contains(stale), "{e:?} main volume says {stale:?}");
+        }
+    }
+    let b = build(&d, Edition::Full);
+    let r = render(&mut d, &b.main);
+    let laid = r.page_text.join("\n");
+    for stale in ["Was due", "Next due", "overdue"] {
+        assert!(!laid.contains(stale), "laid-out pages say {stale:?}");
+    }
+    // The room is not said twice ("Basement: Basement, by the stairs").
+    let t = b.main.texts().join("\n");
+    assert!(t.contains("Basement, by the stairs"));
+    assert!(!t.contains("Basement: Basement"));
+    // The app's own choice words start with a capital ("Gas").
+    let heating = b
+        .main
+        .sections
+        .iter()
+        .find(|s| s.key == "things:heating_cooling")
+        .unwrap();
+    let ht = heating.texts();
+    assert!(ht.iter().any(|x| x == "Gas"), "{ht:?}");
+    assert!(!ht.iter().any(|x| x == "gas"));
+}
+
+#[test]
 fn the_history_keeps_a_few_per_job_and_room_to_write() {
     let d = demo();
     let b = build(&d, Edition::Full);
