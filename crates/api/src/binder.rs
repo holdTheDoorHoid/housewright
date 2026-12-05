@@ -151,7 +151,7 @@ fn edition_text(e: Edition) -> &'static str {
         Edition::Insurance => "A list of the things in this home for an insurer.",
         Edition::Inspection => "A move-in or move-out inspection, room by room.",
         Edition::Emergency => {
-            "One page: shutoffs, who to call, and what to do for a leak, a gas smell, no power or a carbon monoxide alarm. Also page 1 of every binder."
+            "One page: shutoffs, who to call, and what to do for a leak, a gas smell, no power or a carbon monoxide alarm. Also page 2 of every binder, right after the cover."
         }
         Edition::Full => {
             "Everything about running the house. Codes and account numbers go in a separate sealed volume."
