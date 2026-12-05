@@ -92,11 +92,16 @@ pub struct BinderOut {
 pub struct ReminderOut {
     pub task_id: String,
     pub active: bool,
+    /// Every 1 or 2 years (D-87).
+    pub years: u32,
 }
 
 #[derive(Deserialize)]
 pub struct ReminderArgs {
     pub on: bool,
+    /// Every 1 or 2 years; unchanged when left out.
+    #[serde(default)]
+    pub years: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -177,7 +182,7 @@ impl Api {
                 args(a).and_then(|a: TextArgs| ok(self.set_sealed_location(&a.text)?))
             }
             "set_binder_reminder" => {
-                args(a).and_then(|a: ReminderArgs| ok(self.set_binder_reminder(a.on)?))
+                args(a).and_then(|a: ReminderArgs| ok(self.set_binder_reminder(a.on, a.years)?))
             }
             "set_paper" => args(a).and_then(|a: PaperArgs| {
                 self.store.set_meta(
@@ -273,6 +278,7 @@ impl Api {
         let reminder = self.reminder_task()?.map(|t| ReminderOut {
             task_id: t.id.to_string(),
             active: t.active,
+            years: reminder_years(&t),
         });
         Ok(BinderOut {
             property_name: data.property.name.clone(),
@@ -318,11 +324,29 @@ impl Api {
     /// The yearly reminder (P5, P10): never switched on by itself. It is
     /// created switched off after the first print, so it appears as an
     /// ordinary suggestion; this switches it on or off.
-    fn set_binder_reminder(&mut self, on: bool) -> Result<BinderOut, ApiError> {
+    fn set_binder_reminder(&mut self, on: bool, years: Option<u32>) -> Result<BinderOut, ApiError> {
         let mut t = match self.reminder_task()? {
             Some(t) => t,
             None => self.make_reminder_task()?,
         };
+        if let Some(n) = years {
+            if !(1..=2).contains(&n) {
+                return Err(ApiError::invalid(
+                    "the binder reminder is every 1 or 2 years",
+                ));
+            }
+            // The binder is made to last a year or two (D-370): the first
+            // reminder comes that long after today, then at that interval.
+            if n != reminder_years(&t) {
+                let p = self.focus_property()?;
+                let today = self.today_in(&p.time_zone)?;
+                t.schedule = Schedule::Fixed {
+                    every: Interval::years(n),
+                    anchor: None,
+                };
+                t.start = add_days(today, 365 * i64::from(n));
+            }
+        }
         t.active = on;
         if on {
             t.paused = false;
@@ -629,5 +653,15 @@ impl Api {
             })),
             _ => None,
         }
+    }
+}
+
+/// How many years apart the binder reminder comes (1 unless set to 2).
+fn reminder_years(t: &Task) -> u32 {
+    match &t.schedule {
+        Schedule::Fixed { every, .. } if every.unit == housewright_core::schedule::Unit::Year => {
+            every.n
+        }
+        _ => 1,
     }
 }

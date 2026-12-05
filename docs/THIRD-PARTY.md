@@ -51,6 +51,7 @@ Checked with `cargo metadata` on 2026-11-27.
 | What | Where | Licence | Notes |
 |---|---|---|---|
 | Lato Regular and Bold 2.015, by Łukasz Dziedzic (tyPoland) | `crates/binder/fonts/` | SIL Open Font License 1.1 | Unmodified (copied from Debian's `fonts-lato`). Licence and copyright in `crates/binder/fonts/OFL.txt`. Compiled into the app and embedded (subset) in every binder PDF, which the OFL allows; the OFL does not apply to the documents made with them. Reserved Font Name "Lato": we do not modify or rename the fonts. Never fetched from the network. |
+| Lucide icons 1.8.0 (Lucide Icons and Contributors; some derived from Feather, by Cole Bemis): `bell`, `book-open`, `calendar`, `check`, `clipboard-list`, `droplet`, `file-text`, `flame`, `hammer`, `history`, `house`, `info`, `key-round`, `leaf`, `lightbulb`, `lock`, `map`, `pencil-line`, `phone`, `shield`, `shield-alert`, `siren`, `snowflake`, `sprout`, `sun`, `tree-deciduous`, `triangle-alert`, `users`, `washing-machine`, `wrench`, `zap`, `zap-off` | `crates/binder/icons/` | ISC (Lucide); MIT for the icons derived from Feather (`calendar`, `check`, `info`, `lock`, `triangle-alert`) | Only the 32 icons the binder uses, about 11 KB in all. Each is the icon's own drawing written out as a plain SVG file, otherwise unmodified; the binder recolours the stroke when it prints. Licence and copyright, both texts, in `crates/binder/icons/LICENSE.txt`. Compiled into the renderer like the fonts and drawn into binder PDFs. Never fetched from the network. |
 
 ### Rust libraries
 

@@ -1110,7 +1110,8 @@ export interface Commands {
   find_label: [{ text: string }, ItemRow[]];
   binder: [{ property_id?: string; include_costs?: boolean; include_notes?: boolean } | None, BinderInfo];
   set_sealed_location: [{ text: string }, BinderInfo];
-  set_binder_reminder: [{ on: boolean }, BinderInfo];
+  /** `years`: every 1 or 2 years (D-87); unchanged when left out. */
+  set_binder_reminder: [{ on: boolean; years?: 1 | 2 }, BinderInfo];
   set_paper: [{ paper: Paper }, BinderInfo];
   /** The web's binder module records its print with this (D-80). */
   record_binder_print: [BinderReceipt, BinderInfo];
@@ -1612,7 +1613,8 @@ export interface BinderInfo {
   editions: EditionInfo[];
   sealed_location: string | null;
   can_print_sealed: boolean;
-  reminder: { task_id: string; active: boolean } | null;
+  /** `years`: 1 or 2 (D-87); missing from older servers means 1. */
+  reminder: { task_id: string; active: boolean; years?: number } | null;
   paper: Paper;
 }
 

@@ -702,9 +702,11 @@ binder support them).
 **D-87 The yearly reprint reminder (Proposed).** After the first print a
 task "Reprint the house binder" (every year, low priority, 15 minutes) is
 created *switched off*. The binder screen offers it once, calmly
-("Want a reminder once a year?"), and as a switched-off task it can also
+("Want a reminder every year or two?", with "Remind me once a year" and
+"Every two years"; D-370), and as a switched-off task it can also
 come up as the weekly suggestion. It is never switched on by itself (P3,
-P5, P10).
+P5, P10). Choosing two years makes it an ordinary every-2-years task,
+first due two years from that day.
 
 **D-88 Paper size (Proposed).** US Letter by default (D-06), A4 on request;
 the choice is a setting on the device, not synced. The emergency page
@@ -4073,6 +4075,83 @@ time zone, then each answer about the house as a short line.
   person in the household, only their own and only the name. Names are not
   part of the signed member list, so renaming yourself changes nothing
   there. Others see why a value has no Change button.
+
+## The binder's look and an evergreen binder (2026-12-05)
+
+**D-370 The binder's visual system and evergreen content (Proposed,
+2026-12-05).** From the owner's two requests: the binder read "like a
+blank legal document", and it should hold up when printed only once a
+year or every other year. Refines D-81, D-84 and D-87; D-42's printed-on
+date and change tracking (Owner) are unchanged.
+
+*Look.* One primary accent (deep teal) and seven section accents, each
+defined once in the typesetter's fixed prelude with a dark shade for text
+and a light tint for backgrounds: Emergency and Safety red, Water blue,
+Electrical amber, Heating and cooling warm red, Outside and Yard green,
+Records (facts, plans, history, documents) slate, Sealed purple. Each
+section opens with a tinted band, a left bar and its icon; every page's
+footer carries the section's icon, short name and page number ("Water 3"),
+the binder's name and "Printed November 2026". Things are cards with a thin
+border and a tinted title strip; tables have a tinted header and very
+light zebra rows; label columns are in the section's dark shade; "Good to
+know" (quirks, how to keep the binder current) and "Safety" (why a
+life-safety job matters) are tinted boxes with an icon and a title.
+
+*Print safety.* Text is always dark (ink, or an accent's dark shade) on
+white or on a tint of 92 to 97% lightness, so it stays readable on a black
+and white laser printer (checked with a grayscale render). Colour is never
+the only signal: every coloured element also has an icon or a word.
+Solid fills are left out; colour comes from thin bands, rules, left bars
+and light tints, to save ink.
+
+*Icons.* 32 line icons from Lucide 1.8.0 (ISC; the few derived from
+Feather are MIT), about 11 KB, in `crates/binder/icons/` with their
+licence, listed in docs/THIRD-PARTY.md. They are compiled into the
+renderer like the fonts and read by name inside Typst's closed world
+(D-80), so nothing is fetched and the web typesetter grows by about 11 KB
+(D-367). Only our own code names an icon; household text never does.
+Household text still only ever reaches Typst as a string literal.
+
+*Covers.* A main volume opens with a cover: the home's name, the household
+(left out of the handover edition), a house drawing, the edition, "Printed
+<month year>", what is inside with each section's icon, and a red box
+"In an emergency, turn to the next page". The emergency page is now the
+page after the cover rather than page 1 (refines D-81); the emergency
+edition alone has no cover. The sealed volume's cover is framed in purple
+with a lock, "SEALED" and "Keep in a safe place", and lines to write when
+and by whom it was sealed and where it is kept. The emergency page keeps
+its layout and fit rule (D-81, D-310), with a red opener, a large icon
+beside each shutoff and action, and "Who to call" in a tinted box with a
+phone icon.
+
+*Evergreen.* Nothing printed is relative to the day of printing:
+- "The next 12 months" becomes "Through the year": every switched-on job
+  grouped as all year round, spring, summer, fall and winter (by the
+  home's hemisphere), every few years, when it is needed, and once; within
+  a season by month. Each line says how often in words without a year
+  ("Every 3 months (Feb, May, Aug, Nov)", "Every year before the first
+  frost (around Nov 17)", "Every 3 years, around November"), and has a
+  "Last done" line to write on. The months come from the schedule, the
+  climate and the engine's own projection; the engine is unchanged.
+  One-off jobs keep their month and year.
+- Ages are dates: "Installed May 12, 2017", not "about 9 years old"; the
+  handover "At a glance" page drops its Age column. "Last done", "Last
+  serviced" and "Next due" give the month and year; a date already past
+  says "Was due", never "overdue".
+- History keeps the 3 most recent entries per job (with notes, unless notes
+  are left out of the edition) and two blank rows under each, then an
+  "Other work" table of blank rows, so the paper copy is a log between
+  printings. This replaces the 60 most recent entries.
+- Each thing's card ends with two lines, "Notes since printing".
+- The printed-on date reads "Printed November 2026" in the footer and on
+  the cover (inventories and inspections keep the full date). "About this
+  binder" says it is made to last a year or two, to write changes in the
+  blank spaces, and to reprint every year or two or just the changed
+  sections.
+- The reprint reminder (D-87) may be every 1 or 2 years.
+
+The sample household's full binder went from 32 to 40 pages (cover,
+cards' note lines, the history's write-in rows).
 
 ## Open questions for the owner
 

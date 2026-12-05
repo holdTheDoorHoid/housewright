@@ -5,12 +5,16 @@
 //! and prints only what is sensitive.
 
 use housewright_core::model::{AttachmentKind, EntityKind, Sensitivity};
+use housewright_core::schedule::{
+    Climate, Hemisphere, Interval, Schedule, Season, Unit, season_range,
+};
 
 use crate::data::{FactData, HouseData, ItemData, Recovery, SEALED_LOCATION_KEY, TaskData};
-use crate::doc::{Action, Block, Document, Edition, Photo, Section, Volume};
+use crate::doc::{
+    Action, Block, CalloutKind, Document, Edition, Photo, Section, Volume, YearGroup,
+};
 use crate::redact::Public;
 use crate::text;
-use jiff::civil::Date;
 
 /// Choices that change what is printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,8 +54,8 @@ pub const SEALED_TRANSFER: &str = "Accounts to transfer";
 pub const SEALED_PRIVATE: &str = "Valuables and private details";
 
 const PREVIOUS_OWNER: &str = "Previous owner";
-/// At most this many rows of history are printed.
-const HISTORY_ROWS: usize = 60;
+/// The heading over notes about the house, a room or a thing (D-86).
+const QUIRKS: &str = "Quirks only you know";
 
 fn photo_of(a: &housewright_core::model::Attachment, caption: &str) -> Option<Photo> {
     let is_photo = a.media_type.starts_with("image/") || a.thumb_sha256.is_some();
@@ -90,7 +94,9 @@ impl Ctx<'_> {
         }
     }
 
-    fn notes(&self, kind: EntityKind, id: &str) -> Option<Block> {
+    /// "Quirks only you know" about something, if any (and if notes are
+    /// printed in this edition).
+    fn note_texts(&self, kind: EntityKind, id: &str) -> Option<Vec<String>> {
         if !self.opts.include_notes {
             return None;
         }
@@ -100,7 +106,7 @@ impl Ctx<'_> {
             .iter()
             .map(|n| n.text.value.clone())
             .collect();
-        (!items.is_empty()).then_some(Block::Bullets { items })
+        (!items.is_empty()).then_some(items)
     }
 
     fn fact(&self, key: &str) -> Option<&FactData> {
@@ -315,8 +321,16 @@ fn about_section(c: &Ctx<'_>, contents: &[(String, String)]) -> Section {
     s.push(Block::Bullets {
         items: vec![
             "Each section starts on a new page and has its own page numbers (\"Water 3\"), so one section can be reprinted and swapped in on its own.".into(),
-            "Every page says the date it was printed. If something looks out of date, the app knows more.".into(),
             "Codes printed on stickers (HW-…) match the stickers on the things themselves.".into(),
+        ],
+    });
+    s.push(Block::Callout {
+        kind: CalloutKind::GoodToKnow,
+        title: "Made to last a year or two".into(),
+        items: vec![
+            "You do not need to print this often. It lists how often each job comes round, not dates that go out of date, and the month it was printed is at the foot of every page.".into(),
+            "When something changes (a new water heater, a new plumber, a job done), write it in the blank spaces: every thing has lines for notes, the calendar has a line for when each job was last done, and the history has empty rows.".into(),
+            "Reprint it every year or two. Or reprint only the sections that changed: the app keeps track of what changed since this copy was printed.".into(),
         ],
     });
     if c.edition.has_sealed() {
@@ -358,19 +372,6 @@ const SYSTEMS: [&str; 6] = [
     "exterior",
     "safety",
 ];
-
-/// Whole years from `from` to `to` ("under a year", "1 year", "12 years").
-fn age_text(from: Date, to: Date) -> String {
-    let mut y = to.year() - from.year();
-    if (to.month(), to.day()) < (from.month(), from.day()) {
-        y -= 1;
-    }
-    match y {
-        i16::MIN..=0 => "under a year".into(),
-        1 => "1 year".into(),
-        n => format!("{n} years"),
-    }
-}
 
 /// At a glance, for a buyer (feature review 2026-11-29, the inspector
 /// persona; D-319): when the house was built and, for each big system, when
@@ -414,7 +415,7 @@ fn glance_section(c: &Ctx<'_>) -> Section {
                 c.d.completions
                     .iter()
                     .find(|x| x.item == Some(i.item.id))
-                    .map(|x| text::date(x.at));
+                    .map(|x| text::month(x.at));
             let warranty = match &i.item.warranty {
                 Some(w) if w.expires >= today => format!(
                     "Until {}{}",
@@ -433,9 +434,6 @@ fn glance_section(c: &Ctx<'_>) -> Section {
                 installed
                     .map(|d| d.year().to_string())
                     .unwrap_or_else(|| "Not recorded".into()),
-                installed
-                    .map(|d| age_text(d, today))
-                    .unwrap_or_else(|| "—".into()),
                 last.unwrap_or_else(|| "Not recorded".into()),
                 warranty,
             ]
@@ -450,7 +448,6 @@ fn glance_section(c: &Ctx<'_>) -> Section {
             columns: vec![
                 "System".into(),
                 "Put in".into(),
-                "Age".into(),
                 "Last looked after".into(),
                 "Warranty".into(),
             ],
@@ -483,18 +480,19 @@ fn house_section(c: &Ctx<'_>) -> Section {
         format!("{n} {}", if n == 1 { "thing" } else { "things" }),
     ));
     s.push(Block::Pairs { rows });
-    if let Some(b) = c.notes(EntityKind::Property, &c.d.property.id.to_string()) {
-        s.push(Block::Heading {
-            text: "Quirks only you know".into(),
+    if let Some(items) = c.note_texts(EntityKind::Property, &c.d.property.id.to_string()) {
+        s.push(Block::Callout {
+            kind: CalloutKind::GoodToKnow,
+            title: QUIRKS.into(),
+            items,
         });
-        s.push(b);
     }
     if c.opts.include_notes {
         let mut any = false;
         let mut rooms: Vec<(&housewright_core::ids::RoomId, &String)> = c.d.rooms.iter().collect();
         rooms.sort_by_key(|(_, n)| n.to_lowercase());
         for (id, name) in rooms {
-            if let Some(b) = c.notes(EntityKind::Room, &id.to_string()) {
+            if let Some(items) = c.note_texts(EntityKind::Room, &id.to_string()) {
                 if !any {
                     s.push(Block::Heading {
                         text: "Room by room".into(),
@@ -502,7 +500,7 @@ fn house_section(c: &Ctx<'_>) -> Section {
                     any = true;
                 }
                 s.push(Block::Subheading { text: name.clone() });
-                s.push(b);
+                s.push(Block::Bullets { items });
             }
         }
     }
@@ -585,8 +583,10 @@ fn next_due(tasks: &[TaskData]) -> Option<(jiff::civil::Date, String)> {
         .min_by_key(|(d, _)| *d)
 }
 
-fn task_block(c: &Ctx<'_>, t: &TaskData, s: &mut Section) {
-    s.push(Block::Subheading {
+/// "Last done", "Next due" and the like: the month and year, never an age
+/// or "overdue", so the page is still right a year after printing.
+fn task_block(c: &Ctx<'_>, t: &TaskData, out: &mut Vec<Block>) {
+    out.push(Block::Subheading {
         text: t.task.title.clone(),
     });
     let mut rows = vec![("How often".to_string(), text::schedule(&t.task.schedule))];
@@ -594,16 +594,16 @@ fn task_block(c: &Ctx<'_>, t: &TaskData, s: &mut Section) {
         "Last done".into(),
         t.eval
             .last_done
-            .map(text::date)
+            .map(text::month)
             .unwrap_or_else(|| "Not recorded".into()),
     ));
     if let Some(w) = t.eval.window {
         let due = if w.due < c.d.today {
-            format!("{} (overdue)", text::date(w.due))
+            "Was due"
         } else {
-            text::date(w.due)
+            "Next due"
         };
-        rows.push(("Next due".into(), due));
+        rows.push((due.into(), text::month(w.due)));
     }
     if let Some(m) = t.task.minutes {
         rows.push(("Takes about".into(), format!("{m} minutes")));
@@ -611,22 +611,35 @@ fn task_block(c: &Ctx<'_>, t: &TaskData, s: &mut Section) {
     if !c.handover() {
         rows.push(("Looked after by".into(), c.who(t.task.owner)));
     }
-    if let Some(w) = &t.task.why {
+    let safety = t.task.priority == housewright_core::priority::PriorityClass::LifeSafety;
+    if let Some(w) = &t.task.why
+        && !safety
+    {
         rows.push(("Why".into(), format!("{} (Source: {})", w.text, w.source)));
     }
-    s.push(Block::Pairs { rows });
+    out.push(Block::Pairs { rows });
+    if let Some(w) = &t.task.why
+        && safety
+    {
+        out.push(Block::Callout {
+            kind: CalloutKind::Safety,
+            title: "Why it matters for safety".into(),
+            items: vec![format!("{} (Source: {})", w.text, w.source)],
+        });
+    }
     if !t.task.steps.is_empty() {
-        s.push(Block::Steps {
+        out.push(Block::Steps {
             items: t.task.steps.clone(),
         });
     }
 }
 
+/// Ruled lines on every card, for what changes between printings.
+const NOTES_SINCE: &str = "Notes since printing";
+
 fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
     let i = &it.item;
-    s.push(Block::Heading {
-        text: i.name.clone(),
-    });
+    let mut card: Vec<Block> = Vec::new();
     let mut rows: Vec<(String, String)> = Vec::new();
     let place = [
         c.d.room_name(i.room).map(|s| s.to_string()),
@@ -649,8 +662,7 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
         rows.push(("Serial".into(), sn.value.clone()));
     }
     if let Some(d) = i.installed {
-        let age = text::age(d, c.d.today).unwrap_or_default();
-        rows.push(("Installed".into(), format!("{} ({age})", text::date(d))));
+        rows.push(("Installed".into(), text::date(d)));
     }
     if let Some(d) = i.purchased {
         rows.push(("Bought".into(), text::date(d)));
@@ -681,10 +693,11 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
         rows.push(("Warranty".into(), v));
     }
     if let Some(d) = last_serviced(it, c) {
-        rows.push(("Last serviced".into(), text::date(d)));
+        rows.push(("Last serviced".into(), text::month(d)));
     }
     if let Some((d, what)) = next_due(&it.tasks) {
-        rows.push(("Next due".into(), format!("{}: {what}", text::date(d))));
+        let when = if d < c.d.today { "Was due" } else { "Next due" };
+        rows.push((when.into(), format!("{}: {what}", text::month(d))));
     }
     for f in &it.fields {
         if let Some(v) = i
@@ -699,7 +712,7 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
         "Sticker code".into(),
         housewright_core::labels::short_code(i.id),
     ));
-    s.push(Block::Pairs { rows });
+    card.push(Block::Pairs { rows });
     let photos: Vec<Photo> = it
         .attachments
         .iter()
@@ -708,13 +721,14 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
         .take(1)
         .collect();
     if !photos.is_empty() {
-        s.push(Block::Photos { photos });
+        card.push(Block::Photos { photos });
     }
-    if let Some(b) = c.notes(EntityKind::Item, &i.id.to_string()) {
-        s.push(Block::Subheading {
-            text: "Quirks only you know".into(),
+    if let Some(items) = c.note_texts(EntityKind::Item, &i.id.to_string()) {
+        card.push(Block::Callout {
+            kind: CalloutKind::GoodToKnow,
+            title: QUIRKS.into(),
+            items,
         });
-        s.push(b);
     }
     let docs: Vec<String> = it
         .attachments
@@ -723,19 +737,27 @@ fn item_block(c: &Ctx<'_>, it: &ItemData, s: &mut Section) {
         .map(|a| format!("{}: {}", kind_label(a.kind), a.name))
         .collect();
     if !docs.is_empty() {
-        s.push(Block::Subheading {
+        card.push(Block::Subheading {
             text: "Documents in the app".into(),
         });
-        s.push(Block::Bullets { items: docs });
+        card.push(Block::Bullets { items: docs });
     }
     for t in &it.tasks {
-        task_block(c, t, s);
+        task_block(c, t, &mut card);
     }
     if it.tasks.is_empty() {
-        s.push(Block::Note {
+        card.push(Block::Note {
             text: "No regular maintenance switched on for this.".into(),
         });
     }
+    card.push(Block::Lines {
+        label: NOTES_SINCE.into(),
+        lines: 2,
+    });
+    s.push(Block::Card {
+        title: i.name.clone(),
+        blocks: card,
+    });
 }
 
 fn things_sections(c: &Ctx<'_>) -> Vec<Section> {
@@ -765,124 +787,349 @@ fn things_sections(c: &Ctx<'_>) -> Vec<Section> {
             item_block(c, it, &mut s);
         }
         if house_tasks {
-            s.push(Block::Heading {
-                text: "Around the house".into(),
-            });
+            let mut card = Vec::new();
             for t in &c.d.house_tasks {
-                task_block(c, t, &mut s);
+                task_block(c, t, &mut card);
             }
+            card.push(Block::Lines {
+                label: NOTES_SINCE.into(),
+                lines: 2,
+            });
+            s.push(Block::Card {
+                title: "Around the house".into(),
+                blocks: card,
+            });
         }
         out.push(s);
     }
     out
 }
 
+/// When a job comes round in an ordinary year, without any year in it,
+/// so the page stays right however long ago it was printed.
+#[derive(Debug, PartialEq)]
+enum When {
+    /// Often, or in four or more months: listed once under "All year".
+    AllYear(String),
+    /// In one to three months of the year: listed under each.
+    Months(Vec<i8>, String),
+    /// Once a season, at no particular month.
+    Season(Season, String),
+    /// Every two years or more.
+    Years(String),
+    /// On a meter reading or an alert.
+    Needed(String),
+    /// A one-off.
+    Once(String),
+}
+
+const MONTH_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn month_short(m: i8) -> &'static str {
+    MONTH_SHORT[usize::from((m.clamp(1, 12) - 1) as u8)]
+}
+
+/// The months a job falls in, every `n` months from the month of `from`.
+fn every_n_months(from: i8, n: i8) -> Vec<i8> {
+    let mut v: Vec<i8> = (0..12 / n).map(|k| (from - 1 + k * n) % 12 + 1).collect();
+    v.sort();
+    v
+}
+
+fn months_phrase(n: i8, months: &[i8]) -> String {
+    let names: Vec<&str> = months.iter().map(|m| month_short(*m)).collect();
+    format!("Every {n} months ({})", names.join(", "))
+}
+
+/// The month a job is usually done in: from its next due dates, else its
+/// due window, else when it was last done.
+fn usual_month(t: &TaskData) -> Option<i8> {
+    t.upcoming
+        .last()
+        .copied()
+        .or(t.eval.window.map(|w| w.due))
+        .or(t.eval.last_done)
+        .map(|d| d.month())
+}
+
+/// How a task's schedule falls across an ordinary year. Pure: it reads the
+/// schedule, the climate and the engine's projected dates, never a clock.
+fn when(t: &TaskData, climate: &Climate) -> When {
+    let interval = |e: &Interval, floating: bool| -> When {
+        let after = if floating {
+            ", counted from the last time"
+        } else {
+            ""
+        };
+        let n = i64::from(e.n).max(1);
+        let months = match e.unit {
+            Unit::Day if n >= 365 => n * 12 / 365,
+            Unit::Day | Unit::Week => 0,
+            Unit::Month => n,
+            Unit::Year => n * 12,
+        };
+        if months == 0 {
+            return When::AllYear(format!("{}{after}", text::schedule(&t.task.schedule)));
+        }
+        if months == 12 {
+            return match usual_month(t) {
+                Some(m) => When::Months(vec![m], format!("Every year{after}")),
+                None => When::AllYear(format!("Once a year{after}")),
+            };
+        }
+        if months > 12 {
+            let years = if months % 12 == 0 {
+                format!("Every {} years", months / 12)
+            } else {
+                format!("Every {months} months")
+            };
+            return When::Years(match usual_month(t) {
+                Some(m) => format!("{years}, around {}{after}", text::month_name(m as u8)),
+                None => format!("{years}{after}"),
+            });
+        }
+        if months == 1 {
+            return When::AllYear(format!("Every month{after}"));
+        }
+        let n = months as i8;
+        match usual_month(t) {
+            Some(m) if 12 % n == 0 => {
+                let ms = every_n_months(m, n);
+                if ms.len() >= 4 {
+                    When::AllYear(format!("{}{after}", months_phrase(n, &ms)))
+                } else {
+                    When::Months(ms, format!("Every {n} months{after}"))
+                }
+            }
+            _ => When::AllYear(format!("Every {n} months{after}")),
+        }
+    };
+    match &t.task.schedule {
+        Schedule::Fixed { every, .. } => interval(every, false),
+        Schedule::Floating { every } => interval(every, true),
+        Schedule::MonthsOfYear { months, .. } => {
+            let ms: Vec<i8> = months.iter().map(|m| (*m).clamp(1, 12) as i8).collect();
+            if ms.len() >= 4 || ms.is_empty() {
+                When::AllYear(text::schedule(&t.task.schedule))
+            } else {
+                When::Months(ms, "Every year".into())
+            }
+        }
+        Schedule::NthWeekday { months, .. } => {
+            let ms: Vec<i8> = months.iter().map(|m| (*m).clamp(1, 12) as i8).collect();
+            if ms.len() >= 4 || ms.is_empty() {
+                When::AllYear(text::schedule(&t.task.schedule))
+            } else {
+                When::Months(ms, text::schedule(&t.task.schedule))
+            }
+        }
+        Schedule::Seasonal { season } => match season {
+            Season::BeforeFirstFrost | Season::AfterLastFrost => {
+                // The middle of the window, in any year: only the month and
+                // day are used.
+                let mid = season_range(*season, climate, 2001).and_then(|(a, b)| {
+                    let half = a.until(b).ok()?.get_days() / 2;
+                    a.checked_add(jiff::Span::new().days(half)).ok()
+                });
+                let phrase = text::frost(*season, climate);
+                match mid {
+                    Some(d) => When::Months(vec![d.month()], phrase),
+                    None => When::AllYear(phrase),
+                }
+            }
+            s => When::Season(*s, text::schedule(&t.task.schedule)),
+        },
+        Schedule::Usage { .. } | Schedule::Triggered { .. } => {
+            When::Needed(text::schedule(&t.task.schedule))
+        }
+        Schedule::OneOff { due } => When::Once(format!("Once, by {}", text::month(*due))),
+    }
+}
+
+/// A season's jobs: those at no particular month, then month by month
+/// (keyed by the month's place in its season).
+type SeasonJobs = (
+    Vec<(String, String)>,
+    std::collections::BTreeMap<u8, Vec<(String, String)>>,
+);
+
+/// The season a month falls in, for this home's hemisphere.
+fn season_of(m: i8, climate: &Climate) -> Season {
+    let m = if climate.hemisphere == Hemisphere::South {
+        (m + 5) % 12 + 1
+    } else {
+        m
+    };
+    match m {
+        3..=5 => Season::Spring,
+        6..=8 => Season::Summer,
+        9..=11 => Season::Autumn,
+        _ => Season::Winter,
+    }
+}
+
+/// The year-round schedule (the owner's "evergreen" binder): every
+/// switched-on job by season and month, with how often and a line to
+/// write when it was last done. No year and no due date, so it stays right
+/// until the plan itself changes.
 fn calendar_section(c: &Ctx<'_>) -> Section {
-    let mut s = Section::new("calendar", "Calendar", "The next 12 months");
-    s.push(Block::Note {
-        text: "What falls due, month by month, if each job is done when it is due.".into(),
-    });
-    // Every occurrence, per job.
-    let mut jobs: Vec<(String, Vec<jiff::civil::Date>)> = Vec::new();
+    let mut s = Section::new("calendar", "Calendar", "Through the year");
+    let climate = &c.d.property.climate;
     let all =
         c.d.items
             .iter()
             .flat_map(|i| i.tasks.iter().map(move |t| (Some(i.item.name.as_str()), t)))
             .chain(c.d.house_tasks.iter().map(|t| (None, t)));
-    for (thing, t) in all {
-        if t.upcoming.is_empty() {
-            continue;
-        }
-        let label = match thing {
-            Some(n) if !t.task.title.contains(n) => format!("{} ({n})", t.task.title),
-            _ => t.task.title.clone(),
-        };
-        jobs.push((label, t.upcoming.clone()));
-    }
+    let mut jobs: Vec<(String, When)> = all
+        .map(|(thing, t)| {
+            let label = match thing {
+                Some(n) if !t.task.title.contains(n) => format!("{} ({n})", t.task.title),
+                _ => t.task.title.clone(),
+            };
+            (label, when(t, climate))
+        })
+        .collect();
     if jobs.is_empty() {
         s.push(Block::Para {
             text: "Nothing is scheduled. Switch on some tasks in the app to fill this page.".into(),
         });
         return s;
     }
-    jobs.sort();
-    // Monthly (or more often) jobs would fill every row: list them once.
-    let (often, rest): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, d)| d.len() >= 10);
-    if !often.is_empty() {
-        s.push(Block::Subheading {
-            text: "Every month".into(),
-        });
-        s.push(Block::Bullets {
-            items: often.iter().map(|(l, _)| l.clone()).collect(),
-        });
-    }
-    let today = c.d.today;
-    let mut months: std::collections::BTreeMap<(i16, i8), Vec<(jiff::civil::Date, String)>> =
-        std::collections::BTreeMap::new();
-    let mut overdue: Vec<String> = Vec::new();
-    for (label, dates) in &rest {
-        for d in dates {
-            if *d < today {
-                overdue.push(format!("{label}, since {}", text::date(*d)));
-            } else {
-                months
-                    .entry((d.year(), d.month()))
-                    .or_default()
-                    .push((*d, label.clone()));
+    jobs.sort_by_key(|a| a.0.to_lowercase());
+    s.push(Block::Note {
+        text: "The same every year, so this page stays right until the plan changes. Each time a job is done, write the date on its line.".into(),
+    });
+
+    let mut all_year: Vec<(String, String)> = Vec::new();
+    let mut years: Vec<(String, String)> = Vec::new();
+    let mut needed: Vec<(String, String)> = Vec::new();
+    let mut once: Vec<(String, String)> = Vec::new();
+    // Per season: jobs at no particular month, then month by month.
+    let mut seasons: std::collections::BTreeMap<u8, SeasonJobs> = std::collections::BTreeMap::new();
+    let order = |s: Season| match s {
+        Season::Spring => 0u8,
+        Season::Summer => 1,
+        Season::Autumn => 2,
+        _ => 3,
+    };
+    // Months in the order they come in their season (December first in a
+    // northern winter).
+    let rank = |m: i8| -> u8 { ((m + 9) % 12) as u8 };
+    for (label, w) in jobs {
+        match w {
+            When::AllYear(p) => all_year.push((label, p)),
+            When::Years(p) => years.push((label, p)),
+            When::Needed(p) => needed.push((label, p)),
+            When::Once(p) => once.push((label, p)),
+            When::Season(se, p) => seasons.entry(order(se)).or_default().0.push((label, p)),
+            When::Months(ms, p) => {
+                for m in ms {
+                    seasons
+                        .entry(order(season_of(m, climate)))
+                        .or_default()
+                        .1
+                        .entry(rank(m))
+                        .or_default()
+                        .push((label.clone(), p.clone()));
+                }
             }
         }
     }
     let mut groups = Vec::new();
-    if !overdue.is_empty() {
-        groups.push(("Already due".to_string(), overdue));
+    if !all_year.is_empty() {
+        groups.push(YearGroup {
+            title: "All year round".into(),
+            kind: "all".into(),
+            months: vec![(String::new(), all_year)],
+        });
     }
-    for ((y, m), mut v) in months {
-        v.sort();
-        let name = jiff::civil::Date::new(y, m, 1)
-            .map(text::month)
-            .unwrap_or_default();
-        let lines: Vec<String> = v
-            .into_iter()
-            .map(|(d, l)| format!("{}  {l}", d.day()))
-            .collect();
-        groups.push((name, lines));
+    let south = climate.hemisphere == Hemisphere::South;
+    for (k, (any, months)) in seasons {
+        let (title, kind, span) = match (k, south) {
+            (0, false) => ("Spring", "spring", "March to May"),
+            (1, false) => ("Summer", "summer", "June to August"),
+            (2, false) => ("Fall", "autumn", "September to November"),
+            (_, false) => ("Winter", "winter", "December to February"),
+            (0, true) => ("Spring", "spring", "September to November"),
+            (1, true) => ("Summer", "summer", "December to February"),
+            (2, true) => ("Fall", "autumn", "March to May"),
+            (_, true) => ("Winter", "winter", "June to August"),
+        };
+        let mut ms = Vec::new();
+        if !any.is_empty() {
+            ms.push(("Any time this season".to_string(), any));
+        }
+        for (r, jobs) in months {
+            let m = ((i16::from(r) + 2) % 12 + 1) as u8;
+            ms.push((text::month_name(m).to_string(), jobs));
+        }
+        groups.push(YearGroup {
+            title: format!("{title} ({span})"),
+            kind: kind.into(),
+            months: ms,
+        });
     }
-    s.push(Block::Subheading {
-        text: "Month by month".into(),
-    });
-    s.push(Block::Agenda { groups });
+    for (title, kind, list) in [
+        ("Every few years", "years", years),
+        ("When it is needed", "needed", needed),
+        ("Once", "once", once),
+    ] {
+        if !list.is_empty() {
+            groups.push(YearGroup {
+                title: title.into(),
+                kind: kind.into(),
+                months: vec![(String::new(), list)],
+            });
+        }
+    }
+    s.push(Block::Year { groups });
     s
 }
 
+/// The most recent entries kept for each job; older ones are in the app.
+const LOG_ROWS: usize = 3;
+/// Blank rows under each job, to write in between printings.
+const LOG_BLANK: u8 = 2;
+
 fn history_section(c: &Ctx<'_>) -> Section {
     let mut s = Section::new("history", "History", "Maintenance history");
-    if c.d.completions.is_empty() {
-        s.push(Block::Para {
-            text: "Nothing recorded yet.".into(),
-        });
-        return s;
-    }
+    s.push(Block::Note {
+        text: format!(
+            "The {LOG_ROWS} most recent times each job was done, with room to write the next ones. Older entries are in the app."
+        ),
+    });
     let names: std::collections::BTreeMap<String, String> =
         c.d.items
             .iter()
             .map(|i| (i.item.id.to_string(), i.item.name.clone()))
             .collect();
-    let mut cols = vec![
-        "Date".into(),
-        "Job".into(),
-        "Thing".into(),
-        "Done by".into(),
-    ];
+    let mut cols = vec!["Date".to_string(), "Done by".into()];
     if c.opts.include_costs {
         cols.push("Cost".into());
     }
-    let mut rows = Vec::new();
+    cols.push("Notes".into());
+    // Group by job and thing, newest first within each (completions come
+    // newest first).
+    let mut jobs: std::collections::BTreeMap<(String, String), Vec<Vec<String>>> =
+        std::collections::BTreeMap::new();
+    let mut shown = 0usize;
     let mut total = 0i64;
-    for x in c.d.completions.iter().take(HISTORY_ROWS) {
+    for x in &c.d.completions {
         let thing = x
             .item
             .and_then(|i| names.get(&i.to_string()).cloned())
             .unwrap_or_else(|| "The house".into());
+        let title = if x.item.is_none() || x.task_title.contains(&thing) {
+            x.task_title.clone()
+        } else {
+            format!("{} ({thing})", x.task_title)
+        };
+        let rows = jobs.entry((title.to_lowercase(), title)).or_default();
+        if rows.len() >= LOG_ROWS {
+            continue;
+        }
         let by = match x
             .contractor
             .and_then(|k| c.d.contractors.iter().find(|y| y.id == k))
@@ -891,7 +1138,7 @@ fn history_section(c: &Ctx<'_>) -> Section {
             Some(k) => format!("{} ({})", c.who(x.by), k.name),
             None => c.who(x.by),
         };
-        let mut row = vec![text::date(x.at), x.task_title.clone(), thing, by];
+        let mut row = vec![text::date(x.at), by];
         if c.opts.include_costs {
             let sum: i64 = x
                 .costs
@@ -906,17 +1153,39 @@ fn history_section(c: &Ctx<'_>) -> Section {
                 text::money(sum, &c.d.currency)
             });
         }
+        row.push(match &x.notes {
+            Some(n) if c.opts.include_notes => n.value.clone(),
+            _ => String::new(),
+        });
         rows.push(row);
+        shown += 1;
     }
-    s.push(Block::Table {
-        columns: cols,
-        rows,
+    for ((_, title), rows) in jobs {
+        s.push(Block::Log {
+            title,
+            columns: cols.clone(),
+            rows,
+            blank: LOG_BLANK,
+        });
+    }
+    let mut other = vec!["Date".to_string(), "Job".into(), "Done by".into()];
+    other.push("Notes".into());
+    s.push(Block::Log {
+        title: "Other work".into(),
+        columns: other,
+        rows: vec![],
+        blank: 6,
     });
-    if c.d.completions.len() > HISTORY_ROWS {
+    if c.d.completions.len() > shown {
         s.push(Block::Note {
             text: format!(
-                "The {HISTORY_ROWS} most recent jobs are shown. {} older ones are in the app.",
-                c.d.completions.len() - HISTORY_ROWS
+                "{} older {} in the app.",
+                c.d.completions.len() - shown,
+                if c.d.completions.len() - shown == 1 {
+                    "entry is"
+                } else {
+                    "entries are"
+                }
             ),
         });
     }
@@ -1096,7 +1365,26 @@ pub fn main_volume(p: &Public, edition: Edition, opts: Options) -> Document {
     ];
     contents.extend(body.iter().map(|s| (s.short.clone(), s.title.clone())));
     let about = about_section(&c, &contents);
-    let mut sections = vec![emergency, about];
+    let mut inside: Vec<(String, String)> = vec![
+        (emergency.key.clone(), emergency.title.clone()),
+        (about.key.clone(), about.title.clone()),
+    ];
+    inside.extend(body.iter().map(|s| (s.key.clone(), s.title.clone())));
+    let mut cover = Section::new("cover", "Cover", d.property.name.clone());
+    cover.push(Block::Front {
+        title: d.property.name.clone(),
+        // A buyer's copy leaves the household out (D-42).
+        household: if edition == Edition::Handover {
+            String::new()
+        } else {
+            d.household_name.clone()
+        },
+        edition: edition.label().into(),
+        inside,
+    });
+    // The cover first, then the emergency page: one page turn away, and
+    // the cover says so in red.
+    let mut sections = vec![cover, emergency, about];
     sections.extend(body);
     Document {
         edition,

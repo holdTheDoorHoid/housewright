@@ -183,27 +183,7 @@ pub fn prepare(
         .collect();
     let mut doc = doc.clone();
     for s in &mut doc.sections {
-        let mut missing = 0;
-        for b in &mut s.blocks {
-            match b {
-                doc::Block::Photos { photos } | doc::Block::Emergency { photos, .. } => {
-                    let before = photos.len();
-                    photos.retain(|p| images.contains_key(&p.file));
-                    missing += before - photos.len();
-                }
-                doc::Block::Inventory { entries } => {
-                    for e in entries {
-                        if e.photo.as_ref().is_some_and(|f| !images.contains_key(f)) {
-                            e.photo = None;
-                            missing += 1;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        s.blocks
-            .retain(|b| !matches!(b, doc::Block::Photos { photos } if photos.is_empty()));
+        let missing = drop_missing(&mut s.blocks, images);
         // Say so where the photos would have been (CO-7), so a missing
         // photo is noticed rather than silently absent.
         if missing > 0 {
@@ -218,7 +198,7 @@ pub fn prepare(
         .filter_map(|f| images.get(&f).map(|b| (f, b.clone())))
         .collect();
     bundle::Bundle {
-        source: typeset::source(&doc, &text::date(printed), paper),
+        source: typeset::source(&doc, &printed_text(doc.edition, printed), paper),
         files,
         receipt: bundle::Receipt {
             property,
@@ -227,6 +207,43 @@ pub fn prepare(
             printed_on: printed,
             sections,
         },
+    }
+}
+
+/// Drop photos whose files are missing, in `blocks` and inside cards;
+/// returns how many were dropped.
+fn drop_missing(blocks: &mut Vec<doc::Block>, images: &BTreeMap<String, Vec<u8>>) -> usize {
+    let mut missing = 0;
+    for b in blocks.iter_mut() {
+        match b {
+            doc::Block::Photos { photos } | doc::Block::Emergency { photos, .. } => {
+                let before = photos.len();
+                photos.retain(|p| images.contains_key(&p.file));
+                missing += before - photos.len();
+            }
+            doc::Block::Inventory { entries } => {
+                for e in entries {
+                    if e.photo.as_ref().is_some_and(|f| !images.contains_key(f)) {
+                        e.photo = None;
+                        missing += 1;
+                    }
+                }
+            }
+            doc::Block::Card { blocks, .. } => missing += drop_missing(blocks, images),
+            _ => {}
+        }
+    }
+    blocks.retain(|b| !matches!(b, doc::Block::Photos { photos } if photos.is_empty()));
+    missing
+}
+
+/// The printed-on date as the footer shows it. A binder is meant to last a
+/// year or two, so it says the month ("November 2026"); an inventory or an
+/// inspection is a record of one day, so it keeps the full date.
+pub fn printed_text(edition: Edition, printed: jiff::civil::Date) -> String {
+    match edition {
+        Edition::Insurance | Edition::Inspection => text::date(printed),
+        _ => text::month(printed),
     }
 }
 

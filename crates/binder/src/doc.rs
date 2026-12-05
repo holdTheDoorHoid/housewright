@@ -230,6 +230,63 @@ pub enum Block {
         subtitle: String,
         lines: Vec<String>,
     },
+    /// The main volume's front cover: the home's name, who lives there,
+    /// the edition, and what is inside (section key and title; the key
+    /// only picks the icon and colour).
+    Front {
+        title: String,
+        household: String,
+        edition: String,
+        inside: Vec<(String, String)>,
+    },
+    /// A thing's card: its name, then its details, in a light border.
+    Card {
+        title: String,
+        blocks: Vec<Block>,
+    },
+    /// A tinted box with an icon: "Good to know" or "Safety".
+    Callout {
+        kind: CalloutKind,
+        title: String,
+        items: Vec<String>,
+    },
+    /// A label and a few ruled lines to write on by hand.
+    Lines {
+        label: String,
+        lines: u8,
+    },
+    /// The year-round schedule: groups (all year, each season, every few
+    /// years, when needed), each with months, each with jobs and how often.
+    Year {
+        groups: Vec<YearGroup>,
+    },
+    /// A job's log: a title, the most recent rows, then blank rows to
+    /// write in.
+    Log {
+        title: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        blank: u8,
+    },
+}
+
+/// The kinds of callout box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalloutKind {
+    GoodToKnow,
+    Safety,
+}
+
+/// One group of the year-round schedule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YearGroup {
+    pub title: String,
+    /// Which picture goes with it: `all`, `spring`, `summer`, `autumn`,
+    /// `winter`, `years`, `needed` or `once`. Never household text.
+    pub kind: String,
+    /// Month name ("" for none) and its jobs: (job, how often).
+    pub months: Vec<(String, Vec<(String, String)>)>,
 }
 
 /// One thing in the insurance inventory.
@@ -314,12 +371,56 @@ impl Block {
                 out.push(subtitle.clone());
                 out.extend(lines.iter().cloned());
             }
+            Block::Front {
+                title,
+                household,
+                edition,
+                inside,
+            } => {
+                out.push(title.clone());
+                out.push(household.clone());
+                out.push(edition.clone());
+                out.extend(inside.iter().map(|(_, t)| t.clone()));
+            }
+            Block::Card { title, blocks } => {
+                out.push(title.clone());
+                for b in blocks {
+                    b.texts(out);
+                }
+            }
+            Block::Callout { title, items, .. } => {
+                out.push(title.clone());
+                out.extend(items.iter().cloned());
+            }
+            Block::Lines { label, .. } => out.push(label.clone()),
+            Block::Year { groups } => {
+                for g in groups {
+                    out.push(g.title.clone());
+                    for (m, jobs) in &g.months {
+                        out.push(m.clone());
+                        pairs(out, jobs);
+                    }
+                }
+            }
+            Block::Log {
+                title,
+                columns,
+                rows,
+                ..
+            } => {
+                out.push(title.clone());
+                out.extend(columns.iter().cloned());
+                for r in rows {
+                    out.extend(r.iter().cloned());
+                }
+            }
         }
     }
 
     pub fn photos(&self) -> Vec<&Photo> {
         match self {
             Block::Photos { photos } | Block::Emergency { photos, .. } => photos.iter().collect(),
+            Block::Card { blocks, .. } => blocks.iter().flat_map(|b| b.photos()).collect(),
             _ => vec![],
         }
     }
@@ -330,6 +431,7 @@ impl Block {
             Block::Inventory { entries } => {
                 entries.iter().filter_map(|e| e.photo.clone()).collect()
             }
+            Block::Card { blocks, .. } => blocks.iter().flat_map(|b| b.files()).collect(),
             b => b.photos().into_iter().map(|p| p.file.clone()).collect(),
         }
     }

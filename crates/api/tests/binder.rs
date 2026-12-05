@@ -670,9 +670,10 @@ fn the_emergency_page_fits_on_one_page() {
         assert_eq!(r.pages, 1, "one page on A4 too");
         r.pdf
     });
-    // It is also page 1 of the full binder.
+    // In the full binder it comes straight after the cover.
     let full = build(&d, Edition::Full);
-    assert_eq!(full.main.sections[0], b.main.sections[0]);
+    assert_eq!(full.main.sections[0].key, "cover");
+    assert_eq!(full.main.sections[1], b.main.sections[0]);
 }
 
 #[test]
@@ -682,7 +683,8 @@ fn every_page_carries_its_print_date_and_section_page_number() {
     let r = render(&mut d, &b.main);
     assert!(r.pages > b.main.sections.len());
     for (i, p) in r.page_text.iter().enumerate() {
-        assert!(p.contains("Printed Nov 27, 2026"), "page {i} has no date");
+        // The month, not the day: the binder is made to last a year or two.
+        assert!(p.contains("Printed November 2026"), "page {i} has no date");
     }
     let all = r.page_text.join("\n");
     assert!(all.contains("Emergency 1"));
@@ -866,6 +868,138 @@ fn printing_records_what_changed_and_reprints_only_that() {
     // Switching the reminder on is the person's choice.
     let st = call(&mut d.api, "set_binder_reminder", json!({"on": true}));
     assert_eq!(st["reminder"]["active"], true);
+    assert_eq!(st["reminder"]["years"], 1);
+    // Every two years, if they prefer (D-87): the binder lasts a year or two.
+    let st = call(
+        &mut d.api,
+        "set_binder_reminder",
+        json!({"on": true, "years": 2}),
+    );
+    assert_eq!(st["reminder"]["years"], 2);
+    let t: Task = d
+        .api
+        .store()
+        .fetch(st["reminder"]["task_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        t.schedule,
+        housewright_core::schedule::Schedule::Fixed {
+            every: housewright_core::schedule::Interval::years(2),
+            anchor: None
+        }
+    );
+    assert!(
+        d.api
+            .call("set_binder_reminder", json!({"on": true, "years": 5}))
+            .is_err()
+    );
+}
+
+/// Four digits that read as a year (1900 to 2099).
+fn has_year(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(4).enumerate().any(|(i, w)| {
+        w.iter().all(u8::is_ascii_digit)
+            && (w.starts_with(b"19") || w.starts_with(b"20"))
+            && !b.get(i + 4).is_some_and(u8::is_ascii_digit)
+            && !(i > 0 && b[i - 1].is_ascii_digit())
+    })
+}
+
+#[test]
+fn the_calendar_is_year_round_with_no_year_in_it() {
+    // The owner's "evergreen" binder (D-370): printed once a year or two,
+    // so recurring jobs say how often and in which months, never a date.
+    let mut d = demo();
+    let b = build(&d, Edition::Full);
+    let cal = b
+        .main
+        .sections
+        .iter()
+        .find(|s| s.key == "calendar")
+        .unwrap();
+    let groups = cal
+        .blocks
+        .iter()
+        .find_map(|x| match x {
+            binder::doc::Block::Year { groups } => Some(groups.clone()),
+            _ => None,
+        })
+        .expect("a year-round schedule");
+    let mut jobs = 0;
+    for g in groups.iter().filter(|g| g.kind != "once") {
+        assert!(!has_year(&g.title), "{:?}", g.title);
+        for (m, list) in &g.months {
+            assert!(!has_year(m), "{m:?}");
+            for (job, how) in list {
+                jobs += 1;
+                assert!(!has_year(how), "{job}: {how:?}");
+            }
+        }
+    }
+    assert!(jobs > 10, "the demo plan is full: {jobs}");
+    let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("All year round")),
+        "{titles:?}"
+    );
+    assert!(titles.iter().any(|t| t.starts_with("Fall")), "{titles:?}");
+    // Nothing on the page is relative to the day it was printed.
+    let t = cal.texts().join("\n").to_lowercase();
+    for stale in ["overdue", "already due", "next 12 months", "years old"] {
+        assert!(!t.contains(stale), "{stale}");
+    }
+    // Each job has a line to write when it was last done.
+    let r = render(&mut d, &b.main.only(&["calendar".into()]));
+    let laid = r.page_text.join("\n");
+    assert!(laid.matches("Last done").count() >= jobs, "{laid}");
+    assert!(!has_year(&laid.replace("Printed November 2026", "")));
+    save("calendar.pdf", &r.pdf);
+}
+
+#[test]
+fn the_history_keeps_a_few_per_job_and_room_to_write() {
+    let d = demo();
+    let b = build(&d, Edition::Full);
+    let h = b.main.sections.iter().find(|s| s.key == "history").unwrap();
+    let logs: Vec<(&String, &Vec<Vec<String>>, u8)> = h
+        .blocks
+        .iter()
+        .filter_map(|x| match x {
+            binder::doc::Block::Log {
+                title, rows, blank, ..
+            } => Some((title, rows, *blank)),
+            _ => None,
+        })
+        .collect();
+    assert!(logs.len() > 2, "one log per job, then one for other work");
+    for (title, rows, blank) in &logs {
+        assert!(rows.len() <= 3, "{title}: {} rows", rows.len());
+        assert!(*blank >= 2, "{title}: write-in rows");
+    }
+    assert_eq!(logs.last().unwrap().0, "Other work");
+    // No relative ages anywhere in the binder.
+    let all = b.main.texts().join("\n");
+    for stale in ["years old", "overdue", "year old"] {
+        assert!(!all.contains(stale), "{stale}");
+    }
+    // Every thing has room for notes since printing.
+    let water = b
+        .main
+        .sections
+        .iter()
+        .find(|s| s.key == "things:plumbing")
+        .unwrap();
+    for x in &water.blocks {
+        if let binder::doc::Block::Card { blocks, title } = x {
+            assert!(
+                blocks
+                    .iter()
+                    .any(|y| matches!(y, binder::doc::Block::Lines { .. })),
+                "{title}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1019,17 +1153,19 @@ fn the_handover_edition_opens_with_the_systems_at_a_glance() {
     let b = build(&d, Edition::Handover);
     let shorts: Vec<&str> = b.main.sections.iter().map(|s| s.short.as_str()).collect();
     assert_eq!(
-        &shorts[..3],
-        &["Emergency", "About", "Glance"],
+        &shorts[..4],
+        &["Cover", "Emergency", "About", "Glance"],
         "{shorts:?}"
     );
     let src = binder::typeset::source(&b.main, "2026-11-27", Paper::Letter);
     assert!(src.contains("At a glance"));
-    // The water heater: put in 2017, 9 years old, its warranty over.
-    assert!(src.contains("\"2017\", \"9 years\""), "water heater row");
+    // The water heater: put in 2017, its warranty over. Years, never ages,
+    // so the page does not go stale.
+    assert!(src.contains("\"2017\", "), "water heater row");
+    assert!(!src.contains("9 years"), "no age");
     assert!(src.contains("Ended May 12, 2023"));
-    // The furnace: 2019, 7 years, and a warranty that passes to the buyer.
-    assert!(src.contains("\"2019\", \"7 years\""), "furnace row");
+    // The furnace: 2019, and a warranty that passes to the buyer.
+    assert!(src.contains("\"2019\", "), "furnace row");
     assert!(src.contains("Until Oct 3, 2029, passes to a new owner"));
     // A thing marked private never appears.
     assert!(!src.contains("Heirloom silver"));
