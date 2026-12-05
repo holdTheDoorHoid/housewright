@@ -16,6 +16,9 @@ async function firstRun(page: Page) {
 }
 
 async function openDeep(page: Page) {
+  // After a reload the app is still starting: wait for its tab bar before
+  // changing the route, or the start-up can land on a different screen.
+  await expect(page.getByRole('link', { name: 'More', exact: true })).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => (location.hash = '#/more'));
   await page.getByRole('link', { name: /Get to know your home/ }).click();
   await expect(page.getByRole('heading', { name: 'Get to know your home', level: 1 })).toBeVisible();
