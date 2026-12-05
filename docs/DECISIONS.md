@@ -3999,14 +3999,17 @@ marks silently.
 2026-12-04).** The first public test version comes before the owner sets
 up app stores, hosting or accounts.
 
-- *Web, on GitHub Pages.* The preview web app is published at
-  `https://holdthedoorhoid.github.io/housewright/` by a workflow run by hand
-  (`.github/workflows/preview-web.yml`). GitHub Pages cannot send the
-  response headers WE-3 asks for (`frame-ancestors`, `X-Frame-Options`,
-  `Cross-Origin-Opener-Policy`, `nosniff`, `Referrer-Policy`); the owner
-  accepts that for the preview, with the app's own frame guard instead
-  (it refuses to run inside another page, with a short note and a link to
-  its own address). To be revisited before the full launch.
+- *Web, on Cloudflare Pages.* The preview web app is published to the
+  Cloudflare Pages project `housewright-preview`
+  (`https://housewright-preview.pages.dev`) by a workflow run by hand on
+  `main` (`.github/workflows/preview-web.yml`), with WE-3's response
+  headers (`app/web-preview/_headers`). First planned for GitHub Pages; the
+  owner chose Cloudflare after the review of PR #54 found that every Pages
+  site of one GitHub account shares one origin, so the owner's other sites
+  could read a tester's stored household data and the web build's sync
+  keys. The Cloudflare token is kept only in the protected `preview-web`
+  environment (main only, the owner approves each run). The app's own
+  frame guard stays as a second line.
 - *Android, a sideloaded package.* A release APK signed with a separate
   preview key (not the store key), attached to a GitHub pre-release
   (tag `preview-N`, never `v*`). Testers must remove it and install the
@@ -4026,13 +4029,9 @@ GitHub issues. The Android preview's version is `0.1.0-preview.N` with
 version code N (`app/src-tauri/tauri.preview.conf.json`). Owner steps:
 `docs/PREVIEW-RELEASE.md`.
 
-Found while building (for the owner, with the WE-3 revisit): every
-GitHub Pages site of one account shares one web origin
-(`holdthedoorhoid.github.io`). A browser keeps a web app's data per
-origin, so the owner's other Pages sites could read the preview's stored
-household data if one of them ever ran hostile script. The preview's own
-address under a custom domain (or a separate account) removes this; until
-then, the README tells web testers the data is a test copy.
+The web notice adds two things only the web version has: reminders
+arrive only while the page is open, and Safari may delete a site's data
+after 7 days without a visit.
 
 ## Open questions for the owner
 

@@ -1,18 +1,30 @@
 # Publishing a preview
 
-The public preview (D-366): the web app on GitHub Pages and an Android
+The public preview (D-366): the web app on Cloudflare Pages and an Android
 package signed with the separate preview key, on a GitHub pre-release. It is
 local-only (no hosting); see the README's "Try the preview" for what testers
-are told. Nothing here needs a store, a hosting account or a GitHub secret.
+are told. Nothing here needs a store or a hosting account; the web part
+needs a free Cloudflare account and one Cloudflare token in a protected
+GitHub environment.
 
 ## Once, before the first preview
 
-1. GitHub › the repository › Settings › Pages › Build and deployment ›
-   Source: **GitHub Actions**.
-2. Settings › Environments › `github-pages` (created by step 1, or by the
-   first run) › Deployment branches and tags: **Selected**, add `main` only.
-   Then only a run from `main` can publish.
-3. On the computer that signs: the preview keystore is
+1. Cloudflare (free account): Workers & Pages › Create › Pages › **Direct
+   Upload**, project name `housewright-preview` (that gives
+   https://housewright-preview.pages.dev; if the name is taken, use another
+   and change `--project-name` and the addresses in
+   `.github/workflows/preview-web.yml` and the README). Upload any small
+   placeholder folder to create it.
+2. Cloudflare › My Profile › API Tokens › Create Token › Custom token:
+   permission **Account › Cloudflare Pages › Edit**, for your account only,
+   with an expiry date you will remember. Copy the token and your Account ID
+   (on the Workers & Pages overview).
+3. GitHub › the repository › Settings › Environments › New environment
+   `preview-web`: Required reviewers: yourself; Deployment branches and
+   tags: **Selected**, add `main` only. In that environment (not as
+   repository secrets) add the secrets `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID`.
+4. On the computer that signs: the preview keystore is
    `~/.housewright-preview/preview.keystore` (alias `housewright-preview`,
    password in `~/.housewright-preview/keystore-password.txt`). Keep a copy
    on a USB stick somewhere else. Never put either file, or the password, in
@@ -30,8 +42,9 @@ In `app/src-tauri/tauri.preview.conf.json` set `"version":
 ### 2. Publish the web app
 
 Actions › **Preview web app** › Run workflow › branch `main`. It tests,
-builds with `HW_PREVIEW=1`, checks the page says it is a preview, and
-deploys. Open https://holdthedoorhoid.github.io/housewright/ and check that
+builds with `HW_PREVIEW=1`, checks the page says it is a preview, adds the
+response headers, and waits for your approval of the `preview-web`
+environment before it deploys. Open https://housewright-preview.pages.dev and check that
 the "Preview" notice is at the top and that Sync and devices offers only
 your own server.
 
@@ -53,7 +66,8 @@ cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-r
 
 The `--config` file sets the preview version and builds the interface with
 `HW_PREVIEW=1`. Without the three `HW_ANDROID_*` variables the package
-comes out unsigned (`…-release-unsigned.apk`): stop and check them.
+comes out unsigned (`…-release-unsigned.apk`); with only some of them the
+build stops with an error.
 
 Check it before publishing (build tools from the Android SDK):
 
@@ -81,7 +95,7 @@ gh release create preview-N --prerelease \
   --title "Preview N (0.1.0-preview.N)" \
   --notes "An early test version: keep a backup file, and don't rely on it alone for safety checks such as smoke alarms. Install steps: see the README, Try the preview.
 
-Web: https://holdthedoorhoid.github.io/housewright/
+Web: https://housewright-preview.pages.dev
 APK SHA-256: <paste from sha256sum>
 Signing certificate SHA-256: 84:71:44:AE:BA:2B:35:A4:4B:11:02:1D:2C:E6:5A:FF:3B:8B:12:18:E1:44:4F:69:4F:71:E8:8E:C9:0E:B3:D6
 Report problems: https://github.com/holdTheDoorHoid/housewright/issues" \
@@ -93,8 +107,8 @@ package if you like; the keystore stays where it is.
 
 ## Before the full launch
 
-The preview is not the launch. Before it: the web app moves to its own
-address with the WE-3 headers (GO-LIVE, "Web app headers"); the Android app
+The preview is not the launch. Before it: the web app gets its final
+address (GO-LIVE, "Web app headers"); the Android app
 is signed by Play App Signing with an upload key, not the preview key; and
 testers are told to back up, remove the preview and restore into the store
 version.

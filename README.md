@@ -29,11 +29,11 @@ wrong, so:
 
 ### In a web browser
 
-Open **https://holdthedoorhoid.github.io/housewright/** in a recent Chrome,
+Open **https://housewright-preview.pages.dev** in a recent Chrome,
 Edge, Firefox or Safari. Your data stays in that browser on that computer,
-nowhere else. Treat it as a test copy: this address shares its browser storage
-with the other sites published from the same GitHub account, and clearing the
-browser's site data deletes it.
+nowhere else, and clearing the browser's site data deletes it: keep a backup
+file. In the web version, reminders arrive only while the page is open, and
+Safari may delete a site's data after 7 days without a visit.
 
 ### On an Android phone
 

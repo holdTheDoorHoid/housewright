@@ -504,13 +504,11 @@ rest are checks.
   browser with the developer console open and look for content-policy
   complaints (the policy was tightened by reading the code, not by a browser
   run).
-  *Preview exception (D-366, Owner, 2026-12-04):* the public preview is on
-  GitHub Pages (`https://holdthedoorhoid.github.io/housewright/`), which
-  cannot send these headers. The app's own frame guard stands in for
-  `frame-ancestors`/`X-Frame-Options`; the other three are simply missing,
-  and the origin is shared with the account's other Pages sites. Accepted
-  for the preview only: before the full launch, move the web app to its own
-  address with these headers (Q-76) and take the preview down or redirect it.
+  *Preview (D-366, Owner, 2026-12-04):* the public preview is on Cloudflare
+  Pages (`https://housewright-preview.pages.dev`), an address of its own,
+  sending these headers from `app/web-preview/_headers`. Check them there
+  with `curl -sI`. Before the full launch, move the web app to its final
+  address (Q-76) and take the preview down or redirect it.
 - [ ] **Sync server flags.** For a self-hosted server and for hosting: check
   `LimitNOFILE=65536` is in the service file; if a proxy is on another machine
   or container, `--trusted-proxy` names it (otherwise every limit sees only

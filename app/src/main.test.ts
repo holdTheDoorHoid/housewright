@@ -1,6 +1,6 @@
-// The web app refuses to run inside another page's frame (WE-3). GitHub
-// Pages cannot send frame-ancestors, so in the preview this is the only
-// guard (D-366).
+// The web app refuses to run inside another page's frame (WE-3). The
+// preview host also sends frame-ancestors; this guard is the second line
+// (D-366).
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mount = vi.fn(() => ({}));

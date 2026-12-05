@@ -7,6 +7,9 @@
   import { openExternal } from '../lib/links';
   import { REPORT_PROBLEM_URL } from '../lib/preview';
 
+  // Two things only the web version has (review of PR #54).
+  const web = currentBackend()?.kind === 'wasm';
+
   function report(e: MouseEvent) {
     // Inside the Android app the WebView does not open links itself.
     if (currentBackend()?.kind !== 'tauri') return;
@@ -20,6 +23,8 @@
     <strong>Preview:</strong> an early test version, and it may change. Keep a backup file (Settings, “Make a full
     backup”). Don’t rely on it alone for safety checks such as smoke alarms: the suggested intervals are not yet
     reviewed.
+    {#if web}In this web version, reminders arrive only while the page is open, and Safari may delete its data after
+      7 days without a visit.{/if}
     <a href={REPORT_PROBLEM_URL} target="_blank" rel="noopener noreferrer" onclick={report}>Report a problem</a>
   </p>
 </aside>

@@ -24,6 +24,13 @@ val releaseKeystore: String? = System.getenv("HW_ANDROID_KEYSTORE")?.takeIf { it
 val releaseKeystorePassword: String? = System.getenv("HW_ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
 val releaseKeyAlias: String? = System.getenv("HW_ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
 val signRelease = releaseKeystore != null && releaseKeystorePassword != null && releaseKeyAlias != null
+// Some but not all set (a missing password file, a typo) would quietly give
+// an unsigned package: stop instead (review of PR #54).
+if (!signRelease && (releaseKeystore != null || releaseKeystorePassword != null || releaseKeyAlias != null)) {
+    throw GradleException(
+        "Release signing needs all of HW_ANDROID_KEYSTORE, HW_ANDROID_KEYSTORE_PASSWORD and HW_ANDROID_KEY_ALIAS, or none of them"
+    )
+}
 
 android {
     compileSdk = 36
