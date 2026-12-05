@@ -2719,6 +2719,18 @@ own dependencies are unpinned.
 
 ### Known weaknesses and open questions
 
+- **The web preview keeps its data unencrypted in the browser** (D-366).
+  Like every web build, it stores the household and the device's sync keys
+  in the browser's storage for its address, readable by any script that
+  runs on that address. It is published on an address of its own,
+  `https://housewright-preview.pages.dev` (Cloudflare Pages), not on the
+  shared `holdthedoorhoid.github.io`, where the account's other Pages sites
+  could have read it (review of PR #54). Response headers come from
+  `app/web-preview/_headers` (WE-3); the app's frame guard
+  (`app/src/main.ts`, `lib/frame-guard.ts`) stays as a second line. The
+  deploy runs only on `main`, by hand, with the Cloudflare token kept in
+  the protected `preview-web` environment. Tests: `app/src/main.test.ts`,
+  `app/src/lib/frame-guard.test.ts`.
 - **Reminders to other apps disclose what they say** to the chosen
   service (D-345). The tokens are opened only in the bridge's memory
   while it sends; on every other device and the server they are sealed to

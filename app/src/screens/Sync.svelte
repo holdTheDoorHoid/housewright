@@ -21,6 +21,8 @@
   import { holdSecureScreen } from '../lib/secure-screen';
   import { onSyncStatus, syncNow, syncSettingsChanged } from '../lib/sync';
   import Hosting from './Hosting.svelte';
+  // Preview builds (D-366): no Housewright hosting yet; your own server stays.
+  import { PREVIEW } from '../lib/preview';
   import type { RecoveryKeyOut } from '../lib/api';
 
   const me = app.status?.me;
@@ -369,13 +371,17 @@
     </p>
     <p class="muted small">
       Everything is encrypted on this device before it is sent. The server stores only data it cannot read:
-      not your tasks, notes, photos or codes. Each device has its own key; there is never a password. (Housewright hosting has an e-mail sign-in, only to know who pays.)
+      not your tasks, notes, photos or codes. Each device has its own key; there is never a password.{#if !PREVIEW} (Housewright hosting has an e-mail sign-in, only to know who pays.){/if}
     </p>
     {#if !isOwner}
       <p class="muted">Ask the household's owner to set up sync and add this device.</p>
     {:else}
-      <p class="small">Three ways, all equally good: Housewright hosting, your own server, or this device only.</p>
-      <Hosting {isOwner} syncOn={false} {deviceName} onkey={hostingKey} />
+      {#if PREVIEW}
+        <p class="small">Two ways, both equally good: your own server, or this device only.</p>
+      {:else}
+        <p class="small">Three ways, all equally good: Housewright hosting, your own server, or this device only.</p>
+        <Hosting {isOwner} syncOn={false} {deviceName} onkey={hostingKey} />
+      {/if}
       <div class="card">
         <h2>Your own server</h2>
         <p class="muted small">
@@ -393,7 +399,7 @@
       </div>
       <div class="card">
         <h2>This device only</h2>
-        <p class="small">Nothing to set up: this is how the app works now. You can choose hosting or your own server at any time.</p>
+        <p class="small">Nothing to set up: this is how the app works now. You can choose {PREVIEW ? 'your own server' : 'hosting or your own server'} at any time.</p>
       </div>
     {/if}
   {:else if status.removed}
@@ -435,8 +441,10 @@
       <button onclick={now} disabled={busy}>Sync now</button>
     </div>
 
-    <Hosting {isOwner} syncOn={true} {deviceName} onkey={hostingKey} onsyncchanged={load} />
-    <p><a href="#/extras">Extras: reminders by e-mail, push or text, and AI label reading</a></p>
+    {#if !PREVIEW}
+      <Hosting {isOwner} syncOn={true} {deviceName} onkey={hostingKey} onsyncchanged={load} />
+      <p><a href="#/extras">Extras: reminders by e-mail, push or text, and AI label reading</a></p>
+    {/if}
 
     {#if !status.recovery_confirmed && isOwner}
       <div class="card">

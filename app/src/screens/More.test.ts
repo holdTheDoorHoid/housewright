@@ -34,4 +34,10 @@ describe('More: start small with features (P3)', () => {
     await waitFor(() => expect(screen.getByText('Problem reports')).toBeTruthy());
     expect(screen.queryByTestId('show-rentals')).toBeNull();
   });
+
+  it('offers hosting and extras in an ordinary build (hidden in a preview, D-366)', async () => {
+    useBackend(new FakeBackend({ properties: () => full(0), share_links: () => [], inspections: () => [] }));
+    render(More);
+    expect(await screen.findByText('Hosting and extras')).toBeTruthy();
+  });
 });

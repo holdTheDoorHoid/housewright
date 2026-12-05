@@ -52,6 +52,8 @@
   import Inspections from './screens/Inspections.svelte';
   import AlarmLog from './screens/AlarmLog.svelte';
   import Inspection from './screens/Inspection.svelte';
+  import PreviewNotice from './screens/PreviewNotice.svelte';
+  import { PREVIEW } from './lib/preview';
 
   let fatal = $state<{ text: string; locked: boolean; stopped?: boolean } | null>(null);
 
@@ -151,6 +153,7 @@
 
 {#if fatal}
   <main class="page">
+    {#if PREVIEW}<PreviewNotice />{/if}
     <h1>{fatal.locked ? 'Already open elsewhere' : fatal.stopped ? 'Housewright stopped' : 'Something went wrong'}</h1>
     <p role="alert">{fatal.text}</p>
     {#if fatal.stopped}
@@ -165,11 +168,12 @@
     {/if}
   </main>
 {:else if !app.status}
-  <main class="page"><p class="muted">Opening…</p></main>
+  <main class="page">{#if PREVIEW}<PreviewNotice />{/if}<p class="muted">Opening…</p></main>
 {:else if !app.status.initialized}
-  <main class="page"><FirstRun ondone={started} /></main>
+  <main class="page">{#if PREVIEW}<PreviewNotice />{/if}<FirstRun ondone={started} /></main>
 {:else}
   <main class="page">
+    {#if PREVIEW}<PreviewNotice />{/if}
     {#if app.route.name !== 'questions'}<PropertySwitcher />{/if}
     {#if choose}<ChooseProperty what={choose} links={app.route.name === 'home'} />
     {:else if app.route.name === 'today'}<Today />
@@ -184,7 +188,7 @@
     {:else if app.route.name === 'settings'}<Settings />
     {:else if app.route.name === 'import-history'}<ImportHistory />
     {:else if app.route.name === 'sync'}<Sync />
-    {:else if app.route.name === 'extras'}<Extras />
+    {:else if app.route.name === 'extras'}{#if PREVIEW}<More />{:else}<Extras />{/if}
     {:else if app.route.name === 'home-assistant'}<HomeAssistant />
     {:else if app.route.name === 'questions'}{#key app.route.redo}<Questions redo={app.route.redo} />{/key}
     {:else if app.route.name === 'plan'}<StartingPlan />

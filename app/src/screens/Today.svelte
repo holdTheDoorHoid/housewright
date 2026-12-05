@@ -6,6 +6,7 @@
   import SuggestionCard from './SuggestionCard.svelte';
   import Portfolio from './Portfolio.svelte';
   import Focus from './Focus.svelte';
+  import { PREVIEW } from '../lib/preview';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
@@ -45,7 +46,8 @@
   // Housewright hosting's calm banner (D-199): from what this device last
   // saw, no network; dismissed, the same words do not come back.
   let banner = $state<string | null>(null);
-  call('hosting_banner')
+  // Not in a preview build, which has no hosting (D-366).
+  if (!PREVIEW) call('hosting_banner')
     .then((b) => {
       let seen: string | null = null;
       try {

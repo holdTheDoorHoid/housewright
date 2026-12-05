@@ -1,0 +1,8 @@
+# Response headers for the web preview on Cloudflare Pages (D-366, WE-3).
+# Copied into dist-web by .github/workflows/preview-web.yml.
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

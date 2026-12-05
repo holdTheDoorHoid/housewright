@@ -474,7 +474,10 @@ rest are checks.
   from protected `v*` tags.
 - [ ] **Release builds (SH-11, SH-12).** Android: a release `signingConfig` in
   `gen/android/app/build.gradle.kts` reading a keystore kept outside the
-  repository. On the finished release package, `apkanalyzer manifest print`
+  repository. (Done for the preview, D-366: it reads `HW_ANDROID_KEYSTORE`,
+  `HW_ANDROID_KEYSTORE_PASSWORD` and `HW_ANDROID_KEY_ALIAS`, and builds
+  unsigned without them. For the store build use the Play upload key, not
+  the preview key.) On the finished release package, `apkanalyzer manifest print`
   must show no `android:debuggable`, `allowBackup` as you decided (Q-57 and the
   Android twin of it), and `taskAffinity=""`; `chrome://inspect` must not list
   the app's WebView. iOS: see `docs/IOS-RELEASE.md`. On both, a smoke test:
@@ -501,6 +504,11 @@ rest are checks.
   browser with the developer console open and look for content-policy
   complaints (the policy was tightened by reading the code, not by a browser
   run).
+  *Preview (D-366, Owner, 2026-12-04):* the public preview is on Cloudflare
+  Pages (`https://housewright-preview.pages.dev`), an address of its own,
+  sending these headers from `app/web-preview/_headers`. Check them there
+  with `curl -sI`. Before the full launch, move the web app to its final
+  address (Q-76) and take the preview down or redirect it.
 - [ ] **Sync server flags.** For a self-hosted server and for hosting: check
   `LimitNOFILE=65536` is in the service file; if a proxy is on another machine
   or container, `--trusted-proxy` names it (otherwise every limit sees only

@@ -3993,6 +3993,46 @@ marks silently.
   says so once in its log (the kind of error only) and tries again at the
   next sync.
 
+## Preview release (2026-12-04)
+
+**D-366 A public preview before the stores and hosting (Owner,
+2026-12-04).** The first public test version comes before the owner sets
+up app stores, hosting or accounts.
+
+- *Web, on Cloudflare Pages.* The preview web app is published to the
+  Cloudflare Pages project `housewright-preview`
+  (`https://housewright-preview.pages.dev`) by a workflow run by hand on
+  `main` (`.github/workflows/preview-web.yml`), with WE-3's response
+  headers (`app/web-preview/_headers`). First planned for GitHub Pages; the
+  owner chose Cloudflare after the review of PR #54 found that every Pages
+  site of one GitHub account shares one origin, so the owner's other sites
+  could read a tester's stored household data and the web build's sync
+  keys. The Cloudflare token is kept only in the protected `preview-web`
+  environment (main only, the owner approves each run). The app's own
+  frame guard stays as a second line.
+- *Android, a sideloaded package.* A release APK signed with a separate
+  preview key (not the store key), attached to a GitHub pre-release
+  (tag `preview-N`, never `v*`). Testers must remove it and install the
+  store version when that comes (the keys differ), after saving a backup
+  file and restoring it.
+- *Local only.* No hosted sync: paid hosting is hidden in preview builds
+  (the Hosting card, sign-up, plans and extras, and every link to them).
+  Self-hosters may still point sync at their own server.
+
+As built (Proposed): one build setting, `HW_PREVIEW=1` (or
+`VITE_PREVIEW=1`), read by the interface's build only; the Rust core is
+the same in every build. A preview build shows a small notice on every
+screen: an early test version that may change; keep a backup file; don't
+rely on it alone for safety checks such as smoke alarms (the template
+intervals are not yet reviewed); and a "Report a problem" link to the
+GitHub issues. The Android preview's version is `0.1.0-preview.N` with
+version code N (`app/src-tauri/tauri.preview.conf.json`). Owner steps:
+`docs/PREVIEW-RELEASE.md`.
+
+The web notice adds two things only the web version has: reminders
+arrive only while the page is open, and Safari may delete a site's data
+after 7 days without a visit.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store
