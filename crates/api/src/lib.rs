@@ -15,6 +15,7 @@ mod calendar;
 mod contractors;
 mod dto;
 mod history;
+mod home_details;
 mod hosting;
 mod insurance;
 mod intensity;
@@ -270,6 +271,11 @@ pub const COMMANDS: &[&str] = &[
     "report_stickers",
     "prepare_report_stickers",
     "remove_report_stickers",
+    "home_details",
+    "set_zip",
+    "set_my_name",
+    "set_household_name",
+    "set_time_zone",
 ];
 
 /// The bundled template library, parsed once.
@@ -547,6 +553,8 @@ impl Api {
             }
             "profile" => ok(self.profile()?),
             "onboard" => {
+                // Answers change the plan: the same people as set_zip (D-368).
+                self.need_writer()?;
                 let a: OnboardArgs = args(a)?;
                 let out = self.onboard(a)?;
                 self.apply_intensity_if_set()?;
@@ -597,6 +605,9 @@ impl Api {
                 self.store.put(&m)?;
                 ok(Self::member_dto(&m))
             }
+            other if home_details::HOME_DETAILS_COMMANDS.contains(&other) => self
+                .home_details_call(other, a)
+                .unwrap_or_else(|| Err(ApiError::invalid(format!("unknown command '{other}'")))),
             other => match self.plan_call(other, a.clone()) {
                 Some(r) => r,
                 None => match self.binder_call(other, a.clone()) {

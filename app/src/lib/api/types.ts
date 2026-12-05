@@ -1315,6 +1315,36 @@ export interface Commands {
   prepare_report_stickers: [{ link_id: string; item_ids: string[]; confirm_shared?: boolean }, ReportStickers];
   /** Take things off a link's stickers and send its page again (D-361). */
   remove_report_stickers: [{ link_id: string; item_ids: string[] }, ReportStickers];
+  /** What first run and the home questions set up, and who may change it (D-368). */
+  home_details: [None, HomeDetails];
+  /** Change only the ZIP code; empty clears it (and the climate). Owners and members. */
+  set_zip: [{ zip: string }, HomeDetails];
+  /** Change this person's own name. */
+  set_my_name: [{ name: string }, HomeDetails];
+  /** Owners only. */
+  set_household_name: [{ name: string }, HomeDetails];
+  /** The home's and the household's time zone. Owners only. */
+  set_time_zone: [{ time_zone: string }, HomeDetails];
+}
+
+/** Home details (D-368). */
+export interface HomeDetails {
+  property_id: string;
+  home_name: string;
+  zip: string | null;
+  climate: ClimateInfo | null;
+  my_name: string;
+  household_name: string;
+  time_zone: string;
+  household_time_zone: string;
+  profile: StoredProfile | null;
+  can: {
+    /** The ZIP code, the home's name and the answers. */
+    home: boolean;
+    /** The household's name and the time zone. */
+    household: boolean;
+    my_name: boolean;
+  };
 }
 
 export interface ReportSticker extends Sticker {
@@ -2243,6 +2273,11 @@ export const COMMANDS: Command[] = [
   'report_stickers',
   'prepare_report_stickers',
   'remove_report_stickers',
+  'home_details',
+  'set_zip',
+  'set_my_name',
+  'set_household_name',
+  'set_time_zone',
 ];
 
 // -- Housewright hosting (Phase 11) -------------------------------------------

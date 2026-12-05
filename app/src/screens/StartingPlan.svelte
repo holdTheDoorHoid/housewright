@@ -3,6 +3,7 @@
   import { takePlanNote } from '../lib/plan-note';
   import { errorText } from '../lib/actions';
   import { dueText, placeText } from '../lib/format';
+  import { climateLine } from '../lib/climate';
 
   const note = takePlanNote();
   let plan = $state<StartingPlan | null>(note?.plan ?? null);
@@ -15,14 +16,6 @@
       .then((p) => (plan = p))
       .catch((e) => (error = errorText(e)));
   });
-
-  function climateLine(p: StartingPlan): string | null {
-    const c = p.climate;
-    if (!c) return null;
-    if (!c.first_frost) return `Frost is rare at ${c.lookup.zip}, so frost jobs are left out.`;
-    const base = `Seasonal jobs follow ${c.lookup.zip}: first frost around ${c.first_frost}, last frost around ${c.last_frost}.`;
-    return c.freezes ? base : `${base} Hard freezes are not normal there, so pipe winterising is left out.`;
-  }
 </script>
 
 <section aria-labelledby="plan-h">
@@ -51,7 +44,7 @@
     <p class="card progress" data-testid="recorded">
       Your home, so far: <strong>{plan.things_recorded} {plan.things_recorded === 1 ? 'thing' : 'things'} recorded</strong>.
     </p>
-    {#if climateLine(plan)}<p class="muted small">{climateLine(plan)}</p>{/if}
+    {#if climateLine(plan.climate)}<p class="muted small">{climateLine(plan.climate)}</p>{/if}
 
     <h2>Switched on</h2>
     <ul class="stack list" aria-label="Switched on">

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { QUESTIONS, answered, clear, fromProfile, toSend } from './questions';
+import { QUESTIONS, answered, clear, fromProfile, summary, toSend } from './questions';
 import { CATEGORY_LABELS } from './labels';
 
 describe('home questions', () => {
@@ -49,5 +49,15 @@ describe('category labels', () => {
     const block = rust.slice(rust.indexOf('pub const CATEGORIES'), rust.indexOf('];', rust.indexOf('pub const CATEGORIES')));
     const pairs = Object.fromEntries([...block.matchAll(/\("([a-z_]+)", "([^"]+)"\)/g)].map((m) => [m[1], m[2]]));
     expect(pairs).toEqual(CATEGORY_LABELS);
+  });
+
+  it('summarise an answer in a short line for Home details (D-368)', () => {
+    const q = (id: string) => QUESTIONS.find((x) => x.id === id)!;
+    expect(summary(q('home_type'), { home_type: 'house' })).toBe('A house');
+    expect(summary(q('heating'), { heating: ['gas_furnace', 'heat_pump'] })).toBe('Gas furnace, heat pump');
+    expect(summary(q('people'), { people: { adults: 2, children: 1, pets: true } })).toBe('2 adults, 1 child, pets');
+    expect(summary(q('alarms'), { smoke_alarms: 'one', co_alarms: 'none' })).toBe('Smoke alarms: one · CO alarms: none');
+    expect(summary(q('features'), { features: { basement: true, garage: true, pool: false } })).toBe('Basement, garage');
+    expect(summary(q('water'), {})).toBeNull();
   });
 });

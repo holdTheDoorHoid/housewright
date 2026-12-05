@@ -375,10 +375,12 @@
 
   <h2>Your home</h2>
   <p class="muted small">
-    Answer the home questions again if something changed, or to fill in what you skipped. This only adds
-    things and suggestions; nothing you already have is changed or removed.
+    Change the ZIP code, names or time zone, or one answer about the house, in Home details. Or answer
+    all the home questions again. Answers only add things and suggestions; nothing you already have is
+    changed or removed.
   </p>
   <p class="row">
+    <a class="button" href="#/home-details">Home details</a>
     <a class="button" href="#/questions/redo">Redo the home questions</a>
     <a class="button" href="#/properties">Add another property</a>
   </p>
