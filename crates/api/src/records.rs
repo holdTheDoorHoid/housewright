@@ -981,7 +981,12 @@ impl Api {
         let room = match a.room_id.filter(|r| !r.is_empty()) {
             Some(r) => {
                 let r: RoomId = parse_id(&r, "room")?;
-                let _: Room = self.store.fetch(&r.to_string())?;
+                let room: Room = self.store.fetch(&r.to_string())?;
+                // The room must be in the fact's own home.
+                let home = existing.as_ref().map(|f| f.property).unwrap_or(p.id);
+                if room.property != home {
+                    return Err(ApiError::invalid("that room is in another home"));
+                }
                 Some(r)
             }
             None => None,

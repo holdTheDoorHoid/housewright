@@ -407,15 +407,14 @@ pub const CATALOGUE: &[Question] = &[
         "The big oak at the end of the drive",
         When::Always,
     ),
-    contact(
+    // Who holds a key is a sealed fact, not a contractor: contractors print
+    // in the main volume, and "who has a key" is a way into the house.
+    secret(
         "spare_key_holder",
         "emergency",
-        "Has a spare key",
-        "Who has a spare key?",
-        "Pat Lee next door",
-        false,
-        &["spare key"],
-        When::Always,
+        "Spare key",
+        "Who has a spare key? How do you reach them?",
+        "Pat Lee next door, 215-555-0100",
     ),
     secret(
         "hidden_key",
@@ -1120,6 +1119,24 @@ pub fn fact_sensitivity(q: &Question) -> Sensitivity {
     facts::default_sensitivity(q.group, q.label)
 }
 
+/// Whether an answer to this question is always kept for the sealed volume,
+/// whatever the "Private" tick says: the catalogue's secrets (a hidden key,
+/// the alarm code, what is tucked away) and any fact whose group or label is
+/// sensitive (the Wi-Fi password). Account numbers are sealed separately.
+pub fn always_sealed(q: &Question) -> bool {
+    match q.kind {
+        Kind::Fact | Kind::Facts => fact_sensitivity(q) == Sensitivity::Sensitive,
+        Kind::Quirk => q.sensitive,
+        Kind::Account | Kind::Contact => false,
+    }
+}
+
+/// Whether the words of an answer sound private (a code, a combination, a
+/// password, a hiding place): the same check as notes and the facts sheet.
+pub fn sounds_private(text: &str) -> bool {
+    facts::default_sensitivity("other", text) == Sensitivity::Sensitive
+}
+
 /// Whether a fact answers this fact, facts or account question.
 pub fn fact_answers(q: &Question, f: &Fact) -> bool {
     f.key.as_deref() == Some(q.key)
@@ -1235,6 +1252,26 @@ mod tests {
 
     #[test]
     fn secrets_are_sensitive_and_quirk_labels_are_not() {
+        for k in [
+            "hidden_key",
+            "alarm_code",
+            "wifi",
+            "quirk_tucked_away",
+            "spare_key_holder",
+        ] {
+            assert!(always_sealed(find(k).unwrap()), "{k} always sealed");
+        }
+        for k in [
+            "water_main",
+            "quirk_switch",
+            "electric_provider",
+            "contact_plumber",
+        ] {
+            assert!(!always_sealed(find(k).unwrap()), "{k} may be printed");
+        }
+        assert!(sounds_private("safe combination 12-34"));
+        assert!(sounds_private("The key is under the mat"));
+        assert!(!sounds_private("Basement, front wall"));
         for k in ["hidden_key", "alarm_code", "wifi", "quirk_tucked_away"] {
             assert!(
                 find(k).unwrap().sensitive

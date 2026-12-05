@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use housewright_core::deep::{self, Kind, Question, Traits};
 use housewright_core::ids::*;
+use housewright_core::landlord::clean_text;
 use housewright_core::model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +28,20 @@ pub(crate) const DEEP_COMMANDS: &[&str] = &["deep_questions", "deep_answer"];
 
 /// Longest answer accepted; a sentence or two is what is asked for.
 const ANSWER_MAX: usize = 2000;
+/// Longest account number, phone number and "what for" accepted.
+const ACCOUNT_MAX: usize = 80;
+const PHONE_MAX: usize = 40;
+const NOTES_MAX: usize = 500;
+
+/// Trims and cleans one typed field (bidi and invisible characters out, as
+/// on Home details), refusing it when it is too long rather than cutting it.
+fn field(s: Option<&str>, max: usize, what: &str) -> Result<Option<String>, ApiError> {
+    let Some(s) = s else { return Ok(None) };
+    if s.chars().count() > max {
+        return Err(ApiError::invalid(format!("{what} is too long")));
+    }
+    Ok(Some(clean_text(s, max, false).trim().to_string()))
+}
 
 #[derive(Serialize)]
 pub struct DeepOut {
@@ -56,6 +71,12 @@ pub struct DeepSectionOut {
 pub struct DeepQuestionOut {
     #[serde(flatten)]
     pub q: Question,
+    /// Answers are kept for the sealed volume whatever "Private" says
+    /// (a hidden key, the alarm code, the Wi-Fi password).
+    pub always_sealed: bool,
+    /// What "Private" starts as for a new answer: what the core applies
+    /// when the person leaves it alone.
+    pub private_default: bool,
     pub answered: bool,
     /// Fact and account questions: the saved fact (its value hidden when
     /// sensitive, as on the facts sheet).
@@ -192,6 +213,14 @@ impl Api {
             for q in applicable.iter().filter(|q| q.section == *key) {
                 let mut out = DeepQuestionOut {
                     q: (*q).clone(),
+                    always_sealed: deep::always_sealed(q),
+                    private_default: match q.kind {
+                        Kind::Fact | Kind::Facts => {
+                            deep::fact_sensitivity(q) == Sensitivity::Sensitive
+                        }
+                        Kind::Quirk => q.sensitive,
+                        Kind::Account | Kind::Contact => false,
+                    },
                     answered: false,
                     fact: None,
                     account: None,
@@ -301,20 +330,36 @@ impl Api {
         let q = deep::find(&a.key)
             .ok_or_else(|| ApiError::invalid(format!("no question '{}'", a.key)))?;
         let p = self.focus_property()?;
-        let value = a.value.as_deref().map(str::trim).map(str::to_string);
-        if value
-            .as_deref()
-            .is_some_and(|v| v.chars().count() > ANSWER_MAX)
-        {
-            return Err(ApiError::invalid("that answer is too long".to_string()));
-        }
+        // Quirks and room-by-room answers may run to a few lines.
+        let value = match a.value.as_deref() {
+            Some(v) if v.chars().count() > ANSWER_MAX => {
+                return Err(ApiError::invalid("that answer is too long".to_string()));
+            }
+            Some(v) => Some(clean_text(v, ANSWER_MAX, true).trim().to_string()),
+            None => None,
+        };
+        let account = field(a.account.as_deref(), ACCOUNT_MAX, "that account number")?;
+        let phone = field(a.phone.as_deref(), PHONE_MAX, "that phone number")?;
+        let notes = field(a.notes.as_deref(), NOTES_MAX, "\"what for\"")?;
+        let always = deep::always_sealed(q);
         let facts: Vec<Fact> = self
             .store
             .list::<Fact>()?
             .into_iter()
             .filter(|f| f.property == p.id)
             .collect();
-        let sensitive_for = |existing: Option<&Fact>| -> Option<bool> {
+        // The sealed-volume setting a fact answer is saved with. Secrets are
+        // always sealed (an un-ticked box is ignored); otherwise un-ticking
+        // is honoured only when the words do not sound private, so "safe
+        // combination 12-34" is never printed in the main volume.
+        let sensitive_for = |existing: Option<&Fact>, value: Option<&str>| -> Option<bool> {
+            let words = value
+                .filter(|v| !v.is_empty())
+                .or(existing.map(|f| f.value.as_str()))
+                .is_some_and(deep::sounds_private);
+            if always || a.sensitive == Some(true) || words {
+                return Some(true);
+            }
             match (a.sensitive, existing) {
                 (Some(s), _) => Some(s),
                 // An existing answer keeps its own setting.
@@ -336,7 +381,7 @@ impl Api {
                             .map(|f| f.label.clone())
                             .unwrap_or_else(|| q.label.to_string()),
                         value: value.clone().filter(|v| !v.is_empty()),
-                        sensitive: sensitive_for(existing),
+                        sensitive: sensitive_for(existing, value.as_deref()),
                         key: Some(q.key.to_string()),
                         room_id: existing.and_then(|f| f.room.map(|r| r.to_string())),
                         pin_id: None,
@@ -345,11 +390,7 @@ impl Api {
                     return Err(ApiError::invalid("write the answer".to_string()));
                 }
                 if q.kind == Kind::Account
-                    && let Some(n) = a
-                        .account
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
+                    && let Some(n) = account.as_deref().filter(|n| !n.is_empty())
                 {
                     let k = deep::account_key(q.key);
                     let existing = facts.iter().find(|f| f.key.as_deref() == Some(&k));
@@ -385,11 +426,15 @@ impl Api {
                 };
                 let room = a.room_id.clone().filter(|r| !r.is_empty());
                 let room_name = match &room {
-                    Some(r) => Some(
-                        self.store
-                            .fetch::<Room>(&parse_id::<RoomId>(r, "room")?.to_string())?
-                            .name,
-                    ),
+                    Some(r) => {
+                        let r: Room = self
+                            .store
+                            .fetch(&parse_id::<RoomId>(r, "room")?.to_string())?;
+                        if r.property != p.id {
+                            return Err(ApiError::invalid("that room is in another home"));
+                        }
+                        Some(r.name)
+                    }
                     None => None,
                 };
                 let label = match &room_name {
@@ -399,12 +444,13 @@ impl Api {
                 if existing.is_none() && value.as_deref().unwrap_or("").is_empty() {
                     return Err(ApiError::invalid("write the answer".to_string()));
                 }
+                let sensitive = sensitive_for(existing, value.as_deref());
                 self.save_fact(SaveFactArgs {
                     id: existing.map(|f| f.id.to_string()),
                     group: q.group.to_string(),
                     label,
                     value: value.filter(|v| !v.is_empty()),
-                    sensitive: sensitive_for(existing),
+                    sensitive,
                     key: Some(q.key.to_string()),
                     room_id: Some(room.unwrap_or_default()),
                     pin_id: None,
@@ -445,10 +491,13 @@ impl Api {
                 self.add_note(AddNoteArgs {
                     about_kind,
                     about_id,
+                    // A secret question, a tick, or words that sound private
+                    // (a hiding place, a code) seal it; un-ticking cannot
+                    // print any of those in the main volume.
+                    sensitive: Some(
+                        always || a.sensitive == Some(true) || deep::sounds_private(&text),
+                    ),
                     text: deep::quirk_text(q, &text),
-                    // Ticked or the question's default; otherwise the words
-                    // decide (a hiding place or a code is sealed).
-                    sensitive: a.sensitive.or(q.sensitive.then_some(true)),
                 })?;
                 Ok(())
             }
@@ -461,10 +510,11 @@ impl Api {
                     id: None,
                     name,
                     trades: vec![q.label.to_string()],
-                    phone: a.phone,
+                    phone: phone.filter(|p| !p.is_empty()),
                     email: None,
-                    notes: a.notes,
-                    notes_private: a.sensitive.unwrap_or(false),
+                    notes_private: a.sensitive == Some(true)
+                        || notes.as_deref().is_some_and(deep::sounds_private),
+                    notes: notes.filter(|n| !n.is_empty()),
                     emergency: q.emergency,
                     company: None,
                     website: None,

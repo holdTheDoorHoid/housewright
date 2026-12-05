@@ -245,16 +245,182 @@ fn private_can_be_ticked_and_unticked() {
         json!({"key": "quirk_switch", "value": "Garage switch runs the basement outlet", "sensitive": true}),
     );
     assert_eq!(question(&d, "quirk_switch")["notes"][0]["sensitive"], true);
-    // Unticked: the "tucked away" default can be lifted.
+    // Unticked: an ordinary quirk whose words are ordinary is printed.
     let d = call(
         &mut a,
         "deep_answer",
-        json!({"key": "quirk_tucked_away", "value": "Spare fuses in the top drawer", "sensitive": false}),
+        json!({"key": "quirk_sticky_door", "value": "Back door sticks in damp weather", "sensitive": false}),
     );
     assert_eq!(
-        question(&d, "quirk_tucked_away")["notes"][0]["sensitive"],
+        question(&d, "quirk_sticky_door")["notes"][0]["sensitive"],
         false
     );
+    // Unticked fact with ordinary words is printed too.
+    let d = call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "water_main", "value": "Basement, front wall", "sensitive": false}),
+    );
+    assert_eq!(question(&d, "water_main")["fact"]["sensitive"], false);
+}
+
+#[test]
+fn secrets_stay_sealed_when_private_is_unticked() {
+    let mut a = setup();
+    let d = call(&mut a, "deep_questions", Value::Null);
+    for k in [
+        "alarm_code",
+        "wifi",
+        "quirk_tucked_away",
+        "spare_key_holder",
+    ] {
+        assert_eq!(question(&d, k)["always_sealed"], true, "{k}");
+        assert_eq!(question(&d, k)["private_default"], true, "{k}");
+    }
+    assert_eq!(question(&d, "water_main")["always_sealed"], false);
+    assert_eq!(question(&d, "water_main")["private_default"], false);
+
+    for (k, v) in [
+        ("alarm_code", "safe combination 12-34"),
+        ("wifi", "HomeNet / hunter22"),
+        ("quirk_tucked_away", "Deed in the blue box"),
+    ] {
+        call(
+            &mut a,
+            "deep_answer",
+            json!({"key": k, "value": v, "sensitive": false}),
+        );
+    }
+    let d = call(&mut a, "deep_questions", Value::Null);
+    assert_eq!(question(&d, "alarm_code")["fact"]["sensitive"], true);
+    assert_eq!(question(&d, "wifi")["fact"]["sensitive"], true);
+    assert_eq!(
+        question(&d, "quirk_tucked_away")["notes"][0]["sensitive"],
+        true
+    );
+    // Un-ticking an existing secret afterwards changes nothing either.
+    call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "alarm_code", "sensitive": false}),
+    );
+    let data = binder::gather(a.store(), None, a.store().now()).unwrap();
+    let b = binder::build(&data, Edition::Full, Options::for_edition(Edition::Full));
+    let main = all_texts(&b.main);
+    for secret in ["12-34", "hunter22", "Deed in the blue box"] {
+        assert!(!main.contains(secret), "{secret} in the main volume");
+    }
+}
+
+#[test]
+fn private_sounding_words_are_sealed_even_when_unticked() {
+    let mut a = setup();
+    call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "water_main", "value": "Behind the safe, combination 12-34", "sensitive": false}),
+    );
+    call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "quirk_switch", "value": "The spare key is taped behind the switch plate", "sensitive": false}),
+    );
+    let d = call(&mut a, "deep_questions", Value::Null);
+    assert_eq!(question(&d, "water_main")["fact"]["sensitive"], true);
+    assert_eq!(question(&d, "quirk_switch")["notes"][0]["sensitive"], true);
+    let data = binder::gather(a.store(), None, a.store().now()).unwrap();
+    let b = binder::build(&data, Edition::Full, Options::for_edition(Edition::Full));
+    let main = all_texts(&b.main);
+    assert!(!main.contains("12-34"), "{main}");
+    assert!(!main.contains("taped behind"), "{main}");
+}
+
+#[test]
+fn the_spare_key_holder_is_sealed_not_a_contractor() {
+    let mut a = setup();
+    call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "spare_key_holder", "value": "Pat Lee next door, 215-555-0199"}),
+    );
+    assert!(a.store().list::<Contractor>().unwrap().is_empty());
+    let data = binder::gather(a.store(), None, a.store().now()).unwrap();
+    let b = binder::build(&data, Edition::Full, Options::for_edition(Edition::Full));
+    let main = all_texts(&b.main);
+    assert!(
+        !main.contains("Pat Lee"),
+        "spare key holder in the main volume: {main}"
+    );
+    let sealed = all_texts(&b.sealed.expect("sealed volume"));
+    assert!(
+        sealed.contains("Pat Lee next door, 215-555-0199"),
+        "{sealed}"
+    );
+}
+
+#[test]
+fn typed_fields_are_cleaned_and_limited() {
+    let mut a = setup();
+    // Bidi and invisible characters are stripped.
+    let d = call(
+        &mut a,
+        "deep_answer",
+        json!({"key": "water_main", "value": "Base\u{202E}ment\u{200B} wall"}),
+    );
+    assert_eq!(question(&d, "water_main")["fact"]["value"], "Basement wall");
+    // Account, phone and "what for" have their own limits.
+    let long = "9".repeat(200);
+    assert!(
+        a.call(
+            "deep_answer",
+            json!({"key": "electric_provider", "value": "PECO", "account": long})
+        )
+        .is_err()
+    );
+    assert!(
+        a.call(
+            "deep_answer",
+            json!({"key": "contact_plumber", "value": "Joe", "phone": long})
+        )
+        .is_err()
+    );
+    assert!(
+        a.call(
+            "deep_answer",
+            json!({"key": "contact_plumber", "value": "Joe", "notes": "x".repeat(600)})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_room_must_be_in_this_home() {
+    let mut a = setup();
+    // A room that belongs to some other home.
+    let room = RoomId::new();
+    a.store_mut()
+        .put(&Room {
+            id: room,
+            property: PropertyId::new(),
+            floor: None,
+            name: "Loft".into(),
+            outline: None,
+        })
+        .unwrap();
+    let e = a
+        .call(
+            "deep_answer",
+            json!({"key": "paint_colours", "value": "White", "room_id": room.to_string()}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("another home"), "{e}");
+    let e = a
+        .call(
+            "save_fact",
+            json!({"group": "sizes", "label": "x", "value": "y", "room_id": room.to_string()}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("another home"), "{e}");
 }
 
 #[test]
@@ -273,11 +439,21 @@ fn only_owners_and_members_answer() {
     assert!(a.store().list::<Fact>().unwrap().is_empty());
 
     become_new(&mut a, Role::Member);
-    call(
+    let d = call(
         &mut a,
         "deep_answer",
-        json!({"key": "water_main", "value": "Basement"}),
+        json!({"key": "quirk_switch", "value": "Garage switch runs the basement"}),
     );
+    let note = question(&d, "quirk_switch")["notes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A limited member cannot remove an answer either.
+    become_new(&mut a, Role::Limited);
+    let e = a.call("delete_note", json!({"id": note})).unwrap_err();
+    assert!(e.message.contains("owner or a member"), "{e}");
+    become_new(&mut a, Role::Member);
+    call(&mut a, "delete_note", json!({"id": note}));
 }
 
 #[test]

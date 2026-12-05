@@ -1343,8 +1343,12 @@ export interface DeepQuestion {
   label: string;
   question: string;
   example: string;
-  /** Kept for the sealed volume unless the person unticks Private. */
+  /** The catalogue's own choice; see `private_default` for the tick. */
   sensitive: boolean;
+  /** Always kept for the sealed volume: Private cannot be unticked. */
+  always_sealed: boolean;
+  /** What Private starts as for a new answer (what the core applies). */
+  private_default: boolean;
   emergency: boolean;
   answered: boolean;
   fact: FactInfo | null;

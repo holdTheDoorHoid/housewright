@@ -40,7 +40,7 @@
     whatFor = '';
     room = '';
     about = 'property';
-    priv = question ? (question.fact?.sensitive ?? question.sensitive) : false;
+    priv = question ? question.always_sealed || (question.fact?.sensitive ?? question.private_default) : false;
   }
 
   call('deep_questions')
@@ -101,7 +101,7 @@
       }
       // Private is sent only when the person changed it; otherwise the
       // question's default and the answer's own words decide.
-      if (q.kind !== 'account' && q.kind !== 'contact' && priv !== (q.fact?.sensitive ?? q.sensitive)) {
+      if (q.kind !== 'account' && q.kind !== 'contact' && !q.always_sealed && priv !== (q.fact?.sensitive ?? q.private_default)) {
         args.sensitive = priv;
       }
       const before = q.notes.length;
@@ -275,13 +275,19 @@
           <label for="deep-value">{many ? 'Your answer' : q.label}</label>
           <textarea id="deep-value" bind:value placeholder={q.example} rows="2"></textarea>
         {/if}
-        {#if q.kind !== 'account'}
+        {#if q.always_sealed}
+          <label class="check">
+            <input type="checkbox" checked disabled />
+            Always kept in the sealed volume
+          </label>
+        {:else if q.kind !== 'account'}
           <label class="check">
             <input type="checkbox" bind:checked={priv} />
             {q.kind === 'contact'
               ? 'Private: print “what for” only in the sealed volume'
               : 'Private: print it only in the sealed volume'}
           </label>
+          <p class="muted small">Codes, combinations, passwords and hiding places are always kept sealed.</p>
         {/if}
         <button type="submit" disabled={busy || (!value.trim() && !(q.kind === 'account' && account.trim()))}>
           {many && q.answered ? 'Add another' : 'Save'}

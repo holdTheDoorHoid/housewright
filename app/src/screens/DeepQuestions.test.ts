@@ -14,6 +14,8 @@ function question(over: Partial<DeepQuestion>): DeepQuestion {
     question: 'Where is your water main shutoff?',
     example: 'Basement, front wall',
     sensitive: false,
+    always_sealed: false,
+    private_default: false,
     emergency: false,
     answered: false,
     fact: null,
@@ -154,5 +156,44 @@ describe('Get to know your home (D-369)', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByText(/Recorded: Basement/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('a secret shows Private ticked and fixed, and never sends sensitive:false', async () => {
+    const qs = [
+      question({
+        key: 'alarm_code',
+        label: 'Alarm code',
+        question: 'If there is a house alarm, what turns it off?',
+        sensitive: true,
+        always_sealed: true,
+        private_default: true,
+      }),
+    ];
+    const fake = new FakeBackend({ deep_questions: () => data(qs), deep_answer: () => data(qs) });
+    useBackend(fake);
+    render(DeepQuestions, { section: 'emergency' });
+    await screen.findByRole('heading', { name: /house alarm/ });
+    const box = screen.getByRole('checkbox', { name: 'Always kept in the sealed volume' }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('Alarm code'), { target: { value: '4417' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fake.calls.some((c) => c.cmd === 'deep_answer')).toBe(true));
+    expect(fake.calls.find((c) => c.cmd === 'deep_answer')!.args).toEqual({ key: 'alarm_code', value: '4417' });
+  });
+
+  it('Private starts as the core will apply it (Wi-Fi starts ticked)', async () => {
+    const qs = [
+      question({
+        key: 'wifi',
+        label: 'Wi-Fi network and password',
+        question: 'What is the Wi-Fi network and password?',
+        private_default: true,
+      }),
+    ];
+    useBackend(new FakeBackend({ deep_questions: () => data(qs) }));
+    render(DeepQuestions, { section: 'emergency' });
+    await screen.findByRole('heading', { name: /Wi-Fi/ });
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
   });
 });

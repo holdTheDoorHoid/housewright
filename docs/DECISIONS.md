@@ -4102,11 +4102,14 @@ detection as the facts sheet's suggested prompts).
   "Who to call" (plumber, electrician, heating and a helpful neighbor also
   on the emergency page). A skipped question is simply unanswered, and this
   device remembers the skip so it is not offered first again.
-- *Private things stay sealed (D-41).* Hidden keys, the alarm code, the
-  Wi-Fi password, account numbers and "something important tucked away"
-  are kept for the sealed volume by default; other answers are sealed when
-  their words sound private, as on the facts sheet and Quirks; a "Private"
-  tick changes either way.
+- *Private things stay sealed (D-41).* Hidden keys, who holds a spare key
+  (a sealed fact, never a contractor, since contractors print in the main
+  volume), the alarm code, the Wi-Fi password, account numbers and
+  "something important tucked away" are always kept for the sealed volume:
+  the "Private" box shows ticked and cannot be unticked, and the core
+  ignores an attempt to. Other answers may be unticked, but the core still
+  seals any whose words sound like a code, combination, password or hiding
+  place, as on the facts sheet and Quirks.
 - *Asked calmly (P3).* Once first run is done, Today shows one card, "Fill
   in your house binder, a few questions at a time", with Start and Not now,
   until about half is answered. Not now hides it for 30 days on that
