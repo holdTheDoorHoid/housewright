@@ -3950,7 +3950,48 @@ paired before is not offered for new channels, but it goes on sending the
 ones it has: the bridge does not check its own mark, which would protect
 nothing (a disguised phone runs whatever code its owner likes) and would
 stop working channels. Channels already sealed to a disguised phone are
-not found or undone.
+not found or undone. (Refined by D-365: marks can be taken away, and a
+device counts as the bridge by the latest marks, not by any version.)
+
+**D-365 An owner can take a bridge mark away (Proposed; review of PR #52,
+LOW 1 and LOW 2).** Refines D-364. Under D-364 a mark, once given, lasted
+as long as the device: a mistaken mark, or one an owner gave and was then
+demoted (a member's tablet whose member record that owner set to Home
+Assistant), kept the device offered to everyone. And owners' devices gave
+marks silently.
+
+- *Marks are stated, not accumulated.* A roster version may say
+  `bridge_marks: true`: it states every mark, so a device it does not mark
+  is not the bridge. Every device that knows this writes it in every
+  version it signs, carrying the current marks over (`state_marks`). An
+  older device's version, without it, can only add a mark for a device no
+  earlier version marked (which is all a D-364 device ever does); it can
+  neither drop a mark nor bring back one an owner took away. The marks are
+  read version by version (`bridge_marks`): the latest stating version,
+  plus such additions after it. Signed by an owner like every version;
+  older devices and servers ignore the field.
+- *The owner sees and decides.* The device list (Sync and devices) shows
+  "Home Assistant bridge" only on a marked device, and to owners a "Not
+  our bridge" button on it, with a plain warning: it is no longer offered,
+  the reminders set up to be sent by it stop and must be set up again, and
+  if it never was the bridge the tokens or links entered for it should be
+  changed at those apps (it could read them). A device marked once and
+  then unmarked, or whose member says Home Assistant, offers owners "This
+  is our bridge". Members see neither.
+- *Taken away stays away.* An owner's device never marks on its own a
+  device whose mark an owner took away, even when an owner writes its
+  member's kind again; only "This is our bridge" marks it again.
+- *What stops.* The app no longer offers it, and the core seals nothing to
+  it. A bridge whose own mark was taken away sends nothing and writes on
+  each of its channels: "Not sent: an owner said this device is not the
+  household's Home Assistant bridge. Choose the bridge and enter the
+  details again." The app says the same on such a channel ("… is no longer
+  this household's Home Assistant bridge, so these are not sent") and
+  turns off Send a test. A bridge never marked (paired before D-364, no
+  owner synced since) still sends as before.
+- *Not silent.* An owner's device that cannot publish a mark it should
+  says so once in its log (the kind of error only) and tries again at the
+  next sync.
 
 ## Open questions for the owner
 

@@ -160,6 +160,11 @@ pub struct DeviceInfo {
     pub this_device: bool,
     pub added_ms: Option<u64>,
     pub last_seen_ms: Option<u64>,
+    /// An owner marked it, in the signed roster, as the household's Home
+    /// Assistant bridge (D-364).
+    pub bridge: bool,
+    /// It was marked, and an owner took the mark away (D-365).
+    pub bridge_revoked: bool,
 }
 
 /// The client. Holds the transport and anything that lives only in memory
@@ -468,6 +473,7 @@ impl SyncClient {
             made_ms: now_ms(store),
             history_batches: 0,
             history_head: String::new(),
+            bridge_marks: false,
         };
         // The household's history so far, sealed now as the founding
         // device's first batches; the genesis roster commits to how many
@@ -2120,6 +2126,7 @@ impl SyncClient {
             }
         }
         let latest = st.latest();
+        let marks = housewright_crypto::roster::bridge_marks(&st.bodies);
         let mut out = Vec::new();
         for e in &latest.devices {
             if e.role == DeviceRole::Recovery {
@@ -2138,6 +2145,8 @@ impl SyncClient {
                 this_device: e.device.id == st.config.device,
                 added_ms: s.map(|d| d.added_ms),
                 last_seen_ms: s.and_then(|d| d.last_seen_ms),
+                bridge: marks.is_bridge(e.device.id),
+                bridge_revoked: marks.revoked(e.device.id),
             });
         }
         Ok(out)
@@ -2222,10 +2231,52 @@ impl SyncClient {
     }
 
     /// Mark household devices as the Home Assistant bridge in a new roster
-    /// version (an owner's action, D-364): for a bridge paired before the
-    /// roster could say so. Only members' devices still in the household
-    /// and not yet marked are marked; returns whether a version was sent.
+    /// version (an owner's device, on its own, D-364): for a bridge paired
+    /// before the roster could say so. Only members' devices still in the
+    /// household, not marked now, and never marked before (a mark an owner
+    /// took away is not put back on its own, D-365). Returns whether a
+    /// version was sent.
     pub fn mark_bridges(&mut self, store: &mut Store, devices: &[DeviceId]) -> Result<bool> {
+        self.set_bridge_marks(store, devices, true, false)
+    }
+
+    /// An owner says, on purpose, whether `device` is the household's Home
+    /// Assistant bridge (D-365): "This is our bridge" or "Not our bridge".
+    /// Returns whether a version was sent (false: it already was so).
+    pub fn set_bridge(
+        &mut self,
+        store: &mut Store,
+        device: DeviceId,
+        bridge: bool,
+    ) -> Result<bool> {
+        let st = State::load(store)?;
+        if st.config.role != DeviceRole::Owner {
+            return Err(SyncError::Invalid(
+                "Only an owner can say which device is the Home Assistant bridge.".into(),
+            ));
+        }
+        if !st
+            .latest()
+            .find(device)
+            .is_some_and(|e| e.role == DeviceRole::Member)
+        {
+            return Err(SyncError::Invalid(
+                "Only a member's device in the household can be the Home Assistant bridge.".into(),
+            ));
+        }
+        self.set_bridge_marks(store, &[device], bridge, true)
+    }
+
+    /// Mark (`on`) or unmark `devices` in one new roster version, stating
+    /// every mark (D-365). Unless `again`, a device whose mark an owner took
+    /// away is left as it is.
+    fn set_bridge_marks(
+        &mut self,
+        store: &mut Store,
+        devices: &[DeviceId],
+        on: bool,
+        again: bool,
+    ) -> Result<bool> {
         for attempt in 0..3 {
             let mut st = State::load(store)?;
             if st.config.role != DeviceRole::Owner {
@@ -2233,6 +2284,7 @@ impl SyncClient {
             }
             self.refresh(store, &mut st)?;
             let latest = st.latest().clone();
+            let marks = housewright_crypto::roster::bridge_marks(&st.bodies);
             let todo: Vec<DeviceId> = devices
                 .iter()
                 .copied()
@@ -2240,7 +2292,8 @@ impl SyncClient {
                     latest
                         .find(*d)
                         .is_some_and(|e| e.role == DeviceRole::Member)
-                        && !housewright_crypto::roster::bridge_in_chain(&st.bodies, *d)
+                        && marks.is_bridge(*d) != on
+                        && (again || !marks.revoked(*d))
                 })
                 .collect();
             if todo.is_empty() {
@@ -2248,9 +2301,10 @@ impl SyncClient {
             }
             let chain = st.chain.clone();
             let mut next = latest.successor(st.rosters.last().expect("non-empty"), now_ms(store));
+            housewright_crypto::roster::state_marks(&st.bodies, &mut next);
             for e in next.devices.iter_mut() {
                 if todo.contains(&e.device.id) {
-                    e.bridge = true;
+                    e.bridge = on;
                 }
             }
             match self.publish_roster(store, &mut st, next, &chain, None, None, None) {
@@ -2283,6 +2337,12 @@ impl SyncClient {
         cosigner: Option<&DeviceSecret>,
     ) -> Result<()> {
         let prev = st.latest().clone();
+        // Every version this device writes states every bridge mark, so an
+        // older device's version in between cannot drop or undo one (D-365).
+        let mut body = body;
+        if !body.bridge_marks {
+            housewright_crypto::roster::state_marks(&st.bodies, &mut body);
+        }
         let mut signed = SignedRoster::sign(&body, &st.secret)?;
         if let Some(c) = cosigner {
             signed.cosign(c);

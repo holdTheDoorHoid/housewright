@@ -381,15 +381,22 @@ Not stored in an export, as before: the downloaded appliance library update.
 Since TL-1 it is kept on one device as the file exactly as downloaded plus its
 signed release note, and is checked again at every start.
 
-## The roster's bridge mark (D-364)
+## The roster's bridge mark (D-364, D-365)
 
 The signed roster (sync, not part of an export; described in SECURITY.md,
 "The roster") may carry `"bridge": true` on a member's device entry: an
 owner says, in a version they signed, that this device is the household's
 Home Assistant bridge. It is left out when false, so every earlier version
 reads and verifies byte for byte as before, and older devices and servers,
-which ignore unknown fields, accept versions that carry it. An older device
-that writes the next version drops the mark, because it does not know it;
-so a device is a bridge when any version of the chain marks it, and
-`verify_next` compares entries with the mark set aside. A mark on an owner's,
-a limited member's or the recovery identity's entry is refused.
+which ignore unknown fields, accept versions that carry it. `verify_next`
+compares entries with the mark set aside. A mark on an owner's, a limited
+member's or the recovery identity's entry is refused.
+
+Since D-365 a version body may also carry `"bridge_marks": true` (left out
+when false). Such a version states every mark: a device it does not mark
+is not the bridge, so an owner can take a mark away. Every current device
+writes it in each version it signs. A version without it was written by an
+older device: it adds a mark only for a device that no earlier version
+marked, and otherwise changes nothing (a device that knows only D-364
+copies the marks it was given; one older still drops them all). Read the
+marks with `roster::bridge_marks`, oldest version first.

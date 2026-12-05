@@ -52,6 +52,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub const PAUSED_UNTRUSTED: &str = "Treated as paused: it was last changed from a device that may not change this person's channel. Open it and save it again to resume.";
 /// The same for "No details" set off: it is sent without details.
 pub const DETAILS_UNTRUSTED: &str = "Sent without details: they were switched on from a device that may not change this person's channel. Open it and save it again to send details.";
+/// A channel whose sender an owner said is not the household's bridge
+/// (D-365): the sender stops, and the app says so.
+pub const NOT_THE_BRIDGE: &str = "Not sent: an owner said this device is not the household's Home Assistant bridge. Choose the bridge and enter the details again.";
 /// What the app says about a bridge too old to send (D-363).
 pub const BRIDGE_TOO_OLD: &str =
     "Update the Home Assistant bridge to send reminders to other apps.";
@@ -107,6 +110,8 @@ pub struct ChannelOut {
     pub sender_name: String,
     /// The sender is still in the household.
     pub sender_known: bool,
+    /// An owner took the sender's bridge mark away (D-365): not sent.
+    pub sender_revoked: bool,
     pub this_device_sends: bool,
     /// The details are sealed (always, once saved).
     pub has_details: bool,
@@ -352,7 +357,9 @@ impl Api {
         let owners = self.owner_members()?;
         let mut todo = Vec::new();
         for d in &devices {
-            if d.bridge || d.role != DeviceRole::Member {
+            // Never one an owner took the mark from (D-365): only an owner
+            // saying "This is our bridge" marks it again.
+            if d.bridge || d.bridge_revoked || d.role != DeviceRole::Member {
                 continue;
             }
             let Some(m) = d
@@ -381,6 +388,36 @@ impl Api {
             return Ok(false);
         };
         Ok(c.mark_bridges(&mut self.store, &todo)?)
+    }
+
+    /// [`Api::confirm_bridges`] after a sync: a failure does not stop the
+    /// sync, but it is said once (its kind only) in the log, not swallowed;
+    /// it is tried again at the next sync.
+    pub(crate) fn confirm_bridges_logged(&mut self) {
+        const KEY: &str = "bridge_mark_error";
+        match self.confirm_bridges() {
+            Ok(_) => {
+                if self
+                    .store
+                    .meta(KEY)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    let _ = self.store.set_meta(KEY, "");
+                }
+            }
+            Err(e) => {
+                let before = self.store.meta(KEY).ok().flatten().unwrap_or_default();
+                if before != e.code {
+                    eprintln!(
+                        "housewright: could not mark the Home Assistant bridge in the household's device list ({}); trying again at the next sync",
+                        e.code
+                    );
+                    let _ = self.store.set_meta(KEY, &e.code);
+                }
+            }
+        }
     }
 
     /// Members with an owner's device in the latest roster.
@@ -476,6 +513,7 @@ impl Api {
                 .map(|d| d.name.clone())
                 .unwrap_or_else(|| "a device no longer in the household".into()),
             sender_known: sender.is_some(),
+            sender_revoked: sender.is_some_and(|d| d.bridge_revoked),
             this_device_sends: sender.is_some_and(|d| d.this_device),
             has_details: c.sealed.is_some(),
             set_up_by,
@@ -971,9 +1009,19 @@ impl Api {
             return Ok(vec![]);
         };
         let owners = self.owner_members()?;
+        // An owner said this device is not the bridge (D-365): it sends
+        // nothing, and says why on each channel it had.
+        let revoked = housewright_sync::notes::known_devices(&self.store)?
+            .iter()
+            .any(|d| d.this_device && d.bridge_revoked);
         let mut out = Vec::new();
         for c in self.store.list::<NotifyChannel>()? {
             if c.sender != me {
+                continue;
+            }
+            if revoked {
+                self.pass_over(&c, now_ms)?;
+                self.problem(&c, NOT_THE_BRIDGE)?;
                 continue;
             }
             // `sealed`, `no_details` and `paused` sit outside the signed

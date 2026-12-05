@@ -1298,3 +1298,170 @@ fn a_member_cannot_make_their_own_phone_a_sender() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_owner_takes_a_bridge_mark_away_and_it_stays_away() {
+    use housewright_api::notify::NOT_THE_BRIDGE;
+    use housewright_core::model::{Member, MemberKind};
+
+    let (url, dir) = server();
+    let new_api = || {
+        let mut x = Api::new(Store::open_in_memory(Box::new(SystemClock)).unwrap()).unwrap();
+        x.set_transport(Box::new(UreqTransport::default()));
+        x
+    };
+    let mut a = new_api();
+    call(
+        &mut a,
+        "init",
+        json!({"property_name": "Elm St", "your_name": "Ana", "time_zone": "America/New_York"}),
+    );
+    let recovery = call(
+        &mut a,
+        "sync_setup",
+        json!({"server": url, "device_name": "Ana's phone"}),
+    )["recovery_key"]
+        .clone();
+    // Ben is an owner for now; Carla's tablet is a member's device.
+    let mut ben = join(&mut a, "Ben", "owner", &new_api);
+    let mut carla = join(&mut a, "Carla", "member", &new_api);
+    let tablet = housewright_sync::notes::this_device(carla.store())
+        .unwrap()
+        .unwrap();
+    let carla_id = carla.store().author().unwrap().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = ManualClock::new(now - 20 * 60_000);
+    let mut b = Bridge::in_memory(Some(Box::new(clock.clone()))).unwrap();
+    pair(&mut a, &mut b);
+    let ha = housewright_sync::notes::this_device(b.api().store())
+        .unwrap()
+        .unwrap();
+    let marked = |x: &Api, id: &str| {
+        housewright_sync::notes::known_devices(x.store())
+            .unwrap()
+            .iter()
+            .any(|d| d.id == id && d.bridge)
+    };
+    let offered = |x: &mut Api, id: &str| {
+        let o = call(x, "notify_channels", Value::Null);
+        ["senders", "old_senders"]
+            .iter()
+            .any(|k| o[k].as_array().unwrap().iter().any(|s| s["id"] == id))
+    };
+
+    // Ben, while an owner, says Carla's member is Home Assistant: his
+    // device marks her tablet on its own at the next sync.
+    call(&mut ben, "sync_now", Value::Null);
+    let mut m: Member = ben.store().fetch(&carla_id).unwrap();
+    m.kind = MemberKind::HomeAssistant;
+    ben.store_mut().put(&m).unwrap();
+    call(&mut ben, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    assert!(marked(&a, &tablet));
+    assert!(offered(&mut a, &tablet));
+    // Ben stops being an owner (his phone is removed): the mark stays.
+    let bens = call(&mut a, "sync_devices", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "Ben's phone")
+        .unwrap()["id"]
+        .clone();
+    call(
+        &mut a,
+        "sync_remove_device",
+        json!({"id": bens, "recovery_key": recovery}),
+    );
+    assert!(marked(&a, &tablet));
+
+    // A member cannot take it away (or mark anything).
+    call(&mut carla, "sync_now", Value::Null);
+    assert!(
+        carla
+            .call("sync_set_bridge", json!({"id": tablet, "bridge": false}))
+            .is_err()
+    );
+    // Ana says "Not our bridge": unmarked, not offered, for everyone.
+    let list = call(
+        &mut a,
+        "sync_set_bridge",
+        json!({"id": tablet, "bridge": false}),
+    );
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == tablet.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["bridge"], false);
+    assert_eq!(row["bridge_revoked"], true);
+    assert!(!offered(&mut a, &tablet));
+    call(&mut carla, "sync_now", Value::Null);
+    assert!(!marked(&carla, &tablet));
+    // Not marked again on its own, even when an owner (Ana) now writes the
+    // member's kind herself.
+    let mut m: Member = a.store().fetch(&carla_id).unwrap();
+    m.kind = MemberKind::Person;
+    a.store_mut().put(&m).unwrap();
+    m.kind = MemberKind::HomeAssistant;
+    a.store_mut().put(&m).unwrap();
+    call(&mut a, "sync_now", Value::Null);
+    call(&mut a, "sync_now", Value::Null);
+    assert!(!marked(&a, &tablet));
+    // Only an owner saying "This is our bridge" marks it again.
+    call(
+        &mut a,
+        "sync_set_bridge",
+        json!({"id": tablet, "bridge": true}),
+    );
+    assert!(marked(&a, &tablet));
+    call(
+        &mut a,
+        "sync_set_bridge",
+        json!({"id": tablet, "bridge": false}),
+    );
+
+    // The real bridge, taken away by mistake: its channel stops, and the
+    // bridge and the app both say why.
+    let ch = call(
+        &mut a,
+        "notify_save",
+        json!({"label": "Ana", "sender": ha,
+               "settings": {"service": "ntfy", "server": "http://127.0.0.1:9", "topic": "ana_topic"}}),
+    )["channel"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &mut a,
+        "sync_set_bridge",
+        json!({"id": ha, "bridge": false}),
+    );
+    ask_test(&mut a, &ch);
+    call(&mut a, "sync_now", Value::Null);
+    b.sync_quietly();
+    assert!(tests_sent(&mut b, &clock).is_empty());
+    assert_eq!(
+        channel(&mut b, &ch).status.unwrap().problem.as_deref(),
+        Some(NOT_THE_BRIDGE)
+    );
+    b.sync_quietly();
+    call(&mut a, "sync_now", Value::Null);
+    let v = view(&mut a, &ch);
+    assert_eq!(v["sender_revoked"], true, "{v}");
+    assert!(!offered(&mut a, &ha));
+    assert!(
+        a.call(
+            "notify_save",
+            json!({"id": ch, "label": "Ana", "sender": ha,
+                   "settings": {"service": "ntfy", "server": "http://127.0.0.1:9", "topic": "ana_topic"}}),
+        )
+        .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

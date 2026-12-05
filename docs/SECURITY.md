@@ -438,11 +438,13 @@ signed versions (`crates/crypto/src/roster.rs`):
   device, epoch 0, exactly one recovery identity; each later version is
   version + 1, links `prev` and `genesis`, is signed by an owner or the
   recovery identity listed in the previous version; entries never change,
-  except that a member's device may gain the bridge mark (`bridge: true`,
-  D-364: an owner's word that it is the household's Home Assistant bridge;
-  an older device that does not know the mark may drop it, so a device is
-  a bridge when any version marks it, and a mark on any other role is
-  refused);
+  except that a member's device may gain or lose the bridge mark
+  (`bridge: true`, D-364, D-365: an owner's word that it is the household's
+  Home Assistant bridge). A version with `bridge_marks: true` states every
+  mark; one without it (an older device's) can only add a mark for a
+  device no earlier version marked, so it can neither drop a mark nor
+  bring back one an owner took away (`roster::bridge_marks`). A mark on any
+  other role is refused;
   removals are permanent and carry `last_seq`; a removed id can never be
   re-added; any removal forces `epoch + 1`; there is always at least one
   owner device and exactly one recovery identity.
@@ -1078,11 +1080,25 @@ only when its member's kind was written by a member with an owner's device
 then it is not offered, though it goes on sending the channels it already
 has. Channels sealed to a disguised phone before this change are not found
 or undone; an owner who suspects one should look at each channel's "Sent
-by" and set it up again. Tests:
+by" and set it up again. An owner sees which device is marked in the
+device list and can say "Not our bridge" (D-365): the device is no longer
+offered, nothing more is sealed to it, a bridge whose mark was taken away
+sends nothing and says why on each channel, and an owner's device never
+marks it again on its own. What was already sealed to it stays readable
+by it, so the warning says to change those tokens at the services if it
+never was the bridge. A bridge learns its mark was taken away at its next
+sync, so it may still send for up to one sync interval after the owner
+says so. The "This is our bridge" question names the device and its
+person and says to answer yes only for a device the owner added with
+Add a device → Home Assistant, since any device can carry that name.
+Devices on D-364 alone read a mark as "marked in any version" and would
+not see a revocation, so D-364 and D-365 ship in the same release. Tests:
 `note::tests::only_the_recipient_opens_it_and_only_in_its_place`;
 `crates/bridge/tests/notify.rs`
 (`only_the_person_or_an_owner_can_set_up_a_channel_and_it_ends_with_their_devices`,
 `a_change_the_bridge_does_not_believe_is_said_and_old_bridges_are_not_offered`,
+`an_owner_takes_a_bridge_mark_away_and_it_stays_away`,
+`roster::tests::an_owner_takes_a_mark_away_and_an_older_device_cannot_bring_it_back`,
 `a_member_cannot_make_their_own_phone_a_sender`,
 `roster::tests::an_owner_marks_the_bridge_and_an_older_device_may_drop_the_mark`,
 and the export check in the first test).

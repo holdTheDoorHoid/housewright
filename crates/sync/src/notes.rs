@@ -23,6 +23,8 @@ pub struct KnownDevice {
     /// An owner marked it, in the signed roster, as the household's Home
     /// Assistant bridge (D-364). Member records cannot say this.
     pub bridge: bool,
+    /// It was the bridge, and an owner took the mark away (D-365).
+    pub bridge_revoked: bool,
 }
 
 /// The household's devices (not the recovery identity), from the roster
@@ -34,6 +36,7 @@ pub fn known_devices(store: &Store) -> Result<Vec<KnownDevice>> {
         Err(e) => return Err(e),
     };
     let latest = st.latest();
+    let marks = housewright_crypto::roster::bridge_marks(&st.bodies);
     Ok(latest
         .devices
         .iter()
@@ -45,7 +48,8 @@ pub fn known_devices(store: &Store) -> Result<Vec<KnownDevice>> {
             member: e.member.clone(),
             role: e.role,
             this_device: e.device.id == st.config.device,
-            bridge: housewright_crypto::roster::bridge_in_chain(&st.bodies, e.device.id),
+            bridge: marks.is_bridge(e.device.id),
+            bridge_revoked: marks.revoked(e.device.id),
         })
         .collect())
 }

@@ -214,6 +214,8 @@
   function line(c: NotifyChannelOut): string {
     if (c.paused) return 'Paused.';
     if (!c.sender_known) return 'The device that sent these has left the household. Choose another and enter the details again.';
+    if (c.sender_revoked)
+      return `${c.sender_name} is no longer this household’s Home Assistant bridge, so these are not sent. Choose the bridge and enter the details again.`;
     if (oldSenders.some((s) => s.id === c.sender)) return `${c.sender_name} cannot send these. ${UPDATE_BRIDGE}`;
     if (c.status?.problem) return c.status.problem;
     if (c.status?.last_sent) return `Working. Last sent ${when(c.status.last_sent)}.`;
@@ -251,7 +253,7 @@
           {#if c.no_details}<span class="pill">No details</span>{/if}
         </p>
         {#if c.person_name}<p class="muted small">{c.person_name}’s reminders. Set up by {c.set_up_by}.</p>{/if}
-        <p class="small" class:attention={!!c.status?.problem || !c.sender_known}>{line(c)}</p>
+        <p class="small" class:attention={!!c.status?.problem || !c.sender_known || !!c.sender_revoked}>{line(c)}</p>
         <p class="muted small">
           {#if c.this_device_sends}Sent from this device. Keep it on and online.
           {:else}Sent by {c.sender_name}, not by this device. It must be on and online; a reminder it misses by more
@@ -263,7 +265,7 @@
           <p class="small" class:attention={!c.test.ok}>Test, {when(c.test.at)}: {c.test.words}</p>
         {/if}
         <div class="row">
-          <button type="button" onclick={() => test(c)} disabled={c.paused || !c.sender_known}>Send a test</button>
+          <button type="button" onclick={() => test(c)} disabled={c.paused || !c.sender_known || !!c.sender_revoked}>Send a test</button>
           <button type="button" onclick={() => startEdit(c)}>Change</button>
           <button type="button" onclick={() => remove(c)}>Remove</button>
         </div>
