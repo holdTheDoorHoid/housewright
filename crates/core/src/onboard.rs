@@ -77,18 +77,23 @@ impl Store {
     /// ZIP code was saved before and is now cleared, or changed to one the
     /// table does not know, the climate goes back to the general one, so
     /// seasonal jobs never keep following the old ZIP code (D-368). A
-    /// climate given directly (the command line) with no ZIP code ever
-    /// saved is left alone.
+    /// climate given directly (the command line) is left alone while the
+    /// ZIP code stays the same.
     pub fn save_profile(&mut self, profile: &Profile) -> Result<Option<ClimateLookup>> {
         let mut property: Property = self.fetch(&profile.id.to_string())?;
-        let had_zip = self
+        let old_zip = self
             .profile(profile.id)?
-            .is_some_and(|old| old.zip.is_some());
+            .and_then(|old| old.zip.map(|z| z.value));
+        let new_zip = profile.zip.as_ref().map(|z| z.value.clone());
+        // Only a ZIP code that changed moves the climate: saving another
+        // answer must not undo frost dates set by hand for a ZIP code the
+        // table does not know.
+        let zip_changed = old_zip.is_some() && old_zip != new_zip;
         self.put(profile)?;
         let lookup = profile.zip.as_ref().and_then(|z| lookup_us_zip(&z.value));
         let climate = match &lookup {
             Some(l) => Some(l.climate.clone()),
-            None if had_zip => Some(Default::default()),
+            None if zip_changed => Some(Default::default()),
             None => None,
         };
         if let Some(c) = climate

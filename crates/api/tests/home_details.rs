@@ -242,3 +242,31 @@ fn a_limited_member_changes_only_their_own_name() {
         "Patricia"
     );
 }
+
+#[test]
+fn saving_another_answer_keeps_frost_dates_set_by_hand() {
+    // A ZIP code the table does not know, with frost dates set directly
+    // (as the command line can): answering another question must not
+    // reset them, because the ZIP code did not change.
+    let mut a = setup();
+    call(&mut a, "set_zip", json!({"zip": "00000"}));
+    let mut p = property(&a);
+    p.climate.first_frost_doy = Some(290);
+    a.store_mut().put(&p).unwrap();
+    call(
+        &mut a,
+        "onboard",
+        json!({"profile": {"zip": "00000", "home_type": "house"}}),
+    );
+    assert_eq!(property(&a).climate.first_frost_doy, Some(290));
+}
+
+#[test]
+fn a_limited_member_cannot_answer_the_home_questions() {
+    let mut a = setup();
+    become_new(&mut a, "Sam", Role::Limited);
+    assert!(
+        a.call("onboard", json!({"profile": {"zip": "19103"}}))
+            .is_err()
+    );
+}

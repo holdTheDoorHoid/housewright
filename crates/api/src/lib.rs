@@ -553,6 +553,8 @@ impl Api {
             }
             "profile" => ok(self.profile()?),
             "onboard" => {
+                // Answers change the plan: the same people as set_zip (D-368).
+                self.need_writer()?;
                 let a: OnboardArgs = args(a)?;
                 let out = self.onboard(a)?;
                 self.apply_intensity_if_set()?;
