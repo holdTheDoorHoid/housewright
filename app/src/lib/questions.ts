@@ -5,7 +5,7 @@
 import type { ProfileAnswers, StoredProfile } from './api';
 
 export type Part =
-  | { kind: 'single'; key: keyof ProfileAnswers; label?: string; options: [string, string][] }
+  | { kind: 'single'; key: keyof ProfileAnswers; label?: string; short?: string; options: [string, string][] }
   | { kind: 'multi'; key: 'heating' | 'cooling'; label?: string; options: [string, string][] }
   | { kind: 'checklist'; options: [string, string][] }
   | { kind: 'zip' }
@@ -45,6 +45,7 @@ export const QUESTIONS: Question[] = [
       {
         kind: 'single',
         key: 'smoke_alarms',
+        short: 'Smoke alarms',
         label: 'How many smoke alarms?',
         options: [
           ['none', 'None'],
@@ -56,6 +57,7 @@ export const QUESTIONS: Question[] = [
       {
         kind: 'single',
         key: 'smoke_power',
+        short: 'Powered by',
         label: 'How are they powered?',
         options: [
           ['battery', 'Battery'],
@@ -66,6 +68,7 @@ export const QUESTIONS: Question[] = [
       {
         kind: 'single',
         key: 'co_alarms',
+        short: 'CO alarms',
         label: 'How many carbon monoxide (CO) alarms?',
         options: [
           ['none', 'None'],
@@ -124,6 +127,7 @@ export const QUESTIONS: Question[] = [
       {
         kind: 'single',
         key: 'water_supply',
+        short: 'Water',
         label: 'Water',
         options: [
           ['city', 'City or town water'],
@@ -133,6 +137,7 @@ export const QUESTIONS: Question[] = [
       {
         kind: 'single',
         key: 'sewer',
+        short: 'Waste water',
         label: 'Waste water',
         options: [
           ['city', 'City sewer'],
@@ -284,4 +289,54 @@ export function toSend(a: ProfileAnswers): ProfileAnswers {
   for (const k of ['heating', 'cooling'] as const) if (out[k] && out[k]!.length === 0) delete out[k];
   if (!out.zip) delete out.zip;
   return out;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const plain = (label: string) => label.replace(/\s*\(.*\)$/, '');
+const list = (labels: string[]) =>
+  labels.map((l, i) => (i === 0 ? l : l.charAt(0).toLowerCase() + l.slice(1))).join(', ');
+
+/** A short line saying how a question was answered, for Home details
+ * (D-368): "A house", "Gas furnace, heat pump", "2 adults, 1 child, pets".
+ * Null when it has not been answered. */
+export function summary(q: Question, a: ProfileAnswers): string | null {
+  const bits: string[] = [];
+  const people: string[] = [];
+  for (const p of q.parts) {
+    switch (p.kind) {
+      case 'single': {
+        const v = (a as Record<string, unknown>)[p.key];
+        const o = p.options.find(([value]) => value === v);
+        if (o) bits.push(p.short ? `${p.short}: ${plain(o[1]).toLowerCase()}` : plain(o[1]));
+        break;
+      }
+      case 'multi': {
+        const vals = (a[p.key] ?? []) as string[];
+        const labels = p.options.filter(([v]) => vals.includes(v)).map(([, l]) => plain(l));
+        if (labels.length) bits.push(list(labels));
+        break;
+      }
+      case 'checklist': {
+        const labels = p.options.filter(([v]) => a.features?.[v]).map(([, l]) => l);
+        if (labels.length) bits.push(list(labels));
+        break;
+      }
+      case 'zip':
+        if (a.zip) bits.push(a.zip);
+        break;
+      case 'count': {
+        const n = a.people?.[p.key];
+        if (n) {
+          const words = { adults: ['adult', 'adults'], children: ['child', 'children'], older_adults: ['older adult', 'older adults'] }[p.key];
+          people.push(plural(n, words[0], words[1]));
+        }
+        break;
+      }
+      case 'pets':
+        if (a.people?.pets != null) people.push(a.people.pets ? 'pets' : 'no pets');
+        break;
+    }
+  }
+  if (people.length) bits.push(people.join(', '));
+  return bits.length ? bits.join(' · ') : null;
 }

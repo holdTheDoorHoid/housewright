@@ -51,6 +51,7 @@
     { href: '#/alarm-log', label: 'Smoke and CO alarm log', hint: 'Per unit' },
   ]);
   const settings: Link[] = [
+    { href: '#/home-details', label: 'Home details', hint: 'ZIP code, names, time zone' },
     { href: '#/settings', label: 'Reminders, calendar and settings' },
     { href: '#/sync', label: 'Sync and devices' },
     { href: '#/properties', label: 'Properties and units' },

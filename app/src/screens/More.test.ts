@@ -40,4 +40,14 @@ describe('More: start small with features (P3)', () => {
     render(More);
     expect(await screen.findByText('Hosting and extras')).toBeTruthy();
   });
+
+  it('puts Home details first among the settings, for the ZIP code and names (D-368)', async () => {
+    useBackend(new FakeBackend({ properties: () => full(0), share_links: () => [], inspections: () => [] }));
+    render(More);
+    const list = screen.getByRole('list', { name: 'Settings' });
+    const first = list.querySelector('a')!;
+    expect(first.getAttribute('href')).toBe('#/home-details');
+    expect(first.textContent).toContain('Home details');
+    expect(first.textContent).toContain('ZIP code, names, time zone');
+  });
 });

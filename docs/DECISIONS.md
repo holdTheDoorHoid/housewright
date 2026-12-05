@@ -4046,6 +4046,34 @@ over 25 MiB, so this shows up on a pull request, not at deploy time. If
 Typst grows past the limit again, the next step is serving the module
 compressed and unpacking it in the page.
 
+## Home details (2026-12-05)
+
+**D-368 One screen to change what first run set up (Proposed,
+2026-12-05).** Until now a wrong ZIP code, name or time zone from first
+run could only be fixed by redoing every home question. *More → Home
+details* (first under Settings, and linked beside Redo) shows each value
+with a Change button that edits it in place: the ZIP code first (with the
+frost dates it gives), this home's name, your name, the household name and
+time zone, then each answer about the house as a short line.
+
+- *ZIP code.* Saving a new one moves seasonal jobs to its frost dates.
+  Clearing it, or saving one we have no climate data for, puts the home
+  back on general dates, so jobs never keep following the old ZIP code. A
+  home that never had a ZIP code keeps its climate, because the command
+  line can set frost dates directly.
+- *Time zone.* One choice changes both the home's time zone and the
+  household's default, so due dates and reminder times agree. Only real
+  time zone names are accepted.
+- *An answer.* Saving one runs the same step as the home questions: it can
+  add things and suggested jobs (switched off), and never removes any.
+- *Who may change what* (enforced by the core's API, as for every role
+  rule; sync only checks who wrote a change, docs/SECURITY.md): household
+  name and time zone, owners only; ZIP code, home name and answers, owners
+  and members (as for editing a home); your own name, anyone who is a
+  person in the household, only their own and only the name. Names are not
+  part of the signed member list, so renaming yourself changes nothing
+  there. Others see why a value has no Change button.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

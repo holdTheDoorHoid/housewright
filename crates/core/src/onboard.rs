@@ -73,15 +73,28 @@ impl Store {
     }
 
     /// Save the answers. A ZIP code that is in the bundled table sets the
-    /// property's climate (frost dates, hard freeze, hemisphere).
+    /// property's climate (frost dates, hard freeze, hemisphere). When a
+    /// ZIP code was saved before and is now cleared, or changed to one the
+    /// table does not know, the climate goes back to the general one, so
+    /// seasonal jobs never keep following the old ZIP code (D-368). A
+    /// climate given directly (the command line) with no ZIP code ever
+    /// saved is left alone.
     pub fn save_profile(&mut self, profile: &Profile) -> Result<Option<ClimateLookup>> {
         let mut property: Property = self.fetch(&profile.id.to_string())?;
+        let had_zip = self
+            .profile(profile.id)?
+            .is_some_and(|old| old.zip.is_some());
         self.put(profile)?;
         let lookup = profile.zip.as_ref().and_then(|z| lookup_us_zip(&z.value));
-        if let Some(l) = &lookup
-            && property.climate != l.climate
+        let climate = match &lookup {
+            Some(l) => Some(l.climate.clone()),
+            None if had_zip => Some(Default::default()),
+            None => None,
+        };
+        if let Some(c) = climate
+            && property.climate != c
         {
-            property.climate = l.climate.clone();
+            property.climate = c;
             self.put(&property)?;
         }
         Ok(lookup)
