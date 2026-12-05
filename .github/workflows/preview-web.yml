@@ -59,6 +59,10 @@ jobs:
         run: npx vite build --mode web
       - name: The bundle is a preview build
         run: grep -q 'name="housewright-build" content="preview"' dist-web/index.html
+      - name: No file over Cloudflare Pages' 25 MiB limit (D-367)
+        run: |
+          big=$(find dist-web -type f -size +25M)
+          if [ -n "$big" ]; then ls -l $big; exit 1; fi
       - name: Response headers (WE-3)
         run: cp web-preview/_headers dist-web/_headers
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

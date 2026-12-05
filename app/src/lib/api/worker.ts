@@ -116,7 +116,7 @@ function dispatch(m: ToWorker) {
 }
 
 // The binder's typesetter (Typst) is a separate WebAssembly module of about
-// 11 MB, fetched from the app's own files the first time someone prints
+// 23 MB (built for size, D-367), fetched from the app's own files the first time someone prints
 // (D-80). This module makes the bundle; that one makes the PDF; then the
 // print is recorded here.
 type BinderModule = typeof import('../../../../web-binder/pkg/housewright_binder_web.js');

@@ -4033,6 +4033,19 @@ The web notice adds two things only the web version has: reminders
 arrive only while the page is open, and Safari may delete a site's data
 after 7 days without a visit.
 
+**D-367 The web typesetter is built for size (Proposed; first web preview
+deploy, 2026-12-05).** Cloudflare Pages refuses any file over 25 MiB, and
+the typesetter module (`web-binder/`, Typst, D-80) was 30.8 MB, so the
+first preview deploy failed. It is now built with its own Cargo profile,
+`wasm-size` (size optimisation, whole-program link-time optimisation, one
+code unit, no debug info), and `wasm-opt -Oz`: 22.9 MB. Only this module
+uses the profile; the main web module and the apps are unchanged. Printing
+may be a little slower, which matters less than loading. Both the CI web
+job and the preview workflow fail the build if any file in `dist-web` is
+over 25 MiB, so this shows up on a pull request, not at deploy time. If
+Typst grows past the limit again, the next step is serving the module
+compressed and unpacking it in the page.
+
 ## Open questions for the owner
 
 - **Q-01** Formal trademark check of "Housewright" (USPTO) before any app store

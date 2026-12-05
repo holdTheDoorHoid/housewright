@@ -58,6 +58,16 @@ pdf-writer = "0.15"
 ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 
+# The web app's typesetter module (`web-binder/`) is built with this profile
+# (`npm run wasm`): Typst is large, and Cloudflare Pages refuses any file over
+# 25 MiB (D-367). Size over speed is right for it: it runs only to print.
+[profile.wasm-size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
 # Pixel and model code is unusably slow unoptimised (OCR takes minutes in a
 # debug build); optimise just these dependencies in dev and test builds.
 [profile.dev.package]
