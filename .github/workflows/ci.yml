@@ -91,6 +91,10 @@ jobs:
         run: npm test
       - name: Web bundle
         run: npm run build:web
+      - name: No file over Cloudflare Pages' 25 MiB limit (D-367)
+        run: |
+          big=$(find dist-web -type f -size +25M)
+          if [ -n "$big" ]; then ls -l $big; exit 1; fi
       # The sync and Home Assistant end-to-end tests start a real server
       # and bridge from target/debug.
       - name: Sync server and Home Assistant bridge binaries
