@@ -881,7 +881,7 @@ impl Api {
 
     // -- facts ------------------------------------------------------------
 
-    fn fact_out(&self, f: &Fact) -> Result<FactOut, ApiError> {
+    pub(crate) fn fact_out(&self, f: &Fact) -> Result<FactOut, ApiError> {
         let sensitive = f.sensitivity == Sensitivity::Sensitive;
         Ok(FactOut {
             id: f.id.to_string(),
@@ -944,7 +944,7 @@ impl Api {
         })
     }
 
-    fn save_fact(&mut self, a: SaveFactArgs) -> Result<FactOut, ApiError> {
+    pub(crate) fn save_fact(&mut self, a: SaveFactArgs) -> Result<FactOut, ApiError> {
         let p = self.focus_property()?;
         let label = a.label.trim().to_string();
         if label.is_empty() {

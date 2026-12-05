@@ -185,6 +185,10 @@
     <p class="muted">Loading…</p>
   {:else}
     <p class="muted small">What you set up at the start. Change any of it here.</p>
+    <p class="small">
+      Want to go further? <a href="#/deep" data-testid="hd-deep">Get to know your home</a> asks a few more questions at a
+      time and fills in your house binder.
+    </p>
     {@const homeReason = 'Only an owner or a member can change this'}
     {@const ownerReason = 'Only an owner can change this'}
     <ul class="list card">

@@ -52,6 +52,7 @@
   ]);
   const settings: Link[] = [
     { href: '#/home-details', label: 'Home details', hint: 'ZIP code, names, time zone' },
+    { href: '#/deep', label: 'Get to know your home', hint: 'Fills in your binder' },
     { href: '#/settings', label: 'Reminders, calendar and settings' },
     { href: '#/sync', label: 'Sync and devices' },
     { href: '#/properties', label: 'Properties and units' },

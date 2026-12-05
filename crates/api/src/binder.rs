@@ -571,7 +571,7 @@ impl Api {
             .collect())
     }
 
-    fn add_note(&mut self, a: AddNoteArgs) -> Result<Vec<NoteOut>, ApiError> {
+    pub(crate) fn add_note(&mut self, a: AddNoteArgs) -> Result<Vec<NoteOut>, ApiError> {
         let kind = note_kind(&a.about_kind)?;
         match kind {
             EntityKind::Property => {

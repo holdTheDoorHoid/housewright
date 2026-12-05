@@ -24,6 +24,7 @@
   import History from './screens/History.svelte';
   import Settings from './screens/Settings.svelte';
   import HomeDetails from './screens/HomeDetails.svelte';
+  import DeepQuestions from './screens/DeepQuestions.svelte';
   import FirstRun from './screens/FirstRun.svelte';
   import Questions from './screens/Questions.svelte';
   import StartingPlan from './screens/StartingPlan.svelte';
@@ -134,6 +135,7 @@
     insurance: 'The insurance inventory',
     questions: 'The home questions',
     'home-details': 'Home details',
+    deep: 'Get to know your home',
     plan: 'The starting plan',
     add: 'Adding a thing',
     labels: 'A sticker sheet',
@@ -189,6 +191,7 @@
     {:else if app.route.name === 'history'}<History />
     {:else if app.route.name === 'settings'}<Settings />
     {:else if app.route.name === 'home-details'}<HomeDetails />
+    {:else if app.route.name === 'deep'}{#key app.route.section}<DeepQuestions section={app.route.section} />{/key}
     {:else if app.route.name === 'import-history'}<ImportHistory />
     {:else if app.route.name === 'sync'}<Sync />
     {:else if app.route.name === 'extras'}{#if PREVIEW}<More />{:else}<Extras />{/if}
