@@ -10,7 +10,7 @@
 
 use std::fmt::Write;
 
-use crate::doc::{Action, Block, Document, Drawing, Photo, Section, Volume};
+use crate::doc::{Action, Block, CalloutKind, Document, Drawing, Photo, Section, Volume};
 
 /// Page size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -90,7 +90,13 @@ fn photos(ps: &[Photo]) -> String {
 fn actions(a: &[Action]) -> String {
     let mut s = String::from("(");
     for x in a {
-        let _ = write!(s, "({}, {}), ", lit(&x.title), arr(&x.steps));
+        let _ = write!(
+            s,
+            "({}, {}, {}), ",
+            lit(action_icon(&x.title)),
+            lit(&x.title),
+            arr(&x.steps)
+        );
     }
     s.push(')');
     s
@@ -174,59 +180,96 @@ fn plan(d: &Drawing) -> String {
 /// The fixed part: page setup and one function per block type. Nothing in
 /// here comes from the household.
 pub const PRELUDE: &str = r##"
+// Colours. One primary accent and a few section accents, each with a dark
+// shade (for text: strong contrast on white and on its tint, also in
+// black and white) and a light tint (for backgrounds only). Colour is never
+// the only signal: every coloured element also has an icon or a word.
+#let hw-pal = (
+  primary: (acc: rgb("#1f6f78"), dark: rgb("#124a50"), tint: rgb("#e7f2f3")),
+  red: (acc: rgb("#c62828"), dark: rgb("#8b1a1a"), tint: rgb("#fcebe9")),
+  blue: (acc: rgb("#1f6fb2"), dark: rgb("#154a78"), tint: rgb("#e6f0fa")),
+  amber: (acc: rgb("#b7791f"), dark: rgb("#714a0c"), tint: rgb("#fcf3e2")),
+  heat: (acc: rgb("#c4512b"), dark: rgb("#84331a"), tint: rgb("#fcece5")),
+  green: (acc: rgb("#2e7d4f"), dark: rgb("#1c5233"), tint: rgb("#e8f4ec")),
+  slate: (acc: rgb("#4a5d70"), dark: rgb("#2c3a47"), tint: rgb("#edf1f4")),
+  sealed: (acc: rgb("#5b3f8c"), dark: rgb("#3b2860"), tint: rgb("#f0ebf7")),
+)
 #let hw-sec = state("hw-sec", "")
+#let hw-theme = state("hw-theme", "primary")
+#let hw-sec-icon = state("hw-sec-icon", "file-text")
 #let hw-ink = luma(25)
 #let hw-muted = luma(85)
-#let hw-rule = luma(170)
-#let hw-tint = luma(235)
+#let hw-rule = luma(175)
+#let hw-tint = luma(236)
 #set text(font: "Lato", size: 11pt, fill: hw-ink, lang: "en", hyphenate: false)
 #set par(leading: 0.62em, spacing: 0.9em)
 #set table(stroke: 0.5pt + hw-rule, inset: (x: 5pt, y: 4pt))
 #show table.cell.where(y: 0): set text(weight: "bold")
 
-#let hw-section(short, title, body) = {
+// A line icon (Lucide), drawn in `color`. The SVGs are compiled into the
+// renderer and read by name; `name` is always one of ours.
+#let hw-icon(name, size: 1em, color: hw-ink, weight: 2) = box(baseline: 15%, image(
+  bytes(read("/icons/" + name + ".svg")
+    .replace("currentColor", color.to-hex())
+    .replace("stroke-width=\"2\"", "stroke-width=\"" + str(weight) + "\"")),
+  format: "svg", width: size, height: size))
+
+#let hw-section(short, title, theme, icon, opener, body) = {
   pagebreak(weak: true)
   hw-sec.update(short)
+  hw-theme.update(theme)
+  hw-sec-icon.update(icon)
   counter(page).update(1)
-  block(below: 1.1em, {
-    text(size: 22pt, weight: "bold", title)
-    v(-0.5em)
-    line(length: 100%, stroke: 1.2pt + hw-ink)
-  })
+  let p = hw-pal.at(theme)
+  if opener {
+    block(width: 100%, below: 1.2em, fill: p.tint, stroke: (left: 4pt + p.acc), inset: (left: 12pt, right: 10pt, y: 9pt),
+      grid(columns: (auto, 1fr), column-gutter: 10pt, align: horizon,
+        hw-icon(icon, size: 22pt, color: p.acc),
+        text(size: 21pt, weight: "bold", fill: p.dark, title)))
+  }
   body
 }
-#let hw-h(t) = block(above: 1.4em, below: 0.6em, sticky: true, {
-  line(length: 100%, stroke: 0.5pt + hw-rule)
-  v(-0.2em)
-  text(size: 15pt, weight: "bold", t)
+#let hw-h(p, t) = block(above: 1.5em, below: 0.65em, sticky: true, {
+  text(size: 14.5pt, weight: "bold", fill: p.dark, t)
+  v(-0.6em)
+  line(length: 100%, stroke: 0.6pt + p.acc.lighten(35%))
 })
-#let hw-sub(t) = block(above: 0.9em, below: 0.4em, sticky: true, text(size: 12pt, weight: "bold", t))
+#let hw-sub(p, t) = block(above: 1.1em, below: 0.45em, sticky: true, width: 100%,
+  stroke: (top: 0.5pt + p.acc.lighten(60%)), inset: (top: 6pt),
+  text(size: 11.5pt, weight: "bold", fill: p.dark, t))
 #let hw-p(t) = par(t)
 #let hw-note(t) = block(text(size: 10pt, fill: hw-muted, t))
-#let hw-key(k) = align(center, block(stroke: 1.5pt, inset: 14pt, radius: 4pt, above: 16pt, below: 16pt,
+#let hw-key(k) = align(center, block(stroke: 1.5pt + hw-pal.sealed.acc, inset: 14pt, radius: 4pt, above: 16pt, below: 16pt,
   text(size: 17pt, weight: "bold", tracking: 1.5pt, k)))
-#let hw-pairs(rows) = grid(
-  columns: (32%, 1fr), column-gutter: 10pt, row-gutter: 6pt,
-  ..rows.map(r => (text(fill: hw-muted, r.at(0)), r.at(1))).flatten()
+// An empty value is a line to write on.
+#let hw-pairs(p, rows) = grid(
+  columns: (32%, 1fr), column-gutter: 10pt, row-gutter: 7pt,
+  ..rows.map(r => (text(size: 10pt, weight: "bold", fill: p.dark, r.at(0)),
+    if r.at(1) == "" { box(width: 60%, height: 0.9em, align(bottom, line(length: 100%, stroke: 0.5pt + luma(140)))) } else { r.at(1) })).flatten()
 )
-#let hw-table(cols, rows) = table(
-  columns: cols.len(), fill: (_, y) => if y == 0 { hw-tint },
-  table.header(..cols),
+// Why a life-safety job matters: a quiet line, a small shield, the source small.
+#let hw-safety(p, t, src) = block(above: 0.7em, below: 0.7em, grid(columns: (auto, 1fr), column-gutter: 6pt,
+  hw-icon("shield", size: 11pt, color: p.acc),
+  { t; h(4pt); text(size: 8.5pt, fill: hw-muted)[(Source: #src)] }))
+#let hw-zebra(p) = (_, y) => if y == 0 { p.tint } else if calc.even(y) { p.tint.lighten(55%) }
+#let hw-table(p, cols, rows) = table(
+  columns: cols.len(), fill: hw-zebra(p), stroke: (x: none, y: 0.5pt + hw-rule),
+  table.header(..cols.map(c => text(fill: p.dark, c))),
   ..rows.flatten()
 )
-#let hw-check(cols, rows) = table(
-  columns: (auto,) + (1fr,) * cols.len(), fill: (_, y) => if y == 0 { hw-tint },
-  table.header([Done], ..cols),
-  ..rows.map(r => (box(width: 10pt, height: 10pt, stroke: 0.8pt + hw-ink),) + r).flatten()
+#let hw-check(p, cols, rows) = table(
+  columns: (auto,) + (1fr,) * cols.len(), fill: hw-zebra(p), stroke: (x: none, y: 0.5pt + hw-rule),
+  table.header(text(fill: p.dark)[Done], ..cols.map(c => text(fill: p.dark, c))),
+  ..rows.map(r => (box(width: 11pt, height: 11pt, stroke: 0.9pt + hw-ink, radius: 1.5pt),) + r).flatten()
 )
-#let hw-agenda(groups) = columns(2, gutter: 14pt, {
+#let hw-agenda(p, groups) = columns(2, gutter: 14pt, {
   for g in groups {
-    block(above: 0.9em, below: 0.35em, sticky: true, text(weight: "bold", size: 12pt, g.at(0)))
+    block(above: 0.9em, below: 0.35em, sticky: true, text(weight: "bold", size: 12pt, fill: p.dark, g.at(0)))
     for l in g.at(1) { block(above: 0.45em, below: 0.45em, par(hanging-indent: 1.6em, l)) }
   }
 })
-#let hw-bullets(items) = list(..items)
-#let hw-steps(items) = enum(..items)
+#let hw-bullets(p, items) = list(marker: text(fill: p.acc, sym.bullet), ..items)
+#let hw-steps(p, items) = enum(numbering: n => text(fill: p.dark, weight: "bold", str(n) + "."), ..items)
 #let hw-photos(ps) = grid(
   columns: (1fr, 1fr, 1fr), gutter: 8pt,
   ..ps.map(p => block(breakable: false, {
@@ -251,41 +294,197 @@ pub const PRELUDE: &str = r##"
   columns: (auto, 1fr), gutter: 6pt,
   text(weight: "bold", label), align(bottom, line(length: 100%, stroke: 0.6pt + hw-ink))
 ))
+// A few ruled lines to write on ("Notes since printing").
+#let hw-lines(p, label, n) = block(above: 1em, below: 0.3em, breakable: false, width: 100%, {
+  text(size: 9.5pt, weight: "bold", fill: p.dark, { hw-icon("pencil-line", size: 10pt, color: p.acc); h(4pt); label })
+  for i in range(n) {
+    v(17pt)
+    line(length: 100%, stroke: 0.5pt + luma(150))
+  }
+})
+// A thing's card: a tinted title strip and a light border.
+#let hw-card(p, title, body) = block(width: 100%, above: 1.3em, below: 1.3em, breakable: true,
+  stroke: 0.8pt + p.acc.lighten(40%), radius: 4pt, {
+    block(width: 100%, below: 0pt, sticky: true, fill: p.tint, radius: (top-left: 4pt, top-right: 4pt), inset: (x: 10pt, y: 7pt),
+      text(size: 14pt, weight: "bold", fill: p.dark, title))
+    block(width: 100%, above: 0pt, inset: (x: 10pt, top: 8pt, bottom: 10pt), body)
+  })
+// "Good to know" and "Safety" boxes: an icon, a word and a tint.
+#let hw-callout(kind, title, items) = {
+  let (icon, p) = if kind == "safety" { ("shield-alert", hw-pal.red) } else { ("lightbulb", hw-pal.primary) }
+  block(width: 100%, above: 0.9em, below: 0.9em, fill: p.tint, stroke: (left: 3pt + p.acc), inset: (x: 10pt, y: 8pt),
+    grid(columns: (auto, 1fr), column-gutter: 8pt,
+      hw-icon(icon, size: 15pt, color: p.acc),
+      {
+        text(weight: "bold", fill: p.dark, title)
+        if items.len() == 1 { par(items.at(0)) } else { list(marker: text(fill: p.acc, sym.bullet), ..items) }
+      }))
+}
+// The year-round schedule.
+#let hw-season = (
+  all: ("calendar", hw-pal.primary),
+  spring: ("sprout", hw-pal.green),
+  summer: ("sun", hw-pal.amber),
+  autumn: ("leaf", hw-pal.heat),
+  winter: ("snowflake", hw-pal.blue),
+  years: ("history", hw-pal.slate),
+  needed: ("bell", hw-pal.slate),
+  once: ("check", hw-pal.slate),
+)
+#let hw-year(groups) = for g in groups {
+  let (icon, p) = hw-season.at(g.at(1))
+  block(width: 100%, above: 1.3em, below: 0.5em, sticky: true, fill: p.tint, stroke: (left: 3pt + p.acc), inset: (x: 10pt, y: 6pt),
+    grid(columns: (auto, 1fr), column-gutter: 8pt, align: horizon,
+      hw-icon(icon, size: 16pt, color: p.acc),
+      text(size: 13pt, weight: "bold", fill: p.dark, g.at(0))))
+  for m in g.at(2) {
+    if m.at(0) != "" {
+      block(above: 0.8em, below: 0.25em, sticky: true, inset: (left: 4pt),
+        text(size: 10pt, weight: "bold", fill: p.dark, tracking: 1pt, upper(m.at(0))))
+    }
+    for j in m.at(1) {
+      block(above: 0.2em, below: 0.2em, breakable: false, inset: (left: 4pt, top: 4pt, bottom: 3pt), stroke: (bottom: 0.4pt + luma(215)), width: 100%,
+        grid(columns: (1fr, 46mm), column-gutter: 12pt, align: bottom,
+          par(hanging-indent: 1em, {
+            text(size: 10.5pt, weight: "bold", j.at(0))
+            h(6pt)
+            text(size: 9pt, fill: hw-muted, j.at(1))
+          }),
+          grid(columns: (auto, 1fr), column-gutter: 4pt, align: bottom,
+            text(size: 8.5pt, fill: hw-muted, if j.at(1).starts-with("Once") { "Done on" } else { "Last done" }),
+            line(length: 100%, stroke: 0.5pt + luma(140)))))
+    }
+  }
+}
+// A job's log: the most recent rows, then blank rows to write in.
+#let hw-log(p, title, cols, rows, blank) = block(breakable: false, width: 100%, above: 1.1em, below: 0.5em, {
+  block(below: 0.4em, sticky: true, text(size: 11.5pt, weight: "bold", fill: p.dark, title))
+  table(
+    columns: (25mm,) + (1fr,) * (cols.len() - 2) + (1.5fr,),
+    fill: hw-zebra(p), stroke: (x: none, y: 0.5pt + hw-rule), inset: (x: 5pt, y: 4pt),
+    table.header(..cols.map(c => text(size: 9.5pt, fill: p.dark, c))),
+    ..rows.map(r => r.map(c => text(size: 10pt, c))).flatten(),
+    ..range(blank).map(_ => (box(height: 13pt),) + ([],) * (cols.len() - 1)).flatten()
+  )
+})
+// The front cover of a main volume.
+#let hw-front(title, household, edition, inside) = {
+  let p = hw-pal.primary
+  v(4mm)
+  block(width: 100%, fill: p.tint, stroke: (top: 5pt + p.acc), inset: (x: 18pt, top: 20pt, bottom: 22pt),
+    grid(columns: (1fr, auto), column-gutter: 14pt, align: horizon,
+      {
+        text(size: 10pt, weight: "bold", fill: p.acc, tracking: 1.6pt, upper(edition))
+        v(0.1em)
+        text(size: 32pt, weight: "bold", fill: p.dark, title)
+        if household != "" {
+          v(-0.2em)
+          text(size: 15pt, household)
+        }
+      },
+      hw-icon("house", size: 64pt, color: p.acc, weight: 1.4)))
+  v(5pt)
+  grid(columns: (1fr, auto),
+    text(size: 10.5pt, fill: hw-muted)[Meant to last a year or two. Write changes in the blank spaces.],
+    text(size: 10.5pt, weight: "bold", fill: p.dark)[Printed #hw-printed])
+  v(20pt)
+  text(size: 14pt, weight: "bold", fill: p.dark)[What's inside]
+  v(-0.6em)
+  line(length: 100%, stroke: 0.6pt + p.acc.lighten(35%))
+  v(4pt)
+  let half = calc.ceil(inside.len() / 2)
+  let entry(i) = block(above: 0.7em, below: 0.7em, grid(columns: (18pt, 1fr), column-gutter: 8pt, align: horizon,
+    hw-icon(i.at(1), size: 15pt, color: hw-pal.at(i.at(0)).acc),
+    text(size: 11.5pt, i.at(2))))
+  grid(columns: (1fr, 1fr), column-gutter: 16pt,
+    { for i in inside.slice(0, half) { entry(i) } },
+    { for i in inside.slice(half) { entry(i) } })
+  v(1fr)
+  block(width: 100%, stroke: 1.5pt + hw-pal.red.acc, radius: 4pt, inset: (x: 12pt, y: 10pt),
+    grid(columns: (auto, 1fr), column-gutter: 10pt, align: horizon,
+      hw-icon("triangle-alert", size: 22pt, color: hw-pal.red.acc),
+      {
+        text(size: 13pt, weight: "bold", fill: hw-pal.red.dark)[In an emergency, turn to the next page.]
+        linebreak()
+        text(size: 10.5pt)[Where to shut off the water, gas and power, and who to call.]
+      }))
+}
+// The cover of an inventory or an inspection.
 #let hw-cover(title, subtitle, lines) = {
-  v(18%)
-  text(size: 30pt, weight: "bold", title)
-  v(0.2em)
-  text(size: 16pt, subtitle)
-  v(1.5em)
+  let p = hw-pal.primary
+  v(14%)
+  block(width: 100%, fill: p.tint, stroke: (top: 5pt + p.acc), inset: (x: 18pt, top: 18pt, bottom: 20pt), {
+    text(size: 30pt, weight: "bold", fill: p.dark, title)
+    v(0.1em)
+    text(size: 16pt, subtitle)
+  })
+  v(1.2em)
   for l in lines { par(text(size: 12pt, l)) }
 }
+// The sealed volume's cover: unmistakably different.
+#let hw-cover-sealed(title, subtitle, lines) = {
+  let p = hw-pal.sealed
+  block(width: 100%, height: 100%, stroke: 2.5pt + p.acc, radius: 6pt, inset: 22pt, {
+    align(center, {
+      v(10pt)
+      hw-icon("lock", size: 58pt, color: p.acc, weight: 1.6)
+      v(6pt)
+      text(size: 44pt, weight: "bold", fill: p.dark, tracking: 8pt)[SEALED]
+      v(-0.4em)
+      text(size: 17pt, weight: "bold", fill: p.dark)[Keep in a safe place]
+      v(4pt)
+      line(length: 60%, stroke: 1pt + p.acc)
+      v(10pt)
+      text(size: 24pt, weight: "bold", title)
+      linebreak()
+      text(size: 14pt, subtitle)
+    })
+    v(14pt)
+    for l in lines { par(text(size: 11.5pt, l)) }
+    v(1fr)
+    block(width: 100%, fill: p.tint, inset: 12pt, radius: 4pt, {
+      text(size: 10pt, weight: "bold", fill: p.dark)[Printed #hw-printed]
+      v(6pt)
+      grid(columns: (auto, 1fr, auto, 1fr), column-gutter: 6pt, row-gutter: 16pt, align: bottom,
+        text(size: 10.5pt)[Sealed on], line(length: 100%, stroke: 0.6pt + hw-ink),
+        text(size: 10.5pt)[by], line(length: 100%, stroke: 0.6pt + hw-ink),
+        text(size: 10.5pt)[Kept at], grid.cell(colspan: 3, line(length: 100%, stroke: 0.6pt + hw-ink)))
+    })
+  })
+}
+#let hw-em-icon(name, f) = box(fill: hw-pal.red.tint, radius: 4pt, inset: 5pt * f,
+  hw-icon(name, size: 24pt * f, color: hw-pal.red.acc))
 #let hw-emergency-at(f, shutoffs, photos, calls, actions) = {
+  let r = hw-pal.red
   set text(size: 13pt * f)
   set par(spacing: 0.5em, leading: 0.5em)
   grid(columns: (1.15fr, 1fr), gutter: 14pt,
     block({
-      text(size: 16pt * f, weight: "bold")[Shut it off]
-      v(0.2em)
+      text(size: 16pt * f, weight: "bold", fill: r.dark)[Shut it off]
+      v(0.3em)
       if shutoffs.len() == 0 {
         text(fill: hw-muted)[Not recorded yet. Write it here:]
         v(2.2em)
         line(length: 100%, stroke: 0.6pt + hw-ink)
       }
       for s in shutoffs {
-        block(below: 0.8em, breakable: false, {
-          text(weight: "bold", s.at(0))
-          linebreak()
-          s.at(1)
-        })
+        block(below: 0.75em, breakable: false,
+          grid(columns: (auto, 1fr), column-gutter: 8pt,
+            hw-em-icon(s.at(0), f),
+            {
+              text(weight: "bold", s.at(1))
+              linebreak()
+              s.at(2)
+            }))
       }
     }),
-    block(fill: hw-tint, inset: 9pt, radius: 3pt, width: 100%, {
-      text(size: 16pt * f, weight: "bold")[Who to call]
-      v(0.2em)
+    block(fill: r.tint, stroke: (left: 3pt + r.acc), inset: 9pt, width: 100%, {
+      text(size: 16pt * f, weight: "bold", fill: r.dark, { hw-icon("phone", size: 15pt * f, color: r.acc); h(5pt); [Who to call] })
+      v(0.3em)
       block(below: 0.8em, {
         text(weight: "bold")[Fire, gas, carbon monoxide, injury]
         linebreak()
-        text(size: 15pt * f, weight: "bold")[911]
+        text(size: 17pt * f, weight: "bold", fill: r.dark)[911]
         text(size: 10pt * f)[ (or your local emergency number)]
       })
       for c in calls {
@@ -308,10 +507,10 @@ pub const PRELUDE: &str = r##"
   v(0.5em)
   set text(size: 12pt * f)
   grid(columns: (1fr, 1fr), gutter: 9pt,
-    ..actions.map(a => block(stroke: 1.2pt + hw-ink, inset: 8pt, radius: 3pt, width: 100%, breakable: false, {
-      text(size: 14pt * f, weight: "bold", a.at(0))
+    ..actions.map(a => block(stroke: 1.2pt + r.acc, inset: 8pt, radius: 4pt, width: 100%, breakable: false, {
+      text(size: 14pt * f, weight: "bold", fill: r.dark, { hw-icon(a.at(0), size: 14pt * f, color: r.acc); h(5pt); a.at(1) })
       v(0.15em)
-      enum(spacing: 0.45em, ..a.at(1))
+      enum(spacing: 0.45em, numbering: n => text(weight: "bold", fill: r.dark, str(n) + "."), ..a.at(2))
     })))
 }
 // A floor plan, scaled to the page width (and at most 165mm tall).
@@ -355,10 +554,10 @@ pub const PRELUDE: &str = r##"
   })
 })
 // The emergency page is one page, always (D-42): if a household has
-// recorded a lot, the type gets smaller until it fits. 18mm is left for
-// the section title above it.
+// recorded a lot, the type gets smaller until it fits. 24mm is left for
+// the section opener above it.
 #let hw-emergency(shutoffs, photos, calls, actions) = layout(size => {
-  let room = size.height - 18mm
+  let room = size.height - 24mm
   // Read in a crisis: body text never below 11pt (13pt x 0.85). A page
   // that still does not fit carries on overleaf rather than shrinking.
   let chosen = 0.85
@@ -378,13 +577,119 @@ pub const PRELUDE: &str = r##"
 })
 "##;
 
-fn block(out: &mut String, b: &Block) {
+/// Every icon the typesetter may name. Each is a file in `icons/`,
+/// compiled into the renderer (checked by a test there).
+pub const ICONS: &[&str] = &[
+    "bell",
+    "book-open",
+    "calendar",
+    "check",
+    "clipboard-list",
+    "droplet",
+    "file-text",
+    "flame",
+    "hammer",
+    "history",
+    "house",
+    "info",
+    "key-round",
+    "leaf",
+    "lightbulb",
+    "lock",
+    "map",
+    "pencil-line",
+    "phone",
+    "shield",
+    "shield-alert",
+    "siren",
+    "snowflake",
+    "sprout",
+    "sun",
+    "tree-deciduous",
+    "triangle-alert",
+    "users",
+    "washing-machine",
+    "wrench",
+    "zap",
+    "zap-off",
+];
+
+/// A section's colour and icon, from its key (never from household text).
+pub fn look(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "emergency" => ("red", "triangle-alert"),
+        "about" => ("primary", "book-open"),
+        "glance" => ("primary", "clipboard-list"),
+        "house" => ("primary", "house"),
+        "facts" => ("slate", "info"),
+        "things:safety" => ("red", "shield"),
+        "things:plumbing" => ("blue", "droplet"),
+        "things:heating_cooling" => ("heat", "flame"),
+        "things:electrical" => ("amber", "zap"),
+        "things:appliances" => ("primary", "washing-machine"),
+        "things:structure" => ("slate", "hammer"),
+        "things:exterior" => ("green", "tree-deciduous"),
+        "things:yard" => ("green", "leaf"),
+        "things:general" => ("primary", "wrench"),
+        "calendar" => ("primary", "calendar"),
+        "history" => ("slate", "history"),
+        "documents" => ("slate", "file-text"),
+        "contacts" => ("primary", "phone"),
+        "accounts" => ("slate", "users"),
+        "cover" | "things" | "signoff" => ("primary", "clipboard-list"),
+        "totals" => ("slate", "file-text"),
+        "sealed:recovery" => ("sealed", "key-round"),
+        "sealed:accounts" => ("sealed", "users"),
+        k if k.starts_with("sealed:") => ("sealed", "lock"),
+        k if k.starts_with("plan") => ("slate", "map"),
+        k if k.starts_with("room:") => ("primary", "house"),
+        _ => ("primary", "file-text"),
+    }
+}
+
+/// The picture beside a shutoff on the emergency page, from its label.
+fn shutoff_icon(label: &str) -> &'static str {
+    let l = label.to_lowercase();
+    if l.contains("gas") || l.contains("propane") || l.contains("oil") {
+        "flame"
+    } else if l.contains("water") || l.contains("well") || l.contains("valve") {
+        "droplet"
+    } else if l.contains("electric")
+        || l.contains("breaker")
+        || l.contains("panel")
+        || l.contains("power")
+        || l.contains("fuse")
+    {
+        "zap"
+    } else {
+        "triangle-alert"
+    }
+}
+
+/// The picture beside an emergency action box, from its (fixed) title.
+fn action_icon(title: &str) -> &'static str {
+    match title {
+        "Gas smell" => "flame",
+        "Carbon monoxide alarm" => "siren",
+        "Water leak" => "droplet",
+        "No power" => "zap-off",
+        _ => "triangle-alert",
+    }
+}
+
+const YEAR_KINDS: [&str; 8] = [
+    "all", "spring", "summer", "autumn", "winter", "years", "needed", "once",
+];
+
+fn block(out: &mut String, b: &Block, theme: &str) {
+    // The section's palette entry; `theme` is one of ours (see `look`).
+    let p = format!("hw-pal.{theme}");
     match b {
         Block::Heading { text } => {
-            let _ = writeln!(out, "#hw-h({})", lit(text));
+            let _ = writeln!(out, "#hw-h({p}, {})", lit(text));
         }
         Block::Subheading { text } => {
-            let _ = writeln!(out, "#hw-sub({})", lit(text));
+            let _ = writeln!(out, "#hw-sub({p}, {})", lit(text));
         }
         Block::Para { text } => {
             let _ = writeln!(out, "#hw-p({})", lit(text));
@@ -401,10 +706,10 @@ fn block(out: &mut String, b: &Block) {
             }
         },
         Block::Pairs { rows } => {
-            let _ = writeln!(out, "#hw-pairs({})", pairs(rows));
+            let _ = writeln!(out, "#hw-pairs({p}, {})", pairs(rows));
         }
         Block::Table { columns, rows } => {
-            let _ = writeln!(out, "#hw-table({}, {})", arr(columns), arr2(rows));
+            let _ = writeln!(out, "#hw-table({p}, {}, {})", arr(columns), arr2(rows));
         }
         Block::Agenda { groups } => {
             let mut g = String::from("(");
@@ -412,22 +717,28 @@ fn block(out: &mut String, b: &Block) {
                 let _ = write!(g, "({}, {}), ", lit(h), arr(lines));
             }
             g.push(')');
-            let _ = writeln!(out, "#hw-agenda({g})");
+            let _ = writeln!(out, "#hw-agenda({p}, {g})");
         }
         Block::Checklist { columns, rows } => {
-            let _ = writeln!(out, "#hw-check({}, {})", arr(columns), arr2(rows));
+            let _ = writeln!(out, "#hw-check({p}, {}, {})", arr(columns), arr2(rows));
         }
         Block::Bullets { items } => {
-            let _ = writeln!(out, "#hw-bullets({})", arr(items));
+            let _ = writeln!(out, "#hw-bullets({p}, {})", arr(items));
         }
         Block::Steps { items } => {
-            let _ = writeln!(out, "#hw-steps({})", arr(items));
+            let _ = writeln!(out, "#hw-steps({p}, {})", arr(items));
         }
         Block::Photos { photos: ps } => {
             let _ = writeln!(out, "#hw-photos({})", photos(ps));
         }
         Block::WriteIn { label } => {
             let _ = writeln!(out, "#hw-write({})", lit(label));
+        }
+        Block::SafetyLine { text, source } => {
+            let _ = writeln!(out, "#hw-safety({p}, {}, {})", lit(text), lit(source));
+        }
+        Block::Lines { label, lines } => {
+            let _ = writeln!(out, "#hw-lines({p}, {}, {})", lit(label), lines.min(&12));
         }
         Block::Plan { drawing } => {
             let _ = writeln!(out, "#hw-plan({})", plan(drawing));
@@ -449,12 +760,95 @@ fn block(out: &mut String, b: &Block) {
             subtitle,
             lines,
         } => {
+            let f = if theme == "sealed" {
+                "hw-cover-sealed"
+            } else {
+                "hw-cover"
+            };
             let _ = writeln!(
                 out,
-                "#hw-cover({}, {}, {})",
+                "#{f}({}, {}, {})",
                 lit(title),
                 lit(subtitle),
                 arr(lines)
+            );
+        }
+        Block::Front {
+            title,
+            household,
+            edition,
+            inside,
+        } => {
+            let mut v = String::from("(");
+            for (key, t) in inside {
+                let (th, icon) = look(key);
+                let _ = write!(v, "({}, {}, {}), ", lit(th), lit(icon), lit(t));
+            }
+            v.push(')');
+            let _ = writeln!(
+                out,
+                "#hw-front({}, {}, {}, {v})",
+                lit(title),
+                lit(household),
+                lit(edition)
+            );
+        }
+        Block::Card { title, blocks } => {
+            let _ = writeln!(out, "#hw-card({p}, {})[", lit(title));
+            for b in blocks {
+                block(out, b, theme);
+            }
+            out.push_str("]\n");
+        }
+        Block::Callout { kind, title, items } => {
+            let k = match kind {
+                CalloutKind::GoodToKnow => "info",
+                CalloutKind::Safety => "safety",
+            };
+            let _ = writeln!(
+                out,
+                "#hw-callout({}, {}, {})",
+                lit(k),
+                lit(title),
+                arr(items)
+            );
+        }
+        Block::Year { groups } => {
+            let mut g = String::from("(");
+            for x in groups {
+                let kind = if YEAR_KINDS.contains(&x.kind.as_str()) {
+                    x.kind.as_str()
+                } else {
+                    "all"
+                };
+                let mut months = String::from("(");
+                for (m, jobs) in &x.months {
+                    let _ = write!(months, "({}, {}), ", lit(m), pairs(jobs));
+                }
+                months.push(')');
+                let _ = write!(g, "({}, {}, {months}), ", lit(&x.title), lit(kind));
+            }
+            g.push(')');
+            let _ = writeln!(out, "#hw-year({g})");
+        }
+        Block::Log {
+            title,
+            columns,
+            rows,
+            blank,
+        } => {
+            // The log's columns are ours; at least two keep the widths sane.
+            let mut cols = columns.clone();
+            while cols.len() < 2 {
+                cols.push(String::new());
+            }
+            let _ = writeln!(
+                out,
+                "#hw-log({p}, {}, {}, {}, {})",
+                lit(title),
+                arr(&cols),
+                arr2(rows),
+                blank.min(&20)
             );
         }
         Block::Emergency {
@@ -463,10 +857,20 @@ fn block(out: &mut String, b: &Block) {
             calls,
             actions: a,
         } => {
+            let mut sh = String::from("(");
+            for (label, place) in shutoffs {
+                let _ = write!(
+                    sh,
+                    "({}, {}, {}), ",
+                    lit(shutoff_icon(label)),
+                    lit(label),
+                    lit(place)
+                );
+            }
+            sh.push(')');
             let _ = writeln!(
                 out,
-                "#hw-emergency({}, {}, {}, {})",
-                pairs(shutoffs),
+                "#hw-emergency({sh}, {}, {}, {})",
                 photos(ps),
                 pairs(calls),
                 actions(a)
@@ -476,9 +880,24 @@ fn block(out: &mut String, b: &Block) {
 }
 
 fn section(out: &mut String, s: &Section) {
-    let _ = writeln!(out, "#hw-section({}, {})[", lit(&s.short), lit(&s.title));
+    let (theme, icon) = look(&s.key);
+    // Covers have no opener band and no footer.
+    let cover = s
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::Cover { .. } | Block::Front { .. }));
+    let short = if cover { "" } else { s.short.as_str() };
+    let _ = writeln!(
+        out,
+        "#hw-section({}, {}, {}, {}, {})[",
+        lit(short),
+        lit(&s.title),
+        lit(theme),
+        lit(icon),
+        !cover
+    );
     for b in &s.blocks {
-        block(out, b);
+        block(out, b, theme);
     }
     out.push_str("]\n");
 }
@@ -487,6 +906,8 @@ fn section(out: &mut String, s: &Section) {
 pub fn source(doc: &Document, printed: &str, paper: Paper) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "#set document(title: {})", lit(&doc.title));
+    // `printed` is our own formatted date, but escape it anyway.
+    let _ = writeln!(out, "#let hw-printed = {}", lit(printed));
     out.push_str(PRELUDE);
     let footer_left = match doc.volume {
         Volume::Main => doc.title.clone(),
@@ -494,11 +915,21 @@ pub fn source(doc: &Document, printed: &str, paper: Paper) -> String {
     };
     let _ = writeln!(
         out,
-        "#set page(paper: \"{}\", margin: (x: 18mm, top: 16mm, bottom: 20mm), footer: context {{\n  set text(size: 9pt, fill: hw-muted)\n  grid(columns: (1fr, auto), gutter: 8pt, {}, [Printed {} · #hw-sec.get() #counter(page).display()])\n}})",
+        "#set page(paper: \"{}\", margin: (x: 18mm, top: 16mm, bottom: 22mm), footer: context {{
+  let sec = hw-sec.get()
+  if sec != \"\" {{
+    let p = hw-pal.at(hw-theme.get())
+    line(length: 100%, stroke: 0.6pt + p.acc)
+    v(-5pt)
+    set text(size: 9pt, fill: hw-muted)
+    grid(columns: (auto, 1fr, auto), column-gutter: 10pt, align: horizon,
+      {{ hw-icon(hw-sec-icon.get(), size: 11pt, color: p.acc); h(4pt); text(weight: \"bold\", fill: p.dark)[#sec #counter(page).display()] }},
+      align(center, {}),
+      [Printed #hw-printed])
+  }}
+}})",
         paper.typst(),
         lit(&footer_left),
-        // `printed` is our own formatted date, but escape it anyway.
-        format_args!("#{}", lit(printed)),
     );
     for s in &doc.sections {
         section(&mut out, s);
@@ -519,6 +950,53 @@ mod tests {
         assert_eq!(lit("bell\u{7}"), "\"bell \"");
         // Markup characters need nothing inside a string literal.
         assert_eq!(lit("#set $x$ *b* _i_ `c`"), "\"#set $x$ *b* _i_ `c`\"");
+    }
+
+    #[test]
+    fn every_section_look_uses_a_known_icon_and_colour() {
+        let themes = [
+            "primary", "red", "blue", "amber", "heat", "green", "slate", "sealed",
+        ];
+        for key in [
+            "emergency",
+            "about",
+            "glance",
+            "house",
+            "facts",
+            "plan:1",
+            "things:safety",
+            "things:plumbing",
+            "things:heating_cooling",
+            "things:electrical",
+            "things:appliances",
+            "things:structure",
+            "things:exterior",
+            "things:yard",
+            "things:general",
+            "calendar",
+            "history",
+            "documents",
+            "contacts",
+            "accounts",
+            "cover",
+            "sealed:cover",
+            "sealed:recovery",
+            "room:0",
+            "anything",
+        ] {
+            let (t, i) = look(key);
+            assert!(themes.contains(&t), "{key}");
+            assert!(PRELUDE.contains(&format!("  {t}: (acc:")), "{t}");
+            assert!(ICONS.contains(&i), "{key}: {i}");
+        }
+        for l in [
+            "Water main",
+            "Gas shutoff",
+            "Electrical panel",
+            "Attic hatch",
+        ] {
+            assert!(ICONS.contains(&shutoff_icon(l)));
+        }
     }
 
     #[test]

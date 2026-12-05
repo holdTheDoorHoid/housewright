@@ -2,7 +2,7 @@
 
 use housewright_core::fields::FieldValue;
 use housewright_core::profile::*;
-use housewright_core::schedule::{Schedule, Season, Unit};
+use housewright_core::schedule::{Climate, Schedule, Season, Unit};
 use jiff::civil::Date;
 
 const MONTHS: [&str; 12] = [
@@ -38,7 +38,8 @@ pub fn month(d: Date) -> String {
     format!("{} {}", MONTHS_LONG[(d.month() - 1) as usize], d.year())
 }
 
-fn month_name(m: u8) -> &'static str {
+/// "March"
+pub fn month_name(m: u8) -> &'static str {
     MONTHS_LONG
         .get(usize::from(m.clamp(1, 12)) - 1)
         .copied()
@@ -131,10 +132,35 @@ fn season(s: Season) -> &'static str {
     match s {
         Season::Spring => "Every spring",
         Season::Summer => "Every summer",
-        Season::Autumn => "Every autumn",
+        Season::Autumn => "Every fall",
         Season::Winter => "Every winter",
         Season::BeforeFirstFrost => "Every year before the first frost",
         Season::AfterLastFrost => "Every spring after the last frost",
+    }
+}
+
+/// A frost-timed job in words: "Every year before the first frost (around
+/// Oct 21)", from the home's climate when it is known. No year.
+pub fn frost(s: Season, climate: &Climate) -> String {
+    let (base, doy) = match s {
+        Season::BeforeFirstFrost => ("Every year before the first frost", climate.first_frost_doy),
+        Season::AfterLastFrost => ("Every spring after the last frost", climate.last_frost_doy),
+        other => return season(other).into(),
+    };
+    // The frost date as a day of a non-leap year, as the climate data has it.
+    let day = doy.and_then(|d| {
+        Date::new(2025, 1, 1)
+            .ok()?
+            .checked_add(jiff::Span::new().days(i64::from(d.clamp(1, 365)) - 1))
+            .ok()
+    });
+    match day {
+        Some(d) => format!(
+            "{base} (around {} {})",
+            MONTHS[(d.month() - 1) as usize],
+            d.day()
+        ),
+        None => base.into(),
     }
 }
 

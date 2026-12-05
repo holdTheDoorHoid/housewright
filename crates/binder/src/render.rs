@@ -27,6 +27,50 @@ const FONT_FILES: &[&[u8]] = &[
     include_bytes!("../fonts/Lato-Bold.ttf"),
 ];
 
+/// Line icons, compiled in like the fonts: Lucide (ISC licence; see
+/// `icons/LICENSE.txt` and docs/THIRD-PARTY.md). Typst reads them as
+/// `/icons/<name>.svg`; nothing else is ever fetched. The household's own
+/// files are only ever named `img/…`, so they cannot replace one.
+macro_rules! icon {
+    ($n:literal) => {
+        ($n, include_bytes!(concat!("../icons/", $n, ".svg")))
+    };
+}
+pub const ICON_FILES: &[(&str, &[u8])] = &[
+    icon!("bell"),
+    icon!("book-open"),
+    icon!("calendar"),
+    icon!("check"),
+    icon!("clipboard-list"),
+    icon!("droplet"),
+    icon!("file-text"),
+    icon!("flame"),
+    icon!("hammer"),
+    icon!("history"),
+    icon!("house"),
+    icon!("info"),
+    icon!("key-round"),
+    icon!("leaf"),
+    icon!("lightbulb"),
+    icon!("lock"),
+    icon!("map"),
+    icon!("pencil-line"),
+    icon!("phone"),
+    icon!("shield"),
+    icon!("shield-alert"),
+    icon!("siren"),
+    icon!("snowflake"),
+    icon!("sprout"),
+    icon!("sun"),
+    icon!("tree-deciduous"),
+    icon!("triangle-alert"),
+    icon!("users"),
+    icon!("washing-machine"),
+    icon!("wrench"),
+    icon!("zap"),
+    icon!("zap-off"),
+];
+
 struct Fonts {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
@@ -126,9 +170,15 @@ pub fn render(
     today: jiff::civil::Date,
 ) -> Result<Rendered, RenderError> {
     let main = Source::new(file_id("/main.typ"), source.to_string());
-    let files = files
+    let files = ICON_FILES
         .iter()
-        .map(|(name, bytes)| (file_id(&format!("/{name}")), Bytes::new(bytes.clone())))
+        .map(|(name, bytes)| (file_id(&format!("/icons/{name}.svg")), Bytes::new(*bytes)))
+        .chain(
+            files
+                .iter()
+                .filter(|(name, _)| !name.starts_with("icons/"))
+                .map(|(name, bytes)| (file_id(&format!("/{name}")), Bytes::new(bytes.clone()))),
+        )
         .collect();
     let today = Datetime::from_ymd(
         i32::from(today.year()),
@@ -179,6 +229,26 @@ mod tests {
         .unwrap();
         assert_eq!(r.pages, 1);
         assert!(r.pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn every_icon_the_typesetter_names_is_compiled_in() {
+        for name in crate::typeset::ICONS {
+            assert!(
+                ICON_FILES.iter().any(|(n, _)| n == name),
+                "{name} is not in icons/"
+            );
+        }
+        // Small, so the web typesetter barely grows (D-367).
+        let total: usize = ICON_FILES.iter().map(|(_, b)| b.len()).sum();
+        assert!(total < 24 * 1024, "{total} bytes of icons");
+        // An icon draws, recoloured, in the closed world.
+        let r = render(
+            "#let hw-printed = \"x\"\n#image(bytes(read(\"/icons/droplet.svg\").replace(\"currentColor\", \"#1f6fb2\")), format: \"svg\", width: 1cm)",
+            &BTreeMap::new(),
+            jiff::civil::date(2026, 1, 1),
+        );
+        assert!(r.is_ok());
     }
 
     #[test]

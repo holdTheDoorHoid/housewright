@@ -98,10 +98,16 @@
     info = await call('set_paper', { paper: p });
   }
 
-  async function setReminder(on: boolean) {
+  async function setReminder(on: boolean, years?: 1 | 2) {
     try {
-      info = await call('set_binder_reminder', { on });
-      toast({ text: on ? 'You will be reminded once a year.' : 'Yearly reminder switched off.' });
+      info = await call('set_binder_reminder', years ? { on, years } : { on });
+      toast({
+        text: on
+          ? years === 2
+            ? 'You will be reminded every two years.'
+            : 'You will be reminded once a year.'
+          : 'Reprint reminder switched off.',
+      });
     } catch (err) {
       toast({ text: errorText(err) });
     }
@@ -248,11 +254,18 @@
     {#if info.reminder}
       <div class="card reminder">
         {#if info.reminder.active}
-          <p>You will be reminded once a year to reprint the changed sections.</p>
+          <p>
+            You will be reminded {(info.reminder.years ?? 1) === 2 ? 'every two years' : 'once a year'} to reprint the changed
+            sections.
+          </p>
           <button class="quiet" onclick={() => setReminder(false)}>Switch the reminder off</button>
         {:else}
-          <p>A binder helps most when it is up to date. Want a reminder once a year to reprint what changed?</p>
-          <button onclick={() => setReminder(true)}>Remind me once a year</button>
+          <p>
+            The binder is made to last a year or two: changes can be written in by hand. Want a reminder every year or two
+            to reprint what changed?
+          </p>
+          <button onclick={() => setReminder(true, 1)}>Remind me once a year</button>
+          <button class="quiet" onclick={() => setReminder(true, 2)}>Every two years</button>
         {/if}
       </div>
     {/if}
