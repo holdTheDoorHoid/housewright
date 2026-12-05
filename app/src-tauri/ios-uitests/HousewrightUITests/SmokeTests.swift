@@ -210,6 +210,13 @@ final class SmokeTests: XCTestCase {
         binderLink.tap()
         let print = app.buttons["Print the whole binder"].firstMatch
         waitFor(print, "Print the whole binder")
+        // The button sits below the fold (the binder screen gained a link to
+        // "Get to know your home", D-369), under the tab bar: bring it up
+        // before tapping, as for Allow reminders above.
+        for _ in 0..<4 where !print.isHittable {
+            app.swipeUp()
+            sleep(1)
+        }
         shot("14-binder")
         print.tap()
         // Quick Look is a native screen over the WebView, titled with the
@@ -218,6 +225,12 @@ final class SmokeTests: XCTestCase {
             NSPredicate(format: "identifier CONTAINS %@ OR label CONTAINS %@", "house-binder", "house-binder")
         ).firstMatch
         let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "house-binder")).firstMatch
+        // A tap that lands while the WebView is still settling can be lost:
+        // if nothing has opened after a minute, tap once more.
+        if !quickLook.waitForExistence(timeout: 60) && !title.exists && print.exists && print.isHittable {
+            note("Quick Look not open after 60 s; tapping Print again")
+            print.tap()
+        }
         if !quickLook.waitForExistence(timeout: 180) && !title.waitForExistence(timeout: 5) {
             shot("failed-waiting-for-Quick-Look")
             XCTFail("the binder did not open in Quick Look")
