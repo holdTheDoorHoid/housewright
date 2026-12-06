@@ -96,6 +96,8 @@ export interface Card {
   title: string;
   item_id: string | null;
   item_name: string | null;
+  /** Its thing's kind ("plumbing"), for the section colour and icon (D-371). */
+  category?: string | null;
   room_name: string | null;
   state: TaskState;
   state_label: string;

@@ -56,6 +56,7 @@
   import Inspection from './screens/Inspection.svelte';
   import PreviewNotice from './screens/PreviewNotice.svelte';
   import { PREVIEW } from './lib/preview';
+  import Tabs from './screens/Tabs.svelte';
 
   let fatal = $state<{ text: string; locked: boolean; stopped?: boolean } | null>(null);
 
@@ -121,10 +122,10 @@
   // (do), House (the things), Plan (every task), More (records, supplies,
   // rentals, settings).
   const tabs = [
-    { hash: '#/', name: 'today', label: 'Today' },
-    { hash: '#/things', name: 'things', label: 'House' },
-    { hash: '#/tasks', name: 'tasks', label: 'Plan' },
-    { hash: '#/more', name: 'more', label: 'More' },
+    { hash: '#/', name: 'today', label: 'Today', icon: 'calendar' },
+    { hash: '#/things', name: 'things', label: 'House', icon: 'house' },
+    { hash: '#/tasks', name: 'tasks', label: 'Plan', icon: 'list-checks' },
+    { hash: '#/more', name: 'more', label: 'More', icon: 'layout-grid' },
   ];
   // Screens about one property (Phase 12): with "All properties" in view
   // they ask which property first.
@@ -225,11 +226,7 @@
     {/if}
   </main>
   {#if app.route.name !== 'questions'}
-  <nav aria-label="Main">
-    {#each tabs as t (t.name)}
-      <a href={t.hash} aria-current={current === t.name ? 'page' : undefined}>{t.label}</a>
-    {/each}
-  </nav>
+  <Tabs {tabs} {current} />
   {/if}
 {/if}
 
@@ -254,35 +251,11 @@
     margin: 0 auto;
     padding: calc(env(safe-area-inset-top) + 1rem) 1rem calc(6rem + env(safe-area-inset-bottom));
   }
-  nav {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    display: flex;
-    background: var(--surface);
-    border-top: 1px solid var(--line);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-  nav a {
-    flex: 1;
-    min-height: 60px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--muted);
-    text-decoration: none;
-    font-weight: 550;
-  }
-  nav a[aria-current='page'] {
-    color: var(--accent);
-    box-shadow: inset 0 3px 0 var(--accent);
-  }
   .toast {
     position: fixed;
     left: 0.75rem;
     right: 0.75rem;
-    bottom: calc(70px + env(safe-area-inset-bottom));
+    bottom: calc(4.6rem + env(safe-area-inset-bottom));
     max-width: 38rem;
     margin: 0 auto;
     background: var(--text);

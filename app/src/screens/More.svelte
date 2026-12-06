@@ -5,6 +5,7 @@
   import { app } from '../lib/state.svelte';
   import { call } from '../lib/api';
   import { PREVIEW } from '../lib/preview';
+  import Icon from './Icon.svelte';
 
   const several = $derived((app.status?.properties.length ?? 0) > 1);
   let asked = $state(false);
@@ -31,34 +32,35 @@
     }
   }
 
-  type Link = { href: string; label: string; hint?: string };
+  // Each row has one of the binder's icons beside its word (D-371).
+  type Link = { href: string; label: string; hint?: string; icon: string };
   const records: Link[] = [
-    { href: '#/binder', label: 'House binder', hint: 'Print' },
-    { href: '#/contractors', label: 'Contractors' },
-    { href: '#/costs', label: 'Costs' },
-    { href: '#/insurance', label: 'Insurance list' },
-    { href: '#/history', label: 'Activity', hint: 'Who did what' },
+    { href: '#/binder', label: 'House binder', hint: 'Print', icon: 'book-open' },
+    { href: '#/contractors', label: 'Contractors', icon: 'phone' },
+    { href: '#/costs', label: 'Costs', icon: 'file-text' },
+    { href: '#/insurance', label: 'Insurance list', icon: 'shield' },
+    { href: '#/history', label: 'Activity', hint: 'Who did what', icon: 'history' },
   ];
   const supplies: Link[] = [
-    { href: '#/supplies', label: 'Tools and supplies' },
-    { href: '#/shopping', label: 'Shopping list' },
+    { href: '#/supplies', label: 'Tools and supplies', icon: 'wrench' },
+    { href: '#/shopping', label: 'Shopping list', icon: 'clipboard-list' },
   ];
   const rentalLinks = $derived<Link[]>([
-    ...(several ? [{ href: '#/portfolio', label: 'Your properties' }] : []),
-    { href: '#/reports', label: 'Problem reports' },
-    { href: '#/links', label: 'Report and job links' },
-    { href: '#/inspections', label: 'Inspections' },
-    { href: '#/alarm-log', label: 'Smoke and CO alarm log', hint: 'Per unit' },
+    ...(several ? [{ href: '#/portfolio', label: 'Your properties', icon: 'house' }] : []),
+    { href: '#/reports', label: 'Problem reports', icon: 'triangle-alert' },
+    { href: '#/links', label: 'Report and job links', icon: 'key-round' },
+    { href: '#/inspections', label: 'Inspections', icon: 'clipboard-list' },
+    { href: '#/alarm-log', label: 'Smoke and CO alarm log', hint: 'Per unit', icon: 'bell' },
   ]);
   const settings: Link[] = [
-    { href: '#/home-details', label: 'Home details', hint: 'ZIP code, names, time zone' },
-    { href: '#/deep', label: 'Get to know your home', hint: 'Fills in your binder' },
-    { href: '#/settings', label: 'Reminders, calendar and settings' },
-    { href: '#/sync', label: 'Sync and devices' },
-    { href: '#/properties', label: 'Properties and units' },
-    { href: '#/home-assistant', label: 'Connect and extend', hint: 'Home Assistant' },
+    { href: '#/home-details', label: 'Home details', hint: 'ZIP code, names, time zone', icon: 'house' },
+    { href: '#/deep', label: 'Get to know your home', hint: 'Fills in your binder', icon: 'pencil-line' },
+    { href: '#/settings', label: 'Reminders, calendar and settings', icon: 'settings' },
+    { href: '#/sync', label: 'Sync and devices', icon: 'refresh-cw' },
+    { href: '#/properties', label: 'Properties and units', icon: 'map' },
+    { href: '#/home-assistant', label: 'Connect and extend', hint: 'Home Assistant', icon: 'lightbulb' },
     // No hosting in a preview build (D-366).
-    ...(PREVIEW ? [] : [{ href: '#/extras', label: 'Hosting and extras' }]),
+    ...(PREVIEW ? [] : [{ href: '#/extras', label: 'Hosting and extras', icon: 'plus' }]),
   ];
 </script>
 
@@ -70,7 +72,11 @@
     <ul class="list card" aria-labelledby={id}>
       {#each links as l (l.href)}
         <li>
-          <a href={l.href}><span>{l.label}</span>{#if l.hint}<span class="muted small">{l.hint}</span>{/if}</a>
+          <a href={l.href}
+            ><span class="ic"><Icon name={l.icon} /></span><span class="word">{l.label}</span>{#if l.hint}<span
+                class="muted small">{l.hint}</span
+              >{/if}<span class="chev"><Icon name="chevron-right" size={1.1} /></span></a
+          >
         </li>
       {/each}
     </ul>
@@ -93,7 +99,7 @@
 <style>
   .list {
     list-style: none;
-    padding: 0.1rem 1rem;
+    padding: 0.1rem 0.85rem;
     margin: 0;
   }
   .list li + li {
@@ -101,13 +107,29 @@
   }
   .list a {
     display: flex;
-    justify-content: space-between;
     align-items: center;
     gap: 0.6rem;
     min-height: var(--tap);
-    padding: 0.2rem 0;
+    padding: 0.35rem 0;
     color: inherit;
     text-decoration: none;
-    font-weight: 550;
+    font-weight: 600;
+  }
+  .list .word {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .list .small {
+    text-align: right;
+    font-weight: 400;
+  }
+  .ic {
+    color: var(--sec-slate);
+    display: inline-flex;
+  }
+  .chev {
+    color: var(--muted);
+    display: inline-flex;
   }
 </style>

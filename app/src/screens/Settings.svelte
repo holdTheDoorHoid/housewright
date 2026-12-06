@@ -541,7 +541,7 @@
     display: inline-flex;
     flex-wrap: wrap;
     border: 1px solid var(--control-line);
-    border-radius: 999px;
+    border-radius: 1.5rem;
     overflow: hidden;
   }
   .seg button {
@@ -550,9 +550,12 @@
     background: transparent;
     color: inherit;
   }
+  /* The chosen one: an outlined pill and a bolder word (D-371). */
   .seg button[aria-pressed='true'] {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 2px var(--accent);
+    border-radius: 999px;
+    color: var(--text);
+    font-weight: 800;
   }
 </style>

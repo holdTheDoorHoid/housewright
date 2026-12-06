@@ -786,6 +786,7 @@ impl Api {
             title: t.title.clone(),
             item_id: t.item.map(|i| i.to_string()),
             item_name: item.map(|i| i.name.clone()),
+            category: item.and_then(|i| i.category.clone()),
             room_name: room.and_then(|r| names.rooms.get(&r).cloned()),
             state: s.eval.state,
             state_label: s.eval.state.label().into(),

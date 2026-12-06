@@ -7,6 +7,8 @@
   import { errorText } from '../lib/actions';
   import { saveFile } from '../lib/files';
   import Suggested from './Suggested.svelte';
+  import Icon from './Icon.svelte';
+  import { sectionOf } from '../lib/sections';
 
   let plan = $state<StartingPlan | null>(null);
   let error = $state<string | null>(null);
@@ -74,14 +76,19 @@
         {/if}
         <ul class="list card" data-testid="plan-on">
           {#each shown as t (t.card.id)}
-            <li>
+            {@const sec = sectionOf(t.card.category)}
+            <li class={sec.cls}>
               <a href={`#/task/${t.card.id}`}>
+                <span class="chip"><Icon name={sec.icon} /></span>
+                <span class="grow">
                 <span class="title">{t.card.title}</span>
                 <span class="muted small"
                   >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{t.card.schedule_text}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
                     ? ` · ${t.card.owner_name}`
                     : ''}</span
                 >
+                </span>
+                <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
               </a>
             </li>
           {/each}
@@ -99,9 +106,11 @@
 <style>
   .seg {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     margin-bottom: 0.9rem;
     border: 1px solid var(--control-line, var(--line));
-    border-radius: 999px;
+    border-radius: 1.5rem;
     overflow: hidden;
   }
   .seg button {
@@ -112,14 +121,17 @@
     background: transparent;
     color: inherit;
   }
+  /* The chosen one: an outlined pill and a bolder word (D-371). */
   .seg button[aria-pressed='true'] {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 2px var(--accent);
+    border-radius: 999px;
+    color: var(--text);
+    font-weight: 800;
   }
   .list {
     list-style: none;
-    padding: 0.2rem 1rem;
+    padding: 0.2rem 0.75rem;
     margin: 0;
   }
   .list li + li {
@@ -127,14 +139,25 @@
   }
   .list a {
     display: flex;
-    flex-direction: column;
-    justify-content: center;
+    align-items: center;
+    gap: 0.7rem;
     min-height: var(--tap);
-    padding: 0.45rem 0;
+    padding: 0.55rem 0;
     color: inherit;
     text-decoration: none;
   }
+  .grow {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+  }
   .title {
-    font-weight: 600;
+    font-weight: 700;
+  }
+  .chev {
+    color: var(--muted);
+    display: inline-flex;
   }
 </style>

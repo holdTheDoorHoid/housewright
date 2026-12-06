@@ -14,6 +14,8 @@
   import ThingEdit from './ThingEdit.svelte';
   import PlanThumb from './PlanThumb.svelte';
   import Maker from './Maker.svelte';
+  import Icon from './Icon.svelte';
+  import { sectionOf } from '../lib/sections';
 
   let { id, edit = null }: { id: string; edit?: 'edit' | 'label' | null } = $props();
   let d = $state<ItemDetail | null>(null);
@@ -83,7 +85,14 @@
 {:else if d}
   <article>
     <p><a href="#/things">← Things</a></p>
-    <h1>{d.row.name}{#if d.sensitive} <span class="pill">Private</span>{/if}</h1>
+    <!-- Its binder section (D-371): the icon on its tint, and the name. -->
+    <div class={`thing-head ${sectionOf(d.row.category).cls}`}>
+      <span class="chip"><Icon name={sectionOf(d.row.category).icon} /></span>
+      <div>
+        <span class="sec-label" data-testid="thing-section">{sectionOf(d.row.category).title}</span>
+        <h1>{d.row.name}{#if d.sensitive} <span class="pill">Private</span>{/if}</h1>
+      </div>
+    </div>
     <p class="muted small">Sticker code <strong data-testid="sticker-code">{d.code}</strong></p>
 
     {#if d.next}
@@ -279,6 +288,16 @@
 {/if}
 
 <style>
+  .thing-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0.2rem 0 0.6rem;
+  }
+  .thing-head h1 {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
   .facts {
     display: grid;
     grid-template-columns: auto 1fr;

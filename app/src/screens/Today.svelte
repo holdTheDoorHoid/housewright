@@ -8,7 +8,9 @@
   import Focus from './Focus.svelte';
   import { PREVIEW } from '../lib/preview';
   import { cardDue, notNow } from '../lib/deep';
-  import type { DeepQuestions } from '../lib/api';
+  import type { DeepQuestions, ClimateInfo } from '../lib/api';
+  import { seasonLine } from '../lib/season';
+  import Icon from './Icon.svelte';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
@@ -125,11 +127,23 @@
     deepLater = true;
   }
 
+  // The season and the next frost landmark, from the home's ZIP code
+  // (D-371). No ZIP code, no line.
+  let climate = $state<ClimateInfo | null>(null);
+  $effect(() => {
+    void app.tick;
+    call('profile')
+      .then((p) => (climate = p.climate))
+      .catch(() => (climate = null));
+  });
+  const season = $derived(climate ? seasonLine(new Date(), climate) : null);
+
   const showWelcome = $derived(!!today?.welcome_back && !dismissed && today.welcome_back.focus.length > 0);
 </script>
 
 <section aria-labelledby="today-h">
   <h1 id="today-h">Today</h1>
+  {#if season}<p class="season muted small" data-testid="season-line"><Icon name={season.icon} size={1.05} />{season.text}</p>{/if}
   {#if banner}
     <div class="card" role="status" data-testid="hosting-banner">
       <p class="small">{banner}</p>
@@ -276,11 +290,19 @@
     padding: 0;
     margin: 0;
   }
+  .season {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: -0.5rem 0 0.9rem;
+  }
   .seg {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     margin-bottom: 0.75rem;
     border: 1px solid var(--control-line);
-    border-radius: 999px;
+    border-radius: 1.5rem;
     overflow: hidden;
   }
   .seg button {
@@ -292,10 +314,13 @@
     color: inherit;
     font: inherit;
   }
+  /* The chosen one: an outlined pill and a bolder word (D-371). */
   .seg button[aria-pressed='true'] {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 2px var(--accent);
+    border-radius: 999px;
+    color: var(--text);
+    font-weight: 800;
   }
   .welcome h2 {
     margin-top: 0;
