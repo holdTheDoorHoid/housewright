@@ -196,16 +196,27 @@ async function start() {
     finish(await open());
     return;
   }
-  await locks.request('housewright-database', { ifAvailable: true }, async (lock) => {
-    if (!lock) {
-      post({ type: 'locked' });
-      return;
-    }
-    finish(await open());
-    // Hold the lock for the life of this tab.
-    await new Promise(() => {});
-  });
+  // Wait a moment for the lock rather than giving up at once: after a
+  // reload the page being replaced can still hold it for a second or so,
+  // and the reloaded page would wrongly say "Already open elsewhere".
+  // Another tab that really has it open keeps it, and then we say so.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), LOCK_WAIT_MS);
+  try {
+    await locks.request('housewright-database', { signal: stop.signal }, async () => {
+      clearTimeout(timer);
+      finish(await open());
+      // Hold the lock for the life of this tab.
+      await new Promise(() => {});
+    });
+  } catch (e) {
+    if (stop.signal.aborted) post({ type: 'locked' });
+    else throw e;
+  }
 }
+
+/** How long a starting tab waits for another to let go of the database. */
+const LOCK_WAIT_MS = 3000;
 
 function finish(storage: 'opfs' | 'memory') {
   ready = true;
