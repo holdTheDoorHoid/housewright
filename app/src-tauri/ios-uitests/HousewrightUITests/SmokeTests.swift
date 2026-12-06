@@ -52,6 +52,20 @@ final class SmokeTests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    /// The tab bar is fixed over the bottom of the page, and a link in the
+    /// WebView counts as hittable even when the tab bar covers it, so a tap
+    /// can land on a tab instead. Scroll until the element sits above the
+    /// tab bar (D-371 made rows taller, which pushed some links down there).
+    func bringAboveTabs(_ e: XCUIElement) {
+        let tabs = app.links["Today"].firstMatch
+        for _ in 0..<6 {
+            guard tabs.exists, e.exists else { return }
+            if e.frame.maxY < tabs.frame.minY - 12 { return }
+            app.swipeUp()
+            sleep(1)
+        }
+    }
+
     func waitFor(_ e: XCUIElement, _ what: String, _ timeout: TimeInterval = 30) {
         if !e.waitForExistence(timeout: timeout) {
             shot("failed-waiting-for-\(what.replacingOccurrences(of: " ", with: "-"))")
@@ -116,6 +130,7 @@ final class SmokeTests: XCTestCase {
         more.tap()
         let settings = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "Reminders, calendar and settings")).firstMatch
         waitFor(settings, "the settings link under More")
+        bringAboveTabs(settings)
         settings.tap()
         let allow = app.buttons["Allow reminders"].firstMatch
         waitFor(allow, "Allow reminders")
@@ -207,16 +222,14 @@ final class SmokeTests: XCTestCase {
         // The row also shows a hint ("Print"), so its label starts with the name.
         let binderLink = app.links.matching(NSPredicate(format: "label BEGINSWITH %@", "House binder")).firstMatch
         waitFor(binderLink, "the House binder link")
+        bringAboveTabs(binderLink)
         binderLink.tap()
         let print = app.buttons["Print the whole binder"].firstMatch
         waitFor(print, "Print the whole binder")
         // The button sits below the fold (the binder screen gained a link to
         // "Get to know your home", D-369), under the tab bar: bring it up
         // before tapping, as for Allow reminders above.
-        for _ in 0..<4 where !print.isHittable {
-            app.swipeUp()
-            sleep(1)
-        }
+        bringAboveTabs(print)
         shot("14-binder")
         print.tap()
         // Quick Look is a native screen over the WebView, titled with the
