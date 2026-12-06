@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "version": "0.1.0-preview.2",
+  "version": "0.1.0-preview.3",
   "build": {
     "beforeBuildCommand": "npm run build:preview"
   },
   "bundle": {
     "android": {
-      "versionCode": 2
+      "versionCode": 3
     }
   }
 }
