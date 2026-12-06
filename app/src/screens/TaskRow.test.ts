@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/svelte';
 import TaskRow from './TaskRow.svelte';
 import { card } from '../lib/test-data';
+import { todayStr } from '../lib/format';
 
 describe('TaskRow (D-371)', () => {
   afterEach(cleanup);
@@ -42,5 +43,26 @@ describe('TaskRow (D-371)', () => {
     render(TaskRow, { card: card(), showDone: false });
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('link', { name: /^Later/ })).toBeNull();
+  });
+
+  it('on Today, "Due today" is left to screen readers; other wording stays', () => {
+    const t = todayStr();
+    render(TaskRow, { card: card({ due: t, state: 'due', priority: 'efficiency' }), quietDue: true });
+    const details = screen.getByTestId('task-details');
+    expect(details.querySelector('.visually-hidden')?.textContent).toBe(', Due today');
+    expect(details.querySelector('.due')).toBeNull();
+    cleanup();
+    const later = new Date();
+    later.setDate(later.getDate() + 3);
+    render(TaskRow, { card: card({ due: todayStr(later), state: 'due_soon', priority: 'efficiency' }), quietDue: true });
+    expect(screen.getByTestId('task-details').querySelector('.due')?.textContent).toContain('Due in 3 days');
+  });
+
+  it('one line of details, without repeating the thing the title names', () => {
+    render(TaskRow, { card: card({ title: 'Test the CO alarm', item_name: 'CO alarm', room_name: 'Hallway' }) });
+    expect(screen.getByTestId('task-details').textContent).not.toContain('CO alarm');
+    cleanup();
+    render(TaskRow, { card: card({ title: 'Flush it', item_name: 'Water heater', room_name: 'Basement' }) });
+    expect(screen.getByTestId('task-details').textContent).toMatch(/^Basement · Water heater · /);
   });
 });

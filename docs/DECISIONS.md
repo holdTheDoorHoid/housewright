@@ -4134,7 +4134,9 @@ date and change tracking (Owner) are unchanged.
 
 *Look.* One primary accent (deep teal) and seven section accents, each
 defined once in the typesetter's fixed prelude with a dark shade for text
-and a light tint for backgrounds: Emergency and Safety red, Water blue,
+and a light tint for backgrounds: Emergency red, Safety plum (changed from
+red by D-371, so a routine check never reads as an alarm; red stays for the
+emergency page and real warnings), Water blue,
 Electrical amber, Heating and cooling warm red, Outside and Yard green,
 Records (facts, plans, history, documents) slate, Sealed purple. Each
 section opens with a tinted band, a left bar and its icon; every page's
@@ -4231,20 +4233,23 @@ card #232a31, text #eceff1, quiet text #aab2b9, edges #6d777f, action
 #d5dde6 with #121820 on it, attention #e6b766. Sections, each a colour on
 a soft tint, light / dark: Water #1f6fb2 on #e4eef8 / #8cc0ee on #1d3448;
 Heating #a8481a on #f8e9df / #f0a074 on #40291c; Electrical #8a5a0e on
-#f6ecd9 / #e9bb6b on #3b2f18; Safety #b42318 on #f9e4e1 / #f6a196 on
-#432422; Outside and Yard #3a7535 on #e6f1e4 / #97d08f on #22361f; and,
+#f6ecd9 / #e9bb6b on #3b2f18; Safety plum #7a3f8f on #f2e8f5 / #d9a8ec on
+#3a2742 (changed from G's red after the second review: red on a routine
+monthly check reads as alarm; the printed binder's Safety section changed
+with it, dark shade #5c2a6e, and red stays only for its emergency page and
+real warnings); Outside and Yard #3a7535 on #e6f1e4 / #97d08f on #22361f; and,
 added from the binder, Appliances teal #1f6f78 on #e4f1f2 / #86cdd3 on
 #183639, and Structure, Other and Records slate #4a5d70 on #e9eef2 /
 #b6c3cf on #263039. "Stronger contrast" (D-324) darkens text, edges
 (#4f5961 light, #a3acb3 dark, drawn 2px wide) and the action colour, and
 uses the binder's dark shades for section colours in light mode (#154a78,
-#84331a, #714a0c, #8b1a1a, #1c5233, #124a50, #2c3a47) and paler ones in
+#84331a, #714a0c, #5c2a6e, #1c5233, #124a50, #2c3a47) and paler ones in
 dark mode.
 
 *Contrast*, computed with the WCAG formula. Text: 4.5:1 or better
 everywhere; the lowest are quiet text on a tinted card (6.6:1 light, 6.8:1
-dark) and a section colour on a card (Water 5.3:1 light; every dark one
-over 7.8:1). Icons on their tint: 3:1 or better (lowest Water 4.5:1 light,
+dark) and a section colour on a card (Water 5.3:1 light; Safety plum 7.2:1 light
+and 8.5:1 dark; every dark one over 7.8:1). Icons on their tint: 3:1 or better (lowest Water 4.5:1 light,
 6.4:1 dark). Card and control edges: 3:1 or better against both the page
 and the card (WCAG 1.4.11): 3.4 and 3.7 light, 4.0 and 3.6 dark, 3.3 and
 3.2 on a tinted card; with Stronger contrast 6.3 or better. The current
@@ -4286,8 +4291,25 @@ Mar 30" for 19103), from the climate the ZIP code already gives; with no
 ZIP code there is no line, since the hemisphere is unknown. It has a small
 snowflake, sprout, sun or leaf. No floating buttons,
 no overlays, nothing animated (and `prefers-reduced-motion` turns off any
-transition), and no red except the Safety section. Focus rings are a 3px
+transition), and nothing red in the app. Focus rings are a 3px
 outline in the action colour, offset 2px.
+
+*Second review (2026-12-05).* After a review of the real screens:
+Safety became plum (above). Today has the date above its title; "Do one
+now" became "Walk me through one job", a quiet full-width row with an
+arrow, apart from the cards; on Today "Due today" and "Due now" go without
+saying (screen readers still hear them), the details are one line, and a
+thing the title already names is not repeated; at Large and Largest the
+season line uses fewer words and never wraps. About four jobs fit on a
+390×844 phone at Standard text and two at Largest. House has a search
+field with Add a thing beside it, List or Floor plan and By room or By kind
+as joined controls on one row, and Home facts after the list. Joined
+controls no longer clip their contents, so focus rings show in full. "Get
+to know your home" topics have icon chips and chevrons. Section labels and
+group headings are sentence case at 0.85 to 0.9rem, not small capitals.
+"Every 1 month" reads "every month". Sticker codes need no special face:
+their alphabet (Crockford base 32) has no I, L, O or U, and typing those
+letters is read as 1, 1, 0 and V.
 
 ## Open questions for the owner
 

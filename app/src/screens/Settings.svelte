@@ -254,7 +254,7 @@
       >
     {/each}
   </div>
-  <label class="check"
+  <label class="check contrast"
     ><input
       type="checkbox"
       checked={display.contrast}
@@ -279,15 +279,17 @@
 
   <h2>Reminders</h2>
   <p class="muted small">{reminders().describe()}</p>
-  {#if permission === 'prompt'}
-    <button class="primary" onclick={allow}>Allow reminders</button>
-  {:else if permission === 'denied'}
+  {#if permission === 'denied'}
     <p class="pill attention">Notifications are blocked. Allow them in your device or browser settings.</p>
   {:else if permission === 'granted'}
     <p class="small">Notifications are allowed.{planned !== null ? ` ${planned} reminders planned.` : ''}</p>
   {/if}
   {#if permission !== 'unsupported'}
-    <p><button onclick={tryOne}>Try a reminder now</button></p>
+    <!-- One row, same width each (D-371). -->
+    <p class="row pair">
+      {#if permission === 'prompt'}<button class="primary" onclick={allow}>Allow reminders</button>{/if}
+      <button onclick={tryOne}>Try a reminder now</button>
+    </p>
   {/if}
   {#if lockHelp}
     <div class="card">
@@ -520,8 +522,18 @@
     min-height: var(--tap);
   }
   .check input {
-    width: 1.4rem;
-    min-height: 1.4rem;
+    flex: none;
+    width: max(22px, 1.3rem);
+    height: max(22px, 1.3rem);
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .contrast {
+    margin-top: 0.9rem;
+  }
+  .pair > button {
+    flex: 1 1 12rem;
   }
   .inline {
     margin: 0;
@@ -536,26 +548,5 @@
   }
   form.card {
     margin-top: 1rem;
-  }
-  .seg {
-    display: inline-flex;
-    flex-wrap: wrap;
-    border: 1px solid var(--control-line);
-    border-radius: 1.5rem;
-    overflow: hidden;
-  }
-  .seg button {
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: inherit;
-  }
-  /* The chosen one: an outlined pill and a bolder word (D-371). */
-  .seg button[aria-pressed='true'] {
-    background: var(--surface-2);
-    box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 999px;
-    color: var(--text);
-    font-weight: 800;
   }
 </style>

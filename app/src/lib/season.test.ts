@@ -19,21 +19,29 @@ const d = (s: string) => new Date(`${s}T12:00:00`);
 
 describe('the season line (D-371)', () => {
   it('names the season and the frost landmark', () => {
-    expect(seasonLine(d('2026-12-05'), philly)).toEqual({ text: 'Early winter · frost likely until around Apr 4', icon: 'snowflake' });
-    expect(seasonLine(d('2026-10-10'), philly)).toEqual({ text: 'Mid fall · first frost around Nov 5', icon: 'snowflake' });
-    expect(seasonLine(d('2026-07-20'), philly)).toEqual({ text: 'Mid summer', icon: 'sun' });
-    expect(seasonLine(d('2026-05-02'), philly)).toEqual({ text: 'Late spring', icon: 'sprout' });
+    expect(seasonLine(d('2026-12-05'), philly)).toMatchObject({ text: 'Early winter · frost likely until around Apr 4', icon: 'snowflake' });
+    expect(seasonLine(d('2026-10-10'), philly)).toMatchObject({ text: 'Mid fall · first frost around Nov 5', icon: 'snowflake' });
+    expect(seasonLine(d('2026-07-20'), philly)).toMatchObject({ text: 'Mid summer', icon: 'sun' });
+    expect(seasonLine(d('2026-05-02'), philly)).toMatchObject({ text: 'Late spring', icon: 'sprout' });
     expect(seasonLine(d('2026-02-20'), philly).text).toBe('Late winter · frost likely until around Apr 4');
   });
 
   it('with no frost dates, just the season', () => {
     const warm = { ...philly, first_frost: null, last_frost: null, lookup: { ...philly.lookup, climate: { hemisphere: 'north' as const } } };
-    expect(seasonLine(d('2026-09-15'), warm)).toEqual({ text: 'Early fall', icon: 'leaf' });
+    expect(seasonLine(d('2026-09-15'), warm)).toMatchObject({ text: 'Early fall', icon: 'leaf' });
   });
 
   it('turns the seasons round in the southern hemisphere', () => {
     const south = { ...philly, first_frost: null, last_frost: null, lookup: { ...philly.lookup, climate: { hemisphere: 'south' as const } } };
-    expect(seasonLine(d('2026-12-05'), south)).toEqual({ text: 'Early summer', icon: 'sun' });
+    expect(seasonLine(d('2026-12-05'), south)).toMatchObject({ text: 'Early summer', icon: 'sun' });
     expect(seasonLine(d('2026-07-05'), south).text).toBe('Mid winter');
+  });
+});
+
+describe('the short season line', () => {
+  it('says the same in fewer words', () => {
+    expect(seasonLine(d('2026-12-05'), philly).short).toBe('Early winter · frost to Apr 4');
+    expect(seasonLine(d('2026-10-10'), philly).short).toBe('Mid fall · frost Nov 5');
+    expect(seasonLine(d('2026-07-20'), philly).short).toBe('Mid summer');
   });
 });

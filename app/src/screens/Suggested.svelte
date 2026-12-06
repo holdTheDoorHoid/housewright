@@ -5,6 +5,7 @@
   import { categoryLabel } from '../lib/labels';
   import { sectionOf } from '../lib/sections';
   import Icon from './Icon.svelte';
+  import { everyText } from '../lib/format';
 
   // `embedded`: shown inside the Plan tab, which has its own heading.
   let { embedded = false }: { embedded?: boolean } = $props();
@@ -56,7 +57,7 @@
             <div class="body">
               <a href={`#/task/${t.card.id}`}>{t.card.title}</a>
               {#if t.why}<span class="small block">{t.why}</span>{/if}
-              <span class="muted small block">{t.card.schedule_text}{t.source ? ` · ${t.source}` : ''}</span>
+              <span class="muted small block">{everyText(t.card.schedule_text)}{t.source ? ` · ${t.source}` : ''}</span>
             </div>
             <button onclick={() => on(t.card.id, t.card.title)} aria-label={`Switch on: ${t.card.title}`}>Switch on</button>
           </li>

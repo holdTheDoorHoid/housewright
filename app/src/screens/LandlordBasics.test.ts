@@ -66,7 +66,7 @@ describe('landlord basics', () => {
     );
     render(PlanTab);
     const list = await screen.findByTestId('plan-on');
-    expect(list.textContent).toMatch(/2B · every 1 month/);
+    expect(list.textContent).toMatch(/2B · every month/);
     const pick = screen.getByTestId('plan-unit') as HTMLSelectElement;
     await fireEvent.change(pick, { target: { value: 'u2' } });
     expect(list.textContent).toContain('Test alarm 2B');

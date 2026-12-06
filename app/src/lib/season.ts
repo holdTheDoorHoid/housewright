@@ -8,6 +8,8 @@ import type { ClimateInfo } from './api';
 
 export interface SeasonLine {
   text: string;
+  /** The same in fewer words, for the larger text sizes: one line. */
+  short: string;
   /** A binder icon: snowflake, sprout, sun or leaf. */
   icon: string;
 }
@@ -52,15 +54,19 @@ export function seasonLine(now: Date, climate: ClimateInfo | null): SeasonLine {
   const first = climate?.lookup.climate.first_frost_doy;
   const last = climate?.lookup.climate.last_frost_doy;
   if (!climate || first == null || last == null || !climate.first_frost || !climate.last_frost) {
-    return { text: label, icon: ICON[season] };
+    return { text: label, short: label, icon: ICON[season] };
   }
   const day = dayOfYear(now);
   if (inFrostSeason(day, first, last)) {
-    return { text: `${label} · frost likely until around ${climate.last_frost}`, icon: 'snowflake' };
+    return {
+      text: `${label} · frost likely until around ${climate.last_frost}`,
+      short: `${label} · frost to ${climate.last_frost}`,
+      icon: 'snowflake',
+    };
   }
   // The six weeks before the first frost: the time for frost jobs.
   if (daysUntil(day, first) <= 42) {
-    return { text: `${label} · first frost around ${climate.first_frost}`, icon: 'snowflake' };
+    return { text: `${label} · first frost around ${climate.first_frost}`, short: `${label} · frost ${climate.first_frost}`, icon: 'snowflake' };
   }
-  return { text: label, icon: ICON[season] };
+  return { text: label, short: label, icon: ICON[season] };
 }

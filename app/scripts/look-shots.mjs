@@ -99,6 +99,15 @@ const screens = [
   ['get-to-know', '#/deep', (p) => p.getByText(/answered/).first().waitFor({ timeout: 30_000 })],
 ];
 
+// How many task cards are wholly on screen above the tab bar, on Today.
+async function jobsInView(page) {
+  await go(page, '#/', screens[0][2]);
+  return page.evaluate(() => {
+    const nav = document.querySelector('nav[aria-label="Main"]').getBoundingClientRect().top;
+    return [...document.querySelectorAll('[data-testid="task-row"]')].filter((e) => e.getBoundingClientRect().bottom <= nav).length;
+  });
+}
+
 async function display(page, d) {
   await page.evaluate((v) => localStorage.setItem('hw-display', JSON.stringify(v)), d);
   await page.reload();
@@ -124,15 +133,20 @@ try {
       console.log(`${name}-${scheme}.png`);
     }
   }
+  await page.emulateMedia({ colorScheme: 'light' });
+  console.log(`jobs fully above the tabs at Standard: ${await jobsInView(page)}`);
   await display(page, { text: 'largest', contrast: true, dates: 'dates' });
   for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme });
-    for (const [name, hash, ready] of screens.slice(0, 2)) {
+    const which = scheme === 'light' ? screens.filter(([n]) => ['today', 'house', 'settings', 'get-to-know'].includes(n)) : screens.slice(0, 2);
+    for (const [name, hash, ready] of which) {
       await go(page, hash, ready);
       await page.screenshot({ path: `${out}/${name}-largest-contrast-${scheme}.png` });
       console.log(`${name}-largest-contrast-${scheme}.png`);
     }
   }
+  await page.emulateMedia({ colorScheme: 'light' });
+  console.log(`jobs fully above the tabs at Largest: ${await jobsInView(page)}`);
   // Sideways scrolling check at the narrowest phone, largest text.
   await page.setViewportSize({ width: 320, height: 700 });
   for (const [name, hash, ready] of screens) {

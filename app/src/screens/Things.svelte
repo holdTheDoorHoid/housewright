@@ -34,10 +34,8 @@
   });
 
   // The second line: the other grouping's word, then what is next.
-  function detail(i: ItemRow): string {
-    const where = by === 'room' ? sectionOf(i.category).name : (i.room_name ?? 'No room yet');
-    return `${where} · ${i.next_due ? `Next: ${shortDate(i.next_due)}` : 'No tasks switched on'}`;
-  }
+  const where = (i: ItemRow) => (by === 'room' ? sectionOf(i.category).name : (i.room_name ?? 'No room yet'));
+  const next = (i: ItemRow) => (i.next_due ? `Next: ${shortDate(i.next_due)}` : 'No tasks switched on');
 
   const label = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 </script>
@@ -45,35 +43,24 @@
 <section aria-labelledby="things-h">
   <!-- House: the things in the home, by room (owner-approved navigation,
        2026-11-29). The floor plan is another view of the same rooms. -->
-  <div class="row head">
-    <h1 id="things-h">House</h1>
-    <span class="row">
-      <a class="button" href="#/search" data-testid="search-link"><Icon name="search" size={1.1} />Search</a>
-      <a class="button primary" href="#/add"><Icon name="plus" size={1.1} />Add a thing</a>
-    </span>
-  </div>
-  <div class="row view" role="group" aria-label="View">
-    <a class="button choice" aria-current="page" href="#/things">List</a>
-    <a class="button" href="#/plans">Floor plan</a>
-  </div>
-  <a class="card facts sec-slate" href="#/home" data-testid="home-facts">
-    <span class="chip"><Icon name="info" /></span>
-    <span class="grow">
-      <span class="name">Home facts</span>
-      <span class="muted small">Shutoffs, filter sizes, paint, breakers</span>
-    </span>
-    <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
-  </a>
-  <div class="row" role="radiogroup" aria-label="Group by">
-    <button role="radio" aria-checked={by === 'room'} class="choice" onclick={() => (by = 'room')}
-      >By room</button
+  <h1 id="things-h">House</h1>
+  <!-- Search is a field you tap (it opens Search); Add a thing beside it
+       is a bordered button, since only Done is ever filled (D-371). -->
+  <div class="row find">
+    <a class="search-field" href="#/search" data-testid="search-link"
+      ><Icon name="search" size={1.1} /><span>Find a thing, room or part</span></a
     >
-    <button
-      role="radio"
-      aria-checked={by === 'category'}
-      class="choice"
-      onclick={() => (by = 'category')}>By kind</button
-    >
+    <a class="button add" href="#/add"><Icon name="plus" size={1.1} />Add a thing</a>
+  </div>
+  <div class="row controls">
+    <div class="seg" role="group" aria-label="View">
+      <a aria-current="page" href="#/things">List</a>
+      <a href="#/plans">Floor plan</a>
+    </div>
+    <div class="seg" role="radiogroup" aria-label="Group by">
+      <button role="radio" aria-checked={by === 'room'} onclick={() => (by = 'room')}>By room</button>
+      <button role="radio" aria-checked={by === 'category'} onclick={() => (by = 'category')}>By kind</button>
+    </div>
   </div>
   {#if error}
     <p role="alert">{error}</p>
@@ -90,7 +77,7 @@
               <span class="chip"><Icon name={sec.icon} /></span>
               <span class="grow">
                 <span class="name">{i.name}</span>
-                <span class="muted small detail">{detail(i)}</span>
+                <span class="muted small detail">{where(i)} · <span class="nw">{next(i)}</span></span>
               </span>
               <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
             </a>
@@ -99,6 +86,15 @@
       </ul>
     {/each}
   {/if}
+  <!-- Home facts: one compact row after the things (D-371). -->
+  <a class="card facts sec-slate" href="#/home" data-testid="home-facts">
+    <span class="chip"><Icon name="info" /></span>
+    <span class="grow">
+      <span class="name">Home facts</span>
+      <span class="muted small">Shutoffs, filter sizes, paint, breakers</span>
+    </span>
+    <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
+  </a>
   <p class="row more">
     <a class="button" href="#/scan">Scan a sticker</a>
     <a class="button" href="#/labels">Print stickers</a>
@@ -109,11 +105,30 @@
 </section>
 
 <style>
-  .head {
-    justify-content: space-between;
+  .find {
+    margin-bottom: 0.6rem;
   }
-  .view {
-    margin-top: 0.6rem;
+  .nw {
+    white-space: nowrap;
+  }
+  .search-field {
+    flex: 1 1 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: var(--tap);
+    padding: 0 0.85rem;
+    border: 1px solid var(--control-line);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .add {
+    flex: 0 1 auto;
+  }
+  .controls {
+    margin-bottom: 0.2rem;
   }
   /* One card per group, a row per thing, a 3:1 line between rows. */
   .list {
@@ -161,7 +176,8 @@
     display: flex;
     align-items: center;
     gap: 0.7rem;
-    margin: 0.8rem 0 0.6rem;
+    margin: 1.4rem 0 0.6rem;
+    padding: 0.6rem 0.75rem;
     color: inherit;
     text-decoration: none;
   }

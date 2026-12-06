@@ -37,8 +37,8 @@
   const records: Link[] = [
     { href: '#/binder', label: 'House binder', hint: 'Print', icon: 'book-open' },
     { href: '#/contractors', label: 'Contractors', icon: 'phone' },
-    { href: '#/costs', label: 'Costs', icon: 'file-text' },
-    { href: '#/insurance', label: 'Insurance list', icon: 'shield' },
+    { href: '#/costs', label: 'Costs', icon: 'receipt' },
+    { href: '#/insurance', label: 'Insurance list', icon: 'file-text' },
     { href: '#/history', label: 'Activity', hint: 'Who did what', icon: 'history' },
   ];
   const supplies: Link[] = [
@@ -69,13 +69,14 @@
 
   {#snippet group(title: string, links: Link[], id: string)}
     <h2 id={id}>{title}</h2>
-    <ul class="list card" aria-labelledby={id}>
+    <ul class="list card sec-slate" aria-labelledby={id}>
       {#each links as l (l.href)}
         <li>
+          <!-- The hint sits under the word, so a long word never wraps for it. -->
           <a href={l.href}
-            ><span class="ic"><Icon name={l.icon} /></span><span class="word">{l.label}</span>{#if l.hint}<span
-                class="muted small">{l.hint}</span
-              >{/if}<span class="chev"><Icon name="chevron-right" size={1.1} /></span></a
+            ><span class="chip"><Icon name={l.icon} /></span><span class="word"
+              ><span>{l.label}</span>{#if l.hint}<span class="muted small">{l.hint}</span>{/if}</span
+            ><span class="chev"><Icon name="chevron-right" size={1.1} /></span></a
           >
         </li>
       {/each}
@@ -118,15 +119,12 @@
   .list .word {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
     overflow-wrap: anywhere;
   }
   .list .small {
-    text-align: right;
     font-weight: 400;
-  }
-  .ic {
-    color: var(--sec-slate);
-    display: inline-flex;
   }
   .chev {
     color: var(--muted);

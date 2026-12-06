@@ -180,6 +180,10 @@
     height: 1px;
     opacity: 0;
   }
+  .add {
+    margin: 0.8rem 0;
+    gap: 0.75rem;
+  }
   .add select {
     width: auto;
     flex: 1;

@@ -8,6 +8,7 @@
   import { saveFile } from '../lib/files';
   import Suggested from './Suggested.svelte';
   import Icon from './Icon.svelte';
+  import { everyText } from '../lib/format';
   import { sectionOf } from '../lib/sections';
 
   let plan = $state<StartingPlan | null>(null);
@@ -83,7 +84,7 @@
                 <span class="grow">
                 <span class="title">{t.card.title}</span>
                 <span class="muted small"
-                  >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{t.card.schedule_text}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
+                  >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{everyText(t.card.schedule_text)}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
                     ? ` · ${t.card.owner_name}`
                     : ''}</span
                 >
@@ -94,8 +95,8 @@
           {/each}
         </ul>
       {/if}
-      <p class="muted small">
-        <button class="quiet" onclick={calendar}>Download the next 12 months for your calendar</button>
+      <p class="cal">
+        <button onclick={calendar}><Icon name="calendar" size={1.1} />Calendar file: the next 12 months</button>
       </p>
     {:else}
       <Suggested embedded />
@@ -104,30 +105,14 @@
 </section>
 
 <style>
+  .cal {
+    margin-top: 1rem;
+  }
+  .cal button {
+    text-align: left;
+  }
   .seg {
-    display: inline-flex;
-    flex-wrap: wrap;
-    max-width: 100%;
     margin-bottom: 0.9rem;
-    border: 1px solid var(--control-line, var(--line));
-    border-radius: 1.5rem;
-    overflow: hidden;
-  }
-  .seg button {
-    min-height: var(--tap);
-    padding: 0 1rem;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: inherit;
-  }
-  /* The chosen one: an outlined pill and a bolder word (D-371). */
-  .seg button[aria-pressed='true'] {
-    background: var(--surface-2);
-    box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 999px;
-    color: var(--text);
-    font-weight: 800;
   }
   .list {
     list-style: none;

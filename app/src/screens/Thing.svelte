@@ -4,7 +4,7 @@
   import { app, go, refresh, toast } from '../lib/state.svelte';
   import { errorText, markDone } from '../lib/actions';
   import { resync } from '../lib/reminders';
-  import { dueText, when, shortDate, ageText } from '../lib/format';
+  import { dueText, when, shortDate, ageText, everyText } from '../lib/format';
   import { openExternal } from '../lib/links';
   import { holdSecureScreen } from '../lib/secure-screen';
   import { money } from '../lib/money';
@@ -84,16 +84,16 @@
   <p role="alert">{error}</p>
 {:else if d}
   <article>
-    <p><a href="#/things">← Things</a></p>
+    <p><a class="back" href="#/things"><Icon name="chevron-left" size={1.1} /><span class="visually-hidden">{'Back to '}</span>House</a></p>
     <!-- Its binder section (D-371): the icon on its tint, and the name. -->
     <div class={`thing-head ${sectionOf(d.row.category).cls}`}>
       <span class="chip"><Icon name={sectionOf(d.row.category).icon} /></span>
       <div>
-        <span class="sec-label" data-testid="thing-section">{sectionOf(d.row.category).title}</span>
+        <span class="sec-label" data-testid="thing-section">{sectionOf(d.row.category).name}</span>
         <h1>{d.row.name}{#if d.sensitive} <span class="pill">Private</span>{/if}</h1>
       </div>
     </div>
-    <p class="muted small">Sticker code <strong data-testid="sticker-code">{d.code}</strong></p>
+    <p class="muted small">Sticker code <strong class="code" data-testid="sticker-code">{d.code}</strong></p>
 
     {#if d.next}
       <!-- Scanning a sticker lands here: the next job and one tap (P1, P4). -->
@@ -107,8 +107,9 @@
         <button
           class="done"
           class:primary={['due_soon', 'due', 'overdue'].includes(d.next.state)}
+          aria-label={`Done: ${d.next.title}`}
           onclick={() => d?.next && markDone(d.next).catch((e) => toast({ text: errorText(e) }))}
-          >{['due_soon', 'due', 'overdue'].includes(d.next.state) ? 'Done' : 'Done now'}</button
+          ><Icon name="check" size={1.1} />{['due_soon', 'due', 'overdue'].includes(d.next.state) ? 'Done' : 'Done now'}</button
         >
       </div>
     {/if}
@@ -216,7 +217,7 @@
           </div>
         </div>
       {/if}
-      <p><button onclick={() => (editing = true)}>Edit details</button></p>
+      <p class="edit-row"><button onclick={() => (editing = true)}>Edit details</button></p>
     {/if}
 
     {#if !editing}
@@ -260,7 +261,7 @@
         {#each off as card (card.id)}
           <li class="card row off">
             <a href={`#/task/${card.id}`} class="grow">{card.title}</a>
-            <span class="muted small">{card.schedule_text}</span>
+            <span class="muted small">{everyText(card.schedule_text)}</span>
           </li>
         {/each}
       </ul>
@@ -293,6 +294,20 @@
     align-items: center;
     gap: 0.75rem;
     margin: 0.2rem 0 0.6rem;
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    min-height: var(--tap);
+    font-weight: 600;
+  }
+  /* Room around the buttons under the facts and the photos. */
+  .edit-row {
+    margin: 1rem 0 0.5rem;
+  }
+  article :global(h2) {
+    margin-top: 2rem;
   }
   .thing-head h1 {
     margin: 0;

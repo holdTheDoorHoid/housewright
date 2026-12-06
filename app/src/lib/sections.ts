@@ -17,7 +17,7 @@ export type Category =
   | 'general';
 
 /** The binder's colour names (typeset.rs `hw-pal`). */
-export type BinderColour = 'red' | 'blue' | 'heat' | 'amber' | 'green' | 'slate' | 'primary';
+export type BinderColour = 'plum' | 'blue' | 'heat' | 'amber' | 'green' | 'slate' | 'primary';
 
 /** text.rs `category()`: the short (footer) name and the section title. */
 export const CATEGORY_NAMES: Record<Category, [string, string]> = {
@@ -34,7 +34,7 @@ export const CATEGORY_NAMES: Record<Category, [string, string]> = {
 
 /** typeset.rs `look("things:<category>")`: colour and icon. */
 export const CATEGORY_LOOK: Record<Category, [BinderColour, string]> = {
-  safety: ['red', 'shield'],
+  safety: ['plum', 'shield'],
   plumbing: ['blue', 'droplet'],
   heating_cooling: ['heat', 'flame'],
   electrical: ['amber', 'zap'],
@@ -60,7 +60,7 @@ export const CATEGORY_ORDER: Category[] = [
 
 /** The app's colour token family (app.css `.sec-*`) for a binder colour. */
 const TOKENS: Record<BinderColour, string> = {
-  red: 'safety',
+  plum: 'safety',
   blue: 'water',
   heat: 'heating',
   amber: 'electrical',

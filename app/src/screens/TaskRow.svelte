@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Card } from '../lib/api';
-  import { dueText, dueBar, placeText } from '../lib/format';
+  import { dueText, dueBar, detailsText } from '../lib/format';
   import DueBar from './DueBar.svelte';
   import { markDone, errorText } from '../lib/actions';
   import { toast } from '../lib/state.svelte';
@@ -9,10 +9,21 @@
 
   // `owner`: who owns it ("You", "Sam"), shown only when people share the
   // home (P8: everyone sees whose job it is).
-  let { card, showDone = true, owner = null }: { card: Card; showDone?: boolean; owner?: string | null } = $props();
+  // `quietDue`: on Today, "Due today" and "Due now" go without saying, so
+  // they are left to screen readers and the space goes to more jobs
+  // (D-371). Any other wording ("Due in 3 days", "Was due Nov 30") stays.
+  let {
+    card,
+    showDone = true,
+    owner = null,
+    quietDue = false,
+  }: { card: Card; showDone?: boolean; owner?: string | null; quietDue?: boolean } = $props();
   let busy = $state(false);
   // The binder's section for its thing (D-371): icon, colour and name.
   const sec = $derived(sectionOf(card.category));
+  const due = $derived(dueText(card));
+  const quiet = $derived(quietDue && (due === 'Due today' || due === 'Due now'));
+  const place = $derived(detailsText(card));
 
   async function done() {
     busy = true;
@@ -32,12 +43,14 @@
     <span class="text">
       <span class="sec-label" data-testid="task-section">{sec.name}</span>
       <span class="title">{card.title}</span>
-      {#if placeText(card)}<span class="muted small">{placeText(card)}</span>{/if}
-      <span class="small due" class:attention={card.state === 'overdue'}
-        ><span class:due-text={dueBar(card) !== null}>{dueText(card)}</span><DueBar {card} />{#if owner}<span
-            class="owner"
-            data-testid="task-owner"> · {owner}</span
-          >{/if}</span
+      <!-- One line of details: where, what, when, whose. -->
+      <span class="small details" data-testid="task-details"
+        >{#if place}<span>{place}</span>{/if}{#if quiet}<span class="visually-hidden">, {due}</span
+          >{:else}{#if place}<span aria-hidden="true">{' · '}</span>{/if}<span
+            class="due"
+            class:attention={card.state === 'overdue'}
+            ><span class:due-text={dueBar(card) !== null}>{due}</span><DueBar {card} /></span
+          >{/if}{#if owner}<span class="owner" data-testid="task-owner"> · {owner}</span>{/if}</span
       >
       {#if card.needs_review}<span class="pill attention">Moved a few times: review</span>{/if}
     </span>
@@ -59,9 +72,9 @@
   .task {
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: 0.5rem;
     list-style: none;
-    padding: 0.75rem;
+    padding: 0.65rem 0.75rem;
   }
   .body {
     display: flex;
@@ -83,7 +96,7 @@
     font-size: 1.05rem;
     line-height: 1.25;
   }
-  .due {
+  .details {
     color: var(--muted);
   }
   .due.attention {
@@ -94,16 +107,18 @@
     color: var(--text);
     font-weight: 600;
   }
-  /* Done and Later side by side, full width, at least 48px tall. At the
-     largest text on a narrow phone they stack rather than squeeze. */
+  /* Done and Later side by side, full width, at least 48px tall, also at
+     the largest text on a 390px phone. On a narrower one they stack
+     rather than squeeze. */
   .acts {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
   }
   .acts > * {
-    flex: 1 1 7rem;
+    flex: 1 1 5.5rem;
     min-height: max(48px, var(--tap));
+    padding: 0 0.6rem;
   }
   .later {
     color: var(--text);

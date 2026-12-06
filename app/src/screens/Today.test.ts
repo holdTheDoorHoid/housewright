@@ -24,7 +24,11 @@ describe('Today', () => {
     useBackend(fake);
     render(Today);
     const button = await screen.findByRole('button', { name: 'Done: Test the smoke alarm' });
-    expect(screen.getByText('Hallway · Smoke alarm')).toBeTruthy();
+    // One line of details; the thing is not repeated when the title names it.
+    // "Due now" goes without saying on Today: kept for screen readers only.
+    expect(screen.getByTestId('task-details').textContent).toBe('Hallway, Due now');
+    expect(screen.getByTestId('task-details').querySelector('.visually-hidden')?.textContent).toBe(', Due now');
+    expect(screen.getByTestId('task-details').textContent).not.toContain('Smoke alarm');
     await fireEvent.click(button);
     await waitFor(() => expect(fake.calls.some((c) => c.cmd === 'complete')).toBe(true));
     expect(fake.calls.find((c) => c.cmd === 'complete')!.args).toEqual({ id: 't1' });
@@ -136,6 +140,8 @@ describe('Today suggestion card', () => {
       }),
     );
     render(Today);
+    // Its own row, named for what it does (D-371).
+    expect((await screen.findByTestId('do-one-now')).textContent?.trim()).toBe('Walk me through one job');
     await fireEvent.click(await screen.findByTestId('do-one-now'));
     expect(await screen.findByText('Just this one')).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Due now and soon' })).toBeNull();

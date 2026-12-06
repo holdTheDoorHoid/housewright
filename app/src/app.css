@@ -43,15 +43,16 @@
   --focus: var(--accent);
   --tab-pill: #eef1f4;
   /* The binder's sections (D-370): a colour for text and icons, and a soft
-     tint behind an icon. Red is only ever the safety section. */
+     tint behind an icon. Nothing in the app is red. */
   --sec-water: #1f6fb2;
   --sec-water-bg: #e4eef8;
   --sec-heating: #a8481a;
   --sec-heating-bg: #f8e9df;
   --sec-electrical: #8a5a0e;
   --sec-electrical-bg: #f6ecd9;
-  --sec-safety: #b42318;
-  --sec-safety-bg: #f9e4e1;
+  /* Safety is plum, never red (D-371): a routine check is not an alarm. */
+  --sec-safety: #7a3f8f;
+  --sec-safety-bg: #f2e8f5;
   --sec-outside: #3a7535;
   --sec-outside-bg: #e6f1e4;
   --sec-teal: #1f6f78;
@@ -92,8 +93,8 @@
     --sec-heating-bg: #40291c;
     --sec-electrical: #e9bb6b;
     --sec-electrical-bg: #3b2f18;
-    --sec-safety: #f6a196;
-    --sec-safety-bg: #432422;
+    --sec-safety: #d9a8ec;
+    --sec-safety-bg: #3a2742;
     --sec-outside: #97d08f;
     --sec-outside-bg: #22361f;
     --sec-teal: #86cdd3;
@@ -191,6 +192,10 @@ textarea {
 textarea {
   min-height: 5rem;
 }
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}
 label {
   display: block;
   margin: 0.9rem 0 0.3rem;
@@ -230,6 +235,8 @@ label {
   height: 1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 @media (prefers-reduced-motion: no-preference) {
   .card {
@@ -281,13 +288,12 @@ label {
   color: var(--sec, var(--accent));
   background: var(--sec-bg, var(--surface-2));
 }
+/* Sentence case at 0.85rem: easier to read than small capitals. */
 .sec-label {
   display: block;
   color: var(--sec, var(--muted));
-  font-size: 0.72rem;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.85rem;
+  font-weight: 700;
   line-height: 1.3;
 }
 /* A group heading: a dot in the section colour, then its word. */
@@ -295,10 +301,8 @@ label {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 0.8rem;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.9rem;
+  font-weight: 700;
   color: var(--muted);
   margin: 1.4rem 0.1rem 0.5rem;
 }
@@ -353,7 +357,7 @@ body:has(.toast) .page {
   --sec-water: #154a78;
   --sec-heating: #84331a;
   --sec-electrical: #714a0c;
-  --sec-safety: #8b1a1a;
+  --sec-safety: #5c2a6e;
   --sec-outside: #1c5233;
   --sec-teal: #124a50;
   --sec-slate: #2c3a47;
@@ -377,7 +381,7 @@ body:has(.toast) .page {
     --sec-water: #b5d8f6;
     --sec-heating: #f7c3a4;
     --sec-electrical: #f2d398;
-    --sec-safety: #fac4bc;
+    --sec-safety: #ead0f5;
     --sec-outside: #bfe5b9;
     --sec-teal: #b3e3e7;
     --sec-slate: #d3dce4;
@@ -401,14 +405,52 @@ body:has(.toast) .page {
   }
 }
 
-/* A choice among a few (List or Floor plan, By room or By kind): the chosen
-   one has an outlined pill and a bolder word, not colour alone (D-371).
-   Only Done is ever a filled button on a card. */
-.choice[aria-current='page'],
-.choice[aria-checked='true'],
-.choice[aria-pressed='true'] {
-  border: 2px solid var(--accent);
-  background: var(--surface-2);
+/* A choice among a few (List or Floor plan, By room or By kind, text
+   size): one joined control. The chosen one has an outlined pill and a
+   bolder word, not colour alone (D-371). Nothing clips, so focus rings
+   show in full (WCAG 2.4.7, 2.4.11) and spaced-out text still fits
+   (1.4.12). Only Done is ever a filled button on a card. */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--control-line);
+  border-radius: 1.6rem;
+  background: var(--surface);
+}
+.seg > button,
+.seg > a {
+  /* When the words no longer fit on one row, each row fills the width. */
+  flex: 1 1 auto;
+  min-height: var(--tap);
+  min-width: 0;
+  padding: 0 0.85rem;
+  border: 0;
+  border-radius: 1.5rem;
+  background: transparent;
   color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+.seg > [aria-pressed='true'],
+.seg > [aria-checked='true'],
+.seg > [aria-current='page'] {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--accent);
   font-weight: 800;
+}
+.seg > :focus-visible {
+  position: relative;
+  z-index: 1;
+}
+/* Codes people copy by eye: a zero with a slash, so it is never an O. */
+.code {
+  font-variant-numeric: slashed-zero tabular-nums;
+  letter-spacing: 0.04em;
 }

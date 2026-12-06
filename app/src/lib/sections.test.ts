@@ -60,8 +60,16 @@ describe('sectionOf', () => {
     }
   });
 
-  it('only the safety section is red', () => {
-    const red = CATEGORY_ORDER.filter((c) => sectionOf(c).cls === 'sec-safety');
-    expect(red).toEqual(['safety']);
+  it('safety is plum, like the binder, and no section is red (D-371)', () => {
+    expect(CATEGORY_LOOK.safety[0]).toBe('plum');
+    expect(Object.values(CATEGORY_LOOK).some(([c]) => (c as string) === 'red')).toBe(false);
+    expect(CATEGORY_ORDER.filter((c) => sectionOf(c).cls === 'sec-safety')).toEqual(['safety']);
+  });
+  it('app.css gives safety the plum pairs', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/app.css'), 'utf8');
+    expect(css).toContain('--sec-safety: #7a3f8f;');
+    expect(css).toContain('--sec-safety-bg: #f2e8f5;');
+    expect(css).toContain('--sec-safety: #d9a8ec;');
+    expect(css).toContain('--sec-safety-bg: #3a2742;');
   });
 });
