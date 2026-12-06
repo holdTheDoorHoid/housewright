@@ -3,6 +3,9 @@
   import { app, refresh, toast } from '../lib/state.svelte';
   import { errorText } from '../lib/actions';
   import { categoryLabel } from '../lib/labels';
+  import { sectionOf } from '../lib/sections';
+  import Icon from './Icon.svelte';
+  import { everyText } from '../lib/format';
 
   // `embedded`: shown inside the Plan tab, which has its own heading.
   let { embedded = false }: { embedded?: boolean } = $props();
@@ -44,14 +47,17 @@
     <p>Everything suggested is already switched on.</p>
   {:else}
     {#each groups as g (g.item_id ?? g.item_name)}
-      <h2>{g.item_name}{#if g.category}<span class="muted small"> · {categoryLabel(g.category)}</span>{/if}</h2>
+      <h2 class={`group ${sectionOf(g.category).cls}`}>
+        <span class="chip"><Icon name={sectionOf(g.category).icon} /></span>
+        <span>{g.item_name}{#if g.category}<span class="muted small"> · {categoryLabel(g.category)}</span>{/if}</span>
+      </h2>
       <ul class="stack list">
         {#each g.tasks as t (t.card.id)}
           <li class="card row task">
             <div class="body">
               <a href={`#/task/${t.card.id}`}>{t.card.title}</a>
               {#if t.why}<span class="small block">{t.why}</span>{/if}
-              <span class="muted small block">{t.card.schedule_text}{t.source ? ` · ${t.source}` : ''}</span>
+              <span class="muted small block">{everyText(t.card.schedule_text)}{t.source ? ` · ${t.source}` : ''}</span>
             </div>
             <button onclick={() => on(t.card.id, t.card.title)} aria-label={`Switch on: ${t.card.title}`}>Switch on</button>
           </li>
@@ -75,5 +81,10 @@
   }
   .block {
     display: block;
+  }
+  .group {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
   }
 </style>

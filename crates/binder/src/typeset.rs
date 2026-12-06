@@ -187,6 +187,9 @@ pub const PRELUDE: &str = r##"
 #let hw-pal = (
   primary: (acc: rgb("#1f6f78"), dark: rgb("#124a50"), tint: rgb("#e7f2f3")),
   red: (acc: rgb("#c62828"), dark: rgb("#8b1a1a"), tint: rgb("#fcebe9")),
+  // Safety (D-371): plum, not red. Red is kept for the emergency page and
+  // real warnings, so a routine monthly check never reads as an alarm.
+  plum: (acc: rgb("#7a3f8f"), dark: rgb("#5c2a6e"), tint: rgb("#f2e8f5")),
   blue: (acc: rgb("#1f6fb2"), dark: rgb("#154a78"), tint: rgb("#e6f0fa")),
   amber: (acc: rgb("#b7791f"), dark: rgb("#714a0c"), tint: rgb("#fcf3e2")),
   heat: (acc: rgb("#c4512b"), dark: rgb("#84331a"), tint: rgb("#fcece5")),
@@ -622,7 +625,7 @@ pub fn look(key: &str) -> (&'static str, &'static str) {
         "glance" => ("primary", "clipboard-list"),
         "house" => ("primary", "house"),
         "facts" => ("slate", "info"),
-        "things:safety" => ("red", "shield"),
+        "things:safety" => ("plum", "shield"),
         "things:plumbing" => ("blue", "droplet"),
         "things:heating_cooling" => ("heat", "flame"),
         "things:electrical" => ("amber", "zap"),
@@ -955,7 +958,7 @@ mod tests {
     #[test]
     fn every_section_look_uses_a_known_icon_and_colour() {
         let themes = [
-            "primary", "red", "blue", "amber", "heat", "green", "slate", "sealed",
+            "primary", "red", "plum", "blue", "amber", "heat", "green", "slate", "sealed",
         ];
         for key in [
             "emergency",

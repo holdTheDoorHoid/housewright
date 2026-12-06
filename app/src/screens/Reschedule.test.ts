@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import Reschedule from './Reschedule.svelte';
 import { useBackend } from '../lib/api';
@@ -12,6 +12,10 @@ const options = () => [
 ];
 
 describe('Reschedule (P7)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('offers moments, and snoozes to the chosen date', async () => {
     const fake = new FakeBackend({ snooze_options: options, snooze: () => card(), reminder_plan: () => [] });
     useBackend(fake);
@@ -44,6 +48,11 @@ describe('Reschedule (P7)', () => {
 
   it('asks when exactly, then offers to put it in the calendar (P6)', async () => {
     cleanup();
+    // A fixed "today": the date picker refuses days before today, so a
+    // real clock past Dec 5, 2026 made this test fail (only Date is faked,
+    // so waitFor's timers still run).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-27T12:00:00'));
     const fake = new FakeBackend({ snooze_options: options, snooze: () => card(), reminder_plan: () => [] });
     useBackend(fake);
     render(Reschedule, { card: card({ minutes: 45 }), interval: '1 month', onclose: () => {} });

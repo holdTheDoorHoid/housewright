@@ -94,6 +94,8 @@ fn today_flow_add_start_small_done_snooze_review() {
     let first = &today["tasks"][0];
     assert_eq!(first["id"], id.as_str());
     assert_eq!(first["room_name"], "Hallway");
+    // Its thing's kind, for the section colour and icon (D-371).
+    assert_eq!(first["category"], "safety");
     assert_eq!(today["lapsed"], false);
 
     // Why it matters and steps are on the detail (P2, P9).

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { sectionOf } from '../lib/sections';
+  import Icon from './Icon.svelte';
   import { call, type StartingPlan } from '../lib/api';
   import { takePlanNote } from '../lib/plan-note';
   import { errorText } from '../lib/actions';
@@ -49,7 +51,9 @@
     <h2>Switched on</h2>
     <ul class="stack list" aria-label="Switched on">
       {#each plan.switched_on as t (t.card.id)}
-        <li class="card" data-testid="plan-task">
+        {@const sec = sectionOf(t.card.category)}
+        <li class={`card ${sec.cls}`} data-testid="plan-task">
+          <span class="sec-line"><span class="chip"><Icon name={sec.icon} /></span><span class="sec-label">{sec.name}</span></span>
           <a href={`#/task/${t.card.id}`} class="title">{t.card.title}</a>
           {#if placeText(t.card)}<span class="muted small block">{placeText(t.card)}</span>{/if}
           {#if t.why}<p class="small why">{t.why}</p>{/if}
@@ -73,6 +77,12 @@
 </section>
 
 <style>
+  .sec-line {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.3rem;
+  }
   .list {
     padding: 0;
     margin: 0;

@@ -28,7 +28,7 @@ export function dueText(c: Card, today: DateStr = todayStr()): string {
   if (c.state === 'paused') return 'Paused';
   if (c.state === 'not_applicable') return 'Not applicable';
   if (c.state === 'completed') return 'Done';
-  if (!c.due) return c.schedule_text;
+  if (!c.due) return everyText(c.schedule_text);
   const n = daysBetween(today, c.due);
   if (c.state === 'snoozed') return `Moved to ${shortDate(c.due, today)}`;
   if (n === 0) return 'Due today';
@@ -98,4 +98,45 @@ export function ageText(from: DateStr, today: DateStr = todayStr()): string {
   if (today.slice(5) < from.slice(5)) y -= 1;
   if (y <= 0) return 'under a year old';
   return y === 1 ? '1 year old' : `${y} years old`;
+}
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS_LONG = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/** "Saturday, December 5", for the line above Today. */
+export function longDate(now: Date = new Date()): string {
+  return `${DAYS[now.getDay()]}, ${MONTHS_LONG[now.getMonth()]} ${now.getDate()}`;
+}
+
+/** "every 1 month" reads as "every month"; "every 3 months" is kept. */
+export function everyText(s: string): string {
+  return s.replace(/\b(every|Every) 1 (day|week|month|year)s?\b/g, '$1 $2');
+}
+
+/**
+ * A card's one line of details (D-371): where it is, its thing unless the
+ * title already names it ("Test the CO alarm" needs no "CO alarm"), then
+ * any extra words, joined with " · ".
+ */
+export function detailsText(
+  c: { title: string; item_name: string | null; room_name: string | null; property_name?: string | null; unit_name?: string | null },
+  ...extra: (string | null | undefined)[]
+): string {
+  const title = c.title.toLowerCase();
+  const item = c.item_name?.trim() ?? '';
+  const named = item !== '' && title.includes(item.toLowerCase().replace(/s$/, ''));
+  return [c.unit_name, c.room_name, named ? null : item || null, c.property_name, ...extra].filter(Boolean).join(' · ');
 }

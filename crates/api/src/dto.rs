@@ -239,6 +239,9 @@ pub struct Card {
     pub title: String,
     pub item_id: Option<String>,
     pub item_name: Option<String>,
+    /// Its thing's kind ("plumbing", "safety"), for the section colour and
+    /// icon the app shows beside it (D-371). `None` for a task with no thing.
+    pub category: Option<String>,
     pub room_name: Option<String>,
     pub state: TaskState,
     pub state_label: String,

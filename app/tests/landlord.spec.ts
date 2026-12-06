@@ -160,7 +160,8 @@ test('two properties, the switcher, the portfolio and a tax-year CSV per propert
   await goHash(page, '#/');
   await page.getByTestId('property-switcher').selectOption({ label: 'All properties' });
   await expect(page.getByTestId('portfolio').locator('li.card')).toHaveCount(2);
-  await expect(page.getByText(/· 12 Oak Street/).first()).toBeVisible();
+  // With all properties in view, each card names its property.
+  await expect(page.getByTestId('task-row').filter({ hasText: '12 Oak Street' }).first()).toBeVisible();
   await page.screenshot({ path: `${SHOTS}today-all-properties.png`, fullPage: true });
   await goHash(page, '#/portfolio');
   await expect(page.getByRole('heading', { name: 'Your properties' })).toBeVisible();

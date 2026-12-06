@@ -1,4 +1,16 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
+  // Each topic's icon and colour (D-371), from the binder's set.
+  const TOPIC: Record<string, [string, string]> = {
+    emergency: ['triangle-alert', 'sec-safety'],
+    utilities: ['zap', 'sec-electrical'],
+    sizes: ['wrench', 'sec-slate'],
+    systems: ['flame', 'sec-heating'],
+    outside: ['leaf', 'sec-outside'],
+    quirks: ['lightbulb', 'sec-teal'],
+    people: ['users', 'sec-slate'],
+  };
+  const topic = (k: string): [string, string] => TOPIC[k] ?? ['file-text', 'sec-slate'];
   // "Get to know your home" (D-369): the deeper, optional questions that
   // fill in the house binder a few at a time. Topic sections with
   // progress; inside one, a question per screen like the home questions.
@@ -144,14 +156,14 @@
 
 <section class="deep" aria-labelledby="deep-h">
   {#if loadError}
-    <p><a href="#/more">← More</a></p>
+    <p><a class="back" href="#/more"><Icon name="chevron-left" size={1.1} /><span class="visually-hidden">{'Back to '}</span>More</a></p>
     <h1 id="deep-h">Get to know your home</h1>
     <p role="alert">{loadError}</p>
   {:else if !d}
     <h1 id="deep-h">Get to know your home</h1>
     <p class="muted">Loading…</p>
   {:else if !sec}
-    <p><a href="#/more">← More</a></p>
+    <p><a class="back" href="#/more"><Icon name="chevron-left" size={1.1} /><span class="visually-hidden">{'Back to '}</span>More</a></p>
     <h1 id="deep-h">Get to know your home</h1>
     <p>
       A few questions at a time fill in your house binder: where things are, sizes, ages, the people you call,
@@ -163,15 +175,17 @@
     {/if}
     <ul class="list card" aria-label="Topics">
       {#each d.sections as s (s.key)}
-        <li>
+        <li class={topic(s.key)[1]}>
           <a href={`#/deep/${s.key}`} data-testid={`deep-section-${s.key}`}>
+            <span class="chip"><Icon name={topic(s.key)[0]} /></span>
             <span class="what">
-              <span>{s.title}</span>
+              <span class="title">{s.title}</span>
               <span class="muted small">{s.intro}</span>
+              <span class="muted small count" class:done={s.answered === s.total}>
+                {s.answered === s.total ? 'All done' : progressText(s.answered, s.total)}
+              </span>
             </span>
-            <span class="small count" class:done={s.answered === s.total}>
-              {s.answered === s.total ? 'All done' : progressText(s.answered, s.total)}
-            </span>
+            <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
           </a>
         </li>
       {/each}
@@ -309,6 +323,13 @@
 </section>
 
 <style>
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    min-height: var(--tap);
+    font-weight: 600;
+  }
   .deep {
     max-width: 32rem;
     margin: 0 auto;
@@ -330,7 +351,7 @@
   }
   .list {
     list-style: none;
-    padding: 0.1rem 1rem;
+    padding: 0.1rem 0.75rem;
     margin: 0 0 1rem;
   }
   .list li + li {
@@ -338,28 +359,29 @@
   }
   .list a {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    gap: 0.6rem;
+    gap: 0.7rem;
     min-height: var(--tap);
-    padding: 0.4rem 0;
+    padding: 0.6rem 0;
     color: inherit;
     text-decoration: none;
   }
   .what {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    font-weight: 550;
   }
-  .what .small {
-    font-weight: normal;
-  }
-  .count {
-    white-space: nowrap;
+  .what .title {
+    font-weight: 700;
   }
   .count.done {
-    color: var(--accent);
+    color: var(--text);
     font-weight: 600;
+  }
+  .chev {
+    color: var(--muted);
+    display: inline-flex;
   }
   .answers {
     list-style: none;

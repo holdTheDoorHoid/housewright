@@ -2,7 +2,7 @@
   import { openExternal } from '../lib/links';
   import { call, type TaskDetail } from '../lib/api';
   import { app, refresh, toast } from '../lib/state.svelte';
-  import { dueText, placeText, when } from '../lib/format';
+  import { dueText, placeText, when, everyText } from '../lib/format';
   import { markDone, errorText } from '../lib/actions';
   import { resync } from '../lib/reminders';
   import Reschedule from './Reschedule.svelte';
@@ -103,7 +103,7 @@
       {#if c.minutes}<span class="pill">about {c.minutes} min</span>{/if}
     </p>
     <p class="muted small">
-      Repeats: {c.schedule_text}. Owner: {c.owner_name}{#if t.next_turn}, then {t.next_turn} (taking turns){/if}.
+      Repeats: {everyText(c.schedule_text)}. Owner: {c.owner_name}{#if t.next_turn}, then {t.next_turn} (taking turns){/if}.
       {#if c.active && (app.status?.me?.role === 'owner' || app.status?.me?.role === 'member')}
         <button class="quiet small inline-link" data-testid="turns-open" onclick={() => (turning = !turning)}
           >{t.turns?.length ? 'Change turns' : 'Take turns'}</button

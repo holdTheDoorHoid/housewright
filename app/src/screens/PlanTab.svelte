@@ -7,6 +7,9 @@
   import { errorText } from '../lib/actions';
   import { saveFile } from '../lib/files';
   import Suggested from './Suggested.svelte';
+  import Icon from './Icon.svelte';
+  import { everyText } from '../lib/format';
+  import { sectionOf } from '../lib/sections';
 
   let plan = $state<StartingPlan | null>(null);
   let error = $state<string | null>(null);
@@ -74,21 +77,26 @@
         {/if}
         <ul class="list card" data-testid="plan-on">
           {#each shown as t (t.card.id)}
-            <li>
+            {@const sec = sectionOf(t.card.category)}
+            <li class={sec.cls}>
               <a href={`#/task/${t.card.id}`}>
+                <span class="chip"><Icon name={sec.icon} /></span>
+                <span class="grow">
                 <span class="title">{t.card.title}</span>
                 <span class="muted small"
-                  >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{t.card.schedule_text}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
+                  >{t.card.unit_name ? `${t.card.unit_name} · ` : ''}{everyText(t.card.schedule_text)}{t.card.state === 'paused' ? ' · Paused' : ''}{t.card.owner_name
                     ? ` · ${t.card.owner_name}`
                     : ''}</span
                 >
+                </span>
+                <span class="chev"><Icon name="chevron-right" size={1.1} /></span>
               </a>
             </li>
           {/each}
         </ul>
       {/if}
-      <p class="muted small">
-        <button class="quiet" onclick={calendar}>Download the next 12 months for your calendar</button>
+      <p class="cal">
+        <button onclick={calendar}><Icon name="calendar" size={1.1} />Calendar file: the next 12 months</button>
       </p>
     {:else}
       <Suggested embedded />
@@ -97,29 +105,18 @@
 </section>
 
 <style>
+  .cal {
+    margin-top: 1rem;
+  }
+  .cal button {
+    text-align: left;
+  }
   .seg {
-    display: inline-flex;
     margin-bottom: 0.9rem;
-    border: 1px solid var(--control-line, var(--line));
-    border-radius: 999px;
-    overflow: hidden;
-  }
-  .seg button {
-    min-height: var(--tap);
-    padding: 0 1rem;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: inherit;
-  }
-  .seg button[aria-pressed='true'] {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
   }
   .list {
     list-style: none;
-    padding: 0.2rem 1rem;
+    padding: 0.2rem 0.75rem;
     margin: 0;
   }
   .list li + li {
@@ -127,14 +124,25 @@
   }
   .list a {
     display: flex;
-    flex-direction: column;
-    justify-content: center;
+    align-items: center;
+    gap: 0.7rem;
     min-height: var(--tap);
-    padding: 0.45rem 0;
+    padding: 0.55rem 0;
     color: inherit;
     text-decoration: none;
   }
+  .grow {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+  }
   .title {
-    font-weight: 600;
+    font-weight: 700;
+  }
+  .chev {
+    color: var(--muted);
+    display: inline-flex;
   }
 </style>

@@ -32,3 +32,16 @@ describe('format', () => {
     expect(ageText('2026-06-01', '2026-11-27')).toBe('under a year old');
   });
 });
+
+import { everyText, longDate } from './format';
+describe('D-371 wording', () => {
+  it('"every 1 month" reads "every month"', () => {
+    expect(everyText('every 1 month')).toBe('every month');
+    expect(everyText('Every 1 year, in October')).toBe('Every year, in October');
+    expect(everyText('every 3 months')).toBe('every 3 months');
+    expect(everyText('every 12 months')).toBe('every 12 months');
+  });
+  it('the date above Today', () => {
+    expect(longDate(new Date(2026, 11, 5))).toBe('Saturday, December 5');
+  });
+});

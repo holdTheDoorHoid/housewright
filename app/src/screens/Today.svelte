@@ -8,7 +8,10 @@
   import Focus from './Focus.svelte';
   import { PREVIEW } from '../lib/preview';
   import { cardDue, notNow } from '../lib/deep';
-  import type { DeepQuestions } from '../lib/api';
+  import type { DeepQuestions, ClimateInfo } from '../lib/api';
+  import { seasonLine } from '../lib/season';
+  import { longDate } from '../lib/format';
+  import Icon from './Icon.svelte';
 
   let today = $state<Today | null>(null);
   let error = $state<string | null>(null);
@@ -125,11 +128,29 @@
     deepLater = true;
   }
 
+  // The season and the next frost landmark, from the home's ZIP code
+  // (D-371). No ZIP code, no line.
+  let climate = $state<ClimateInfo | null>(null);
+  $effect(() => {
+    void app.tick;
+    call('profile')
+      .then((p) => (climate = p.climate))
+      .catch(() => (climate = null));
+  });
+  const season = $derived(climate ? seasonLine(new Date(), climate) : null);
+
   const showWelcome = $derived(!!today?.welcome_back && !dismissed && today.welcome_back.focus.length > 0);
 </script>
 
 <section aria-labelledby="today-h">
+  <p class="date muted small" data-testid="today-date">{longDate()}</p>
   <h1 id="today-h">Today</h1>
+  <!-- One line only: the shorter wording at the larger text sizes. -->
+  {#if season}<p class="season muted small" data-testid="season-line">
+      <Icon name={season.icon} size={1.05} /><span class="long">{season.text}</span><span class="short"
+        >{season.short}</span
+      >
+    </p>{/if}
   {#if banner}
     <div class="card" role="status" data-testid="hosting-banner">
       <p class="small">{banner}</p>
@@ -162,7 +183,7 @@
       </p>
       <ul class="stack list">
         {#each today.welcome_back.focus as card (card.id)}
-          <TaskRow {card} owner={ownerOf(card)} />
+          <TaskRow {card} owner={ownerOf(card)} quietDue />
         {/each}
       </ul>
       <button class="quiet" onclick={back}>Show my full list</button>
@@ -198,10 +219,14 @@
     {:else if focusing}
       <Focus cards={today.tasks} onclose={() => (focusing = false)} />
     {:else}
-      <p><button class="focus-start" onclick={() => (focusing = true)} data-testid="do-one-now">Do one now</button></p>
+      <!-- Its own quiet row, not a card's button: it opens the most
+           important job and walks through its steps one at a time. -->
+      <button class="focus-start" onclick={() => (focusing = true)} data-testid="do-one-now"
+        ><span>Walk me through one job</span><Icon name="arrow-right" size={1.1} /></button
+      >
       <ul class="stack list" aria-label="Due now and soon">
         {#each tasks as card (card.id)}
-          <TaskRow {card} owner={ownerOf(card)} />
+          <TaskRow {card} owner={ownerOf(card)} quietDue />
         {/each}
       </ul>
     {/if}
@@ -272,30 +297,53 @@
 </section>
 
 <style>
+  .seg {
+    margin-bottom: 0.9rem;
+  }
   .list {
     padding: 0;
     margin: 0;
   }
-  .seg {
-    display: inline-flex;
-    margin-bottom: 0.75rem;
-    border: 1px solid var(--control-line);
-    border-radius: 999px;
+  .date {
+    margin: 0;
+  }
+  h1 {
+    margin-top: 0;
+  }
+  .season {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: -0.55rem 0 0.6rem;
+    white-space: nowrap;
     overflow: hidden;
   }
-  .seg button {
-    min-height: var(--tap);
-    padding: 0 1.1rem;
+  .season span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .season .short {
+    display: none;
+  }
+  :global(:root[data-text]) .season .long {
+    display: none;
+  }
+  :global(:root[data-text]) .season .short {
+    display: inline;
+  }
+  /* A quiet full-width row with an arrow: plainly not part of a card. */
+  .focus-start {
+    width: 100%;
+    justify-content: space-between;
+    margin: 0 0 0.75rem;
+    padding: 0 0.25rem;
     border: 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
     border-radius: 0;
     background: transparent;
-    color: inherit;
-    font: inherit;
-  }
-  .seg button[aria-pressed='true'] {
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
+    color: var(--text);
+    font-weight: 700;
   }
   .welcome h2 {
     margin-top: 0;
